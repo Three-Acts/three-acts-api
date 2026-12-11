@@ -15,7 +15,7 @@ One deployment serves platform and legacy enquiries under `/api/*`. Use `@three-
 | Request | Contract |
 | --- | --- |
 | `GET /api/platform-health` | Service liveness and timestamp on all origins. `/api/health` preserves the liveness format for the requested hostname. |
-| `GET /api/site/features` | `{ features, managesShopAccounts? }` for the resolved website. A linked order portal reports `managesShopAccounts: false`. The API enforces capabilities on the applicable routes. |
+| `GET /api/site/features` | `{ features, managesShopAccounts?, managesAnalytics? }` for the resolved website. A linked order portal reports `managesShopAccounts: false`. A site with analytics explicitly disabled reports `managesAnalytics: false`. The API enforces capabilities on the applicable routes. |
 | `GET /api/content/collections/:collectionId/records` | Reads published editorial snapshots as `{records,total}`. Supports `limit` (1–500), `offset`, `sortKey` and `sortDirection` (`asc` or `desc`). |
 | `GET /api/content/project/collections/:collectionId/records` | Reads a configured project-wide published collection using the same query and response contract. The project and source site come from the API registry. |
 | `GET /api/content/redirects` | Reads public redirects as `{redirects}`. |

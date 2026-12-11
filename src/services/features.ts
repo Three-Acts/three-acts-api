@@ -23,7 +23,7 @@ export function inheritedSiteFeatures(workspaceKey: string, siteSlug: string): S
   const value = configuredEnvironmentFeatures(workspaceKey, siteSlug);
   return value === undefined
     ? [...LEGACY_SITE_FEATURES]
-    : resolveFeatureConfiguration(value.trim() ? value.split(",").map((part) => part.trim()) : []);
+    : resolveFeatureConfiguration([...new Set(value.split(",").map((part) => part.trim()).filter(Boolean))]);
 }
 
 function effectiveSiteFeatures(workspaceKey: string, site: { slug: string; features?: SiteFeature[] }): SiteFeature[] {

@@ -111,7 +111,7 @@ test("configured sites expose only their features over public and editor routes"
     CMS_AUTH_MODE: "env",
     CMS_EDITORS: `${email}:fixture-pass`,
     WORKSPACE_FEATURES_TEST_PLATFORM_FEATURES: undefined,
-    WORKSPACE_FEATURES_TEST__SITE_LANDING_PLATFORM_FEATURES: "forms",
+    WORKSPACE_FEATURES_TEST__SITE_LANDING_PLATFORM_FEATURES: "forms, forms,",
     WORKSPACE_FEATURES_TEST__SITE_PORTAL_PLATFORM_FEATURES: "auth"
   });
 
