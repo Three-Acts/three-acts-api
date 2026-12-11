@@ -1,0 +1,26 @@
+node_modules
+dist
+dist-ssr
+.DS_Store
+.env
+.env.*
+!.env.example
+coverage
+*.local
+.playwright-mcp
+.astro
+
+# CMS file data store (apps/api/api/_lib/cms/file-store.ts): local dev/test
+# state only, never committed content.
+apps/api/data/*
+!apps/api/data/.gitkeep
+
+# Ephemeral browser automation sessions (curated evidence is in output/playwright).
+.playwright-cli/
+
+# Figma triad agent runtime (queues, logs, screenshots); curated evidence lives in
+# docs/design-system/triads and output/figma/triads.
+output/figma/.triad-runtime/
+
+# Browser suite output (npm run test:browser): screenshots and failure frames.
+output/browser-suite/

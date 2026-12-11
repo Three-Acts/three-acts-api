@@ -1,0 +1,139 @@
+/**
+ * The agency document: who is on the agency team, which client workspaces
+ * exist, who belongs to each, pending invitations and recent activity.
+ *
+ * The API keeps one document per agency (Supabase when hosted, a JSON file
+ * locally) and the CMS mock keeps one in memory. Both apply the same commands
+ * from `commands.ts`, so the rules below hold wherever the document lives.
+ */
+
+/** A role on the agency team. There is exactly one owner. */
+export type AgencyRole = "owner" | "admin" | "editor";
+/** A role that an invitation or a role change can grant. Ownership only moves by transfer. */
+export type TeamRole = Exclude<AgencyRole, "owner">;
+/** A role inside one client workspace. Agency owners and admins act as admins everywhere. */
+export type WorkspaceRole = "admin" | "editor";
+
+export type Person = {
+  id: string;
+  /** Lowercase. Unique across the document. */
+  email: string;
+  name: string;
+  /** Set once the person has a password. Never leaves the server. */
+  passwordHash?: string;
+  createdAt: string;
+  lastActiveAt?: string;
+};
+
+export type TeamMembership = {
+  personId: string;
+  role: AgencyRole;
+  joinedAt: string;
+};
+
+export type WorkspaceMembership = {
+  personId: string;
+  role: WorkspaceRole;
+  addedAt: string;
+  addedBy?: string;
+};
+
+export type Project = {
+  /** Immutable within the organisation. Renaming a project changes only its label. */
+  key: string;
+  name: string;
+  createdAt: string;
+};
+
+export type Site = {
+  /** Immutable. Part of the site's environment prefix, storage paths and CMS links. */
+  slug: string;
+  name: string;
+  /** Public HTTPS origin. Unset for a site that isn't live ("CMS only"). */
+  siteUrl?: string;
+  previewImageUrl?: string;
+  /** Unassigned legacy sites keep the project key derived from their own slug. */
+  projectKey?: string;
+  createdAt: string;
+};
+
+export type Workspace = {
+  /**
+   * Immutable identity: the environment prefix (`WORKSPACE_<KEY>_…`), storage
+   * paths, the `X-Workspace` header and shop sessions all use it, so changing
+   * the address never disconnects a site from its database or media.
+   */
+  key: string;
+  /** The editable address used in CMS links (`/workspaces/<slug>`). */
+  slug: string;
+  name: string;
+  logoUrl?: string;
+  createdAt: string;
+  sites: Site[];
+  /** Absent in documents created before projects were registered. */
+  projects?: Project[];
+  members: WorkspaceMembership[];
+  /** Site slugs that were removed. They can't be reused, so a new site never inherits old data. */
+  retiredSiteSlugs: string[];
+};
+
+export type InvitationTarget =
+  | { kind: "team"; role: TeamRole; workspaceKeys: string[] }
+  | { kind: "workspace"; workspaceKey: string; role: WorkspaceRole };
+
+export type Invitation = {
+  id: string;
+  /** Lowercase. */
+  email: string;
+  target: InvitationTarget;
+  invitedBy: string;
+  createdAt: string;
+  sentAt: string;
+  expiresAt: string;
+  /**
+   * Changes on every resend so older links stop working. The API signs
+   * `id` and `nonce` into the link; the document never holds a usable link.
+   */
+  nonce: string;
+};
+
+export type ActivityKind = "invitation_accepted" | "site_published" | "workspace_access_granted" | "site_added";
+
+export type Activity = {
+  id: string;
+  at: string;
+  kind: ActivityKind;
+  actorId: string;
+  workspaceKey: string;
+  siteSlug?: string;
+  /** The person an action was about, such as who was given access. */
+  subjectId?: string;
+};
+
+export type AgencySettings = {
+  name: string;
+  /** Invitations and notifications reply to this address. */
+  replyTo?: string;
+  /** Lowercase domains. Empty allows any address to join the team. */
+  teamDomains: string[];
+  /** Whether workspace admins who aren't on the agency team can invite people. */
+  clientsCanInvite: boolean;
+};
+
+export type AgencyDocument = {
+  schema: 1;
+  settings: AgencySettings;
+  people: Person[];
+  team: TeamMembership[];
+  workspaces: Workspace[];
+  invitations: Invitation[];
+  /** Newest first, capped at `ACTIVITY_LIMIT`. */
+  activity: Activity[];
+  /** When each person last marked their notifications as read. */
+  readMarkers: Record<string, string>;
+  /** Keys of deleted workspaces. They can't be reused as a key or an address. */
+  retiredWorkspaceKeys: string[];
+};
+
+export const ACTIVITY_LIMIT = 200;
+export const INVITATION_DAYS = 14;

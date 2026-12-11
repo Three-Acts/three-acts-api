@@ -1,0 +1,35 @@
+{
+  "name": "@three-acts/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "24.x" },
+  "scripts": {
+    "dev": "tsx scripts/dev-server.ts",
+    "dev:vercel": "vercel dev --yes --listen 0.0.0.0:5175",
+    "build": "tsc -p tsconfig.app.json --noEmit",
+    "lint": "eslint .",
+    "typecheck": "tsc -p tsconfig.app.json --noEmit",
+    "schema:sql": "tsx scripts/print-schema.ts",
+    "schema:extensions": "tsx scripts/print-schema-extensions.ts",
+    "schema:json": "tsx scripts/print-schema-json.ts",
+    "schema:diff": "tsx scripts/diff-schema.ts",
+    "schema:migrate": "tsx scripts/diff-schema.ts --write"
+  },
+  "devDependencies": {
+    "@types/node": "^25.0.0",
+    "@vercel/node": "^5.5.13",
+    "tsx": "^4.21.0",
+    "vercel": "^48.10.3"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1187.0",
+    "@aws-sdk/s3-request-presigner": "3.1187.0",
+    "@supabase/supabase-js": "^2.110.0",
+    "@three-acts/agency": "*",
+    "@three-acts/auth": "*",
+    "@three-acts/cms-schema": "*",
+    "@three-acts/ecommerce": "*",
+    "@three-acts/forms": "*"
+  }
+}

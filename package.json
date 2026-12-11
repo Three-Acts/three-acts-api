@@ -1,1 +1,1 @@
-{"name":"threeacts-enquiry-api","version":"1.0.0","private":true,"type":"module","scripts":{"test":"node --test"},"engines":{"node":"22.x"}}
+{"name":"threeacts-enquiry-api","version":"1.0.0","private":true,"type":"module","scripts":{"test":"node --test test/*.test.js"},"engines":{"node":"22.x"}}

@@ -1,0 +1,1145 @@
+import { randomUUID } from "node:crypto";
+import { lookup as dnsLookup, type LookupAddress } from "node:dns";
+import { request as httpsRequest } from "node:https";
+import { BlockList, isIP, type LookupFunction } from "node:net";
+import {
+  CmsError,
+  MAX_ASSET_UPLOAD_BYTES,
+  MAX_DIRECT_ASSET_UPLOAD_BYTES,
+  applyComputedFields,
+  assertReferencesKept,
+  canCreateRecords,
+  createValidationCollector,
+  hasPublishWorkflow,
+  isCmsError,
+  isReadOnlyField,
+  defaultValueForField,
+  validateFieldValue,
+  validateUniqueFieldValues,
+  validateReferences,
+  preserveReadOnlyChildren,
+  resolveFieldPath,
+  isUniqueField,
+  importUpdateStatus,
+  matchImportRows,
+  serializeImageGallery,
+  serializeImageValue,
+  withoutExistingUniqueValues,
+  type AssetUploadResult,
+  type CmsCollection,
+  type CmsCollectionSummary,
+  type CmsField,
+  type CmsRecord,
+  type CmsRecordValue,
+  type ImportRecordsOptions,
+  type ImageValue,
+  type ImportUpdateResult,
+  type ListRecordsOptions,
+  type ListRecordsResult,
+  type PrepareAssetUploadBody,
+  type PreparedAssetUpload,
+  type PublishStatus,
+  type UploadAssetBody
+} from "@three-acts/cms-schema";
+import { isCollectionEnabled, requireCollectionFeature } from "../features";
+import { deployHookConfigured } from "../vercel";
+import { workspacesEnabled } from "../workspaces";
+import { getBlobStore, getDataStore } from "./resolve-store";
+import { siteCollectionRegistry } from "./site-registry";
+import type { CmsBlobStore, StoredBlob } from "./store";
+
+/** How long a CDN may serve a content API answer outside workspaces: s-maxage=60 plus stale-while-revalidate=300. */
+const CONTENT_CACHE_WINDOW_MS = 360_000;
+
+const MAX_IMPORT_ROWS = 1000;
+const MAX_STATUS_RECORD_IDS = 1000;
+const STATUS_TARGETS: ReadonlyArray<PublishStatus> = ["queued_to_publish", "draft", "not_published"];
+
+function getCollectionOrThrow(collectionId: string): CmsCollection {
+  const collection = siteCollectionRegistry().find((item) => item.id === collectionId);
+  if (!collection) {
+    throw new CmsError("not_found", `Unknown collection: ${collectionId}`);
+  }
+  requireCollectionFeature(collectionId);
+  return collection;
+}
+
+/** Enforces the collection contract: readonly collections reject editor writes (delete is exempt — see deleteRecord). */
+function assertWritable(collection: CmsCollection): CmsCollection {
+  if (collection.mode === "readonly") {
+    throw new CmsError("readonly", `${collection.label} is read-only: records are created by the site, not editors.`);
+  }
+  return collection;
+}
+
+/**
+ * Rejects editor-initiated creation (New / Import / asset upload) of records
+ * in a collection the site itself creates (`recordSource: "site"`, e.g.
+ * orders and customers): inventing one from the CMS would fabricate
+ * operational data. `readonly`-mode collections are already rejected earlier
+ * by `assertWritable` with the "readonly" error, so this only fires for
+ * `recordSource: "site"` collections editors can otherwise edit and delete.
+ */
+function assertCanCreate(collection: CmsCollection): CmsCollection {
+  if (!canCreateRecords(collection)) {
+    throw new CmsError("forbidden", `${collection.label} records are created by the site, not editors.`);
+  }
+  return collection;
+}
+
+/** Every publish entry point applies the same field rules before any batch mutation. */
+async function validateForPublish(collection: CmsCollection, values: Record<string, CmsRecordValue>): Promise<void> {
+  await buildRecordValues(collection, values, values, { enforceRequired: true });
+}
+
+async function validatePublishRecords(collection: CmsCollection, records: CmsRecord[], action: string): Promise<void> {
+  const outcomes = await Promise.allSettled(records.map((record) => validateForPublish(collection, record.values)));
+  const refusals = outcomes.flatMap((outcome, index) => {
+    if (outcome.status !== "rejected" || !isCmsError(outcome.reason) || outcome.reason.code !== "validation") return [];
+    const record = records[index];
+    const title = String((collection.titleField ? record.values[collection.titleField] : "") || "Untitled");
+    const details = outcome.reason.details as { field?: string; fields?: Array<{ field?: string; message?: string }> } | undefined;
+    const fields = details?.fields?.filter((item) => typeof item.field === "string" && typeof item.message === "string") ?? (details?.field ? [{ field: details.field, message: outcome.reason.message }] : undefined);
+    return [{ id: record.id, title, message: outcome.reason.message, ...(fields?.length ? { fields } : {}) }];
+  });
+  const unexpected = outcomes.find((outcome) => outcome.status === "rejected" && (!isCmsError(outcome.reason) || outcome.reason.code !== "validation"));
+  if (unexpected?.status === "rejected") throw unexpected.reason;
+  if (refusals.length) throw new CmsError("validation", `${refusals.length} ${refusals.length === 1 ? "item" : "items"} can't be ${action}. ${refusals.map((item) => `${item.title}: ${item.message.replace(/\.$/, "")}`).join("; ")}.`, { details: { records: refusals } });
+}
+
+/**
+ * Builds a full, validated `values` map for a collection from client input,
+ * falling back to `existingValues` (on save) or a type-appropriate default
+ * (on create/import) for any field the client didn't send.
+ *
+ * Readonly fields (`isReadOnlyField`: `readOnly: true` or `type: "readonly"`)
+ * are never accepted from an editor: their existing stored value is kept
+ * as-is (or the field's default when there isn't one yet, e.g. on create).
+ * Pass `allowReadOnlyInput: true` for the site's system write path
+ * (`createSystemRecord`/`updateSystemRecord`), which is the only legitimate
+ * way to set them.
+ */
+async function buildRecordValues(
+  collection: CmsCollection,
+  input: Partial<Record<string, CmsRecordValue>> | undefined,
+  existingValues: Record<string, CmsRecordValue> | undefined,
+  options: { enforceRequired?: boolean; allowReadOnlyInput?: boolean; liveValues?: Record<string, CmsRecordValue> | null } = {}
+): Promise<Record<string, CmsRecordValue>> {
+  const { enforceRequired = false, allowReadOnlyInput = false, liveValues } = options;
+  const values: Record<string, CmsRecordValue> = {};
+  const issues = createValidationCollector();
+
+  for (const field of collection.fields) {
+    if (isReadOnlyField(field) && !allowReadOnlyInput) {
+      values[field.key] = existingValues?.[field.key] ?? defaultValueForField(field);
+      continue;
+    }
+
+    const provided = Boolean(input && Object.prototype.hasOwnProperty.call(input, field.key));
+    let raw: CmsRecordValue;
+
+    if (provided) {
+      raw = input![field.key];
+    } else if (existingValues && Object.prototype.hasOwnProperty.call(existingValues, field.key)) {
+      raw = existingValues[field.key];
+    } else {
+      raw = defaultValueForField(field);
+    }
+
+    const protectedRaw = allowReadOnlyInput ? raw : preserveReadOnlyChildren(field, raw, existingValues?.[field.key]);
+    values[field.key] = issues.attempt(() => validateFieldValue(field, protectedRaw, enforceRequired), protectedRaw);
+  }
+
+  issues.throwIfAny();
+  const store = getDataStore();
+  await validateReferences(collection.fields, values, async (targetCollectionId, id) => {
+    const target = siteCollectionRegistry().find((item) => item.id === targetCollectionId);
+    return target ? Boolean(await store.getRecord(target, id)) : false;
+  });
+  return applyComputedFields(collection, values, existingValues, liveValues);
+}
+
+function isPublishStatus(value: unknown): value is PublishStatus {
+  return value === "published" || value === "draft" || value === "not_published" || value === "queued_to_publish";
+}
+
+function sanitizeFileName(fileName: string): string {
+  const cleaned = fileName.toLowerCase().replace(/[^a-z0-9.]+/g, "-");
+  return cleaned || "file";
+}
+
+function matchesAcceptMetadata(fileName: string, contentType: string, accept?: string): boolean {
+  const patterns = (accept ?? "")
+    .split(",")
+    .map((pattern) => pattern.trim().toLowerCase())
+    .filter(Boolean);
+  if (patterns.length === 0) return true;
+
+  const lowerName = fileName.toLowerCase();
+  const lowerType = contentType.toLowerCase();
+  return patterns.some((pattern) => {
+    if (pattern.startsWith(".")) return lowerName.endsWith(pattern);
+    if (pattern.endsWith("/*")) return lowerType.startsWith(pattern.slice(0, -1));
+    return lowerType === pattern;
+  });
+}
+
+export async function listCollections(): Promise<CmsCollectionSummary[]> {
+  const store = getDataStore();
+  return Promise.all(
+    siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id)).map(async (collection) => ({
+      ...collection,
+      count: await store.countRecords(collection),
+      queuedCount: hasPublishWorkflow(collection)
+        ? await store.countRecords(collection, { publishStatus: "queued_to_publish" })
+        : 0
+    }))
+  );
+}
+
+export async function listRecords(collectionId: string, options: ListRecordsOptions): Promise<ListRecordsResult> {
+  const collection = getCollectionOrThrow(collectionId);
+  return getDataStore().listRecords(collection, options);
+}
+
+/**
+ * Public read used by the static site build (`/api/content/*`): published
+ * records of an editorial collection only. Collections without a publish
+ * workflow (`data`, `readonly`) are reported as not found so operational and
+ * system-generated records never leak through the unauthenticated route.
+ */
+export async function listPublishedRecords(collectionId: string, options: ListRecordsOptions): Promise<ListRecordsResult> {
+  const collection = getCollectionOrThrow(collectionId);
+  if (!hasPublishWorkflow(collection)) {
+    throw new CmsError("not_found", `Unknown collection: ${collectionId}`);
+  }
+  const store = getDataStore();
+  // Stores that track live snapshots serve those (so an unpublished draft
+  // edit never reaches the site); the rest serve `published` records as-is.
+  if (store.listLiveRecords) {
+    const live = await store.listLiveRecords(collection, { ...options, publishStatus: undefined });
+    // The public view is the published version: never reveal that a draft or
+    // queued edit is waiting behind it.
+    return { ...live, records: live.records.map((record) => ({ ...record, publishStatus: "published" })) };
+  }
+  return store.listRecords(collection, { ...options, publishStatus: "published" });
+}
+
+/** Alias for `listPublishedRecords`: what the live site renders for a collection, by its public name. */
+export const listLiveRecords = listPublishedRecords;
+
+/**
+ * Internal convenience for callers that need every record matching a
+ * predicate (e.g. the redirects route, or a future order-number lookup) —
+ * loads the whole collection via the store with no `limit`, then filters
+ * in-process. Not for editor-facing paginated listing; use `listRecords`.
+ */
+export async function findRecords(collectionId: string, predicate: (record: CmsRecord) => boolean): Promise<CmsRecord[]> {
+  const collection = getCollectionOrThrow(collectionId);
+  const { records } = await getDataStore().listRecords(collection, {});
+  return records.filter(predicate);
+}
+
+export async function getRecord(collectionId: string, recordId: string): Promise<CmsRecord> {
+  const collection = getCollectionOrThrow(collectionId);
+  const record = await getDataStore().getRecord(collection, recordId);
+  if (!record) {
+    throw new CmsError("not_found", `Unknown record: ${recordId}`);
+  }
+  return record;
+}
+
+/**
+ * Singleton collections (e.g. site settings) hold at most one record: reject
+ * a create/import that would push the count past one.
+ */
+async function assertSingletonCapacity(collection: CmsCollection, incoming: number): Promise<void> {
+  if (!collection.singleton || incoming === 0) return;
+  const existing = await getDataStore().countRecords(collection);
+  if (existing + incoming > 1) {
+    // "validation" (not "conflict") so the editor shows this message instead
+    // of the generic "changed elsewhere, reload" copy reserved for conflicts.
+    throw new CmsError(
+      "validation",
+      existing > 0
+        ? `${collection.label} already has a record. Edit the existing record instead of creating another.`
+        : `${collection.label} holds a single record; import at most one row.`,
+      { details: { singleton: true } }
+    );
+  }
+}
+
+/** Database indexes remain the concurrent-write authority; preflight supplies consistent editor errors. */
+async function assertUniqueValues(collection: CmsCollection, candidates: Array<{ id?: string; values: Record<string, CmsRecordValue> }>) {
+  if (!collection.fields.some(isUniqueField)) return;
+  const { records } = await getDataStore().listRecords(collection, {});
+  validateUniqueFieldValues(collection, candidates, records);
+}
+
+export async function createRecord(collectionId: string, values?: Partial<Record<string, CmsRecordValue>>): Promise<CmsRecord> {
+  const collection = assertCanCreate(assertWritable(getCollectionOrThrow(collectionId)));
+  await assertSingletonCapacity(collection, 1);
+  const normalizedValues = await buildRecordValues(collection, { ...collection.createDefaults, ...values }, undefined);
+  await assertUniqueValues(collection, [{ values: normalizedValues }]);
+  const [record] = await getDataStore().insertRecords(collection, [{ publishStatus: "not_published", values: normalizedValues }]);
+  return record;
+}
+
+/**
+ * The site's own write path (checkout, sign-up, form submissions): creates a
+ * record bypassing `recordSource`/`readOnly` gating entirely — those gates
+ * exist to stop editors from fabricating operational data, not to stop the
+ * site from writing the data it owns. Field values are still validated, with
+ * required fields enforced (a system create is always a complete record, not
+ * an editor's in-progress draft).
+ */
+export async function createSystemRecord(
+  collectionId: string,
+  values: Partial<Record<string, CmsRecordValue>>,
+  publishStatus: PublishStatus = "not_published"
+): Promise<CmsRecord> {
+  const collection = getCollectionOrThrow(collectionId);
+  await assertSingletonCapacity(collection, 1);
+  const normalizedValues = await buildRecordValues(collection, values, undefined, { enforceRequired: true, allowReadOnlyInput: true });
+  await assertUniqueValues(collection, [{ values: normalizedValues }]);
+  const [record] = await getDataStore().insertRecords(collection, [{ publishStatus, values: normalizedValues }]);
+  return record;
+}
+
+/** `createSystemRecord` for many records at once: every one is checked, then they're inserted together. */
+export async function createSystemRecords(
+  collectionId: string,
+  rows: Array<Partial<Record<string, CmsRecordValue>>>,
+  publishStatus: PublishStatus = "not_published"
+): Promise<CmsRecord[]> {
+  if (rows.length === 0) return [];
+  const collection = getCollectionOrThrow(collectionId);
+  await assertSingletonCapacity(collection, rows.length);
+  const normalized = await Promise.all(rows.map((values) => buildRecordValues(collection, values, undefined, { enforceRequired: true, allowReadOnlyInput: true })));
+  await assertUniqueValues(collection, normalized.map((values) => ({ values })));
+  return getDataStore().insertRecords(collection, normalized.map((values) => ({ publishStatus, values })));
+}
+
+/**
+ * The site's own write path for updating a record it already created (e.g.
+ * decrementing inventory, aggregating a customer's order totals). Merges
+ * `patch` over the record's stored values — untouched fields keep their
+ * current value — bypassing `recordSource`/`readOnly` gating like
+ * `createSystemRecord`, and leaves `publishStatus` untouched. Pass
+ * `{ live: true }` for operational changes to a published record (inventory,
+ * availability) so they land in the live snapshot too instead of creating a
+ * draft the editor would have to publish.
+ */
+export async function updateSystemRecord(
+  collectionId: string,
+  recordId: string,
+  patch: Partial<Record<string, CmsRecordValue>>,
+  options: { live?: boolean } = {}
+): Promise<CmsRecord> {
+  const collection = getCollectionOrThrow(collectionId);
+  const store = getDataStore();
+  const existing = await store.getRecord(collection, recordId);
+  if (!existing) {
+    throw new CmsError("not_found", `Unknown record: ${recordId}`);
+  }
+
+  const normalizedValues = await buildRecordValues(collection, patch, existing.values, { enforceRequired: true, allowReadOnlyInput: true });
+  const nextRecord: CmsRecord = {
+    id: existing.id,
+    publishStatus: existing.publishStatus,
+    createdAt: existing.createdAt,
+    modifiedAt: existing.modifiedAt,
+    values: normalizedValues
+  };
+
+  // `live`: the patch is operational (stock, availability), not an editorial
+  // draft — it must reach the live snapshot immediately so the public
+  // catalogue and the next checkout see it, and it must not flip a published
+  // record into a draft. Only the patched keys are pushed to the snapshot.
+  const liveValuesPatch =
+    options.live && hasPublishWorkflow(collection)
+      ? Object.fromEntries(Object.keys(patch).filter((key) => key in normalizedValues).map((key) => [key, normalizedValues[key]]))
+      : undefined;
+  await assertUniqueValues(collection, [nextRecord]);
+  const result = await store.updateRecord(collection, nextRecord, undefined, liveValuesPatch ? { liveValuesPatch } : undefined);
+  if (result === "conflict" || result === null) {
+    throw new CmsError("not_found", `Unknown record: ${recordId}`);
+  }
+  return result;
+}
+
+export async function saveRecord(
+  collectionId: string,
+  recordId: string,
+  record: CmsRecord,
+  expectedModifiedAt?: string
+): Promise<CmsRecord> {
+  const collection = assertWritable(getCollectionOrThrow(collectionId));
+
+  if (record.id !== undefined && record.id !== recordId) {
+    throw new CmsError("validation", "record.id does not match the URL record id.");
+  }
+
+  const store = getDataStore();
+  const existing = await store.getRecord(collection, recordId);
+  if (!existing) {
+    throw new CmsError("not_found", `Unknown record: ${recordId}`);
+  }
+
+  const publishStatus = isPublishStatus(record.publishStatus) ? record.publishStatus : existing.publishStatus;
+  // Editorial drafts may be incomplete; data-mode records are live as soon as
+  // they are saved, so their required fields must be complete on every save.
+  const enforceRequired = !hasPublishWorkflow(collection) || publishStatus === "published" || publishStatus === "queued_to_publish";
+  const normalizedValues = await buildRecordValues(collection, record.values, existing.values, { enforceRequired, liveValues: existing.liveValues });
+
+  const nextRecord: CmsRecord = {
+    id: existing.id,
+    publishStatus,
+    createdAt: existing.createdAt,
+    modifiedAt: existing.modifiedAt,
+    values: normalizedValues
+  };
+
+  await assertUniqueValues(collection, [nextRecord]);
+  await assertReferencesKept(collection, existing.values, normalizedValues, async (referencing) => (await store.listRecords(referencing, {})).records);
+  const result = await store.updateRecord(collection, nextRecord, expectedModifiedAt);
+
+  if (result === "conflict") {
+    throw new CmsError("conflict", "This record was changed elsewhere. Reload and try again.");
+  }
+  if (result === null) {
+    throw new CmsError("not_found", `Unknown record: ${recordId}`);
+  }
+  return result;
+}
+
+export async function deleteRecord(collectionId: string, recordId: string): Promise<void> {
+  const collection = getCollectionOrThrow(collectionId);
+  const store = getDataStore();
+  // An asset leaves the library at once; its stored file waits for the next live publish.
+  const asset = collection.id === MEDIA_LIBRARY ? await store.getRecord(collection, recordId) : null;
+  // Intentionally not gated by assertWritable: readonly collections still
+  // allow delete ("view, export, delete only" — see CollectionMode in types.ts).
+  const deleted = await store.deleteRecord(collection, recordId);
+  if (!deleted) {
+    throw new CmsError("not_found", `Unknown record: ${recordId}`);
+  }
+  if (asset) {
+    // The asset is gone either way; a file that isn't queued is only a stray in storage.
+    await queueAssetFile(asset).catch((error: unknown) => console.error(`[cms] couldn’t queue the file of asset ${asset.id} for deletion`, error));
+  }
+}
+
+/** The blob store, or null where none is configured: then there's no stored file of ours to delete. */
+function optionalBlobStore(): CmsBlobStore | null {
+  try {
+    return getBlobStore();
+  } catch {
+    return null;
+  }
+}
+
+/** A stored file's URL without any query or fragment, so two spellings of one file queue and match as one. */
+const fileUrl = (url: string) => url.replace(/[?#].*$/, "");
+
+/** A stored file's place. Null for outside links. */
+function locateFile(blobs: CmsBlobStore, url: string): StoredBlob | null {
+  return blobs.locate(fileUrl(url));
+}
+
+const blobKey = ({ bucket, path }: StoredBlob) => `${bucket}\n${path}`;
+
+/** The stored files the library uses, by place. One that an asset still uses is never deleted. */
+async function libraryFileKeys(blobs: CmsBlobStore): Promise<Set<string>> {
+  if (!siteCollectionRegistry().some(({ id }) => id === MEDIA_LIBRARY)) return new Set();
+  const { records } = await getDataStore().listRecords(getCollectionOrThrow(MEDIA_LIBRARY), {});
+  return new Set(records.flatMap(({ values }) => {
+    const blob = typeof values.file === "string" && values.file ? locateFile(blobs, values.file) : null;
+    return blob ? [blobKey(blob)] : [];
+  }));
+}
+
+/** Queues a deleted asset's file, when it's stored by us and no other asset uses it. Outside links are left alone. */
+async function queueAssetFile(asset: CmsRecord): Promise<void> {
+  const url = asset.values.file;
+  const blobs = optionalBlobStore();
+  const blob = typeof url === "string" && url && blobs ? locateFile(blobs, url) : null;
+  if (!blob || !blobs || (await libraryFileKeys(blobs)).has(blobKey(blob))) return;
+  await getDataStore().queueFileDeletions([fileUrl(url as string)], new Date().toISOString());
+}
+
+export type CollectedFiles = { deleted: number; kept: number; failed: number };
+
+/** At most this many files per run, this many at once: a run fits in the request that makes it. */
+const MAX_FILES_PER_COLLECTION = 120;
+const FILE_DELETE_CONCURRENCY = 8;
+
+/**
+ * Deletes the stored files of assets whose first publish after the delete
+ * started by `liveSince`, the time the content now live was read. Until then
+ * the live site keeps showing them; afterwards pages that still use one show
+ * a missing file, as the delete confirmation says. A rebuild or deploy with
+ * no publish since the delete leaves them. A file an asset uses again leaves
+ * the queue and stays.
+ *
+ * Oldest first and bounded per run (the rest wait for the next one); each
+ * batch leaves the queue as soon as it's done. A delete that fails goes back
+ * in the queue with the current time, so it waits for the next publish and
+ * never holds up newer ones.
+ */
+export async function collectDeletedFiles(liveSince: string): Promise<CollectedFiles> {
+  const result: CollectedFiles = { deleted: 0, kept: 0, failed: 0 };
+  if (Number.isNaN(Date.parse(liveSince))) return result;
+  const store = getDataStore();
+  const due = await store.listFileDeletions({ publishedBy: liveSince, limit: MAX_FILES_PER_COLLECTION });
+  const blobs = due.length ? optionalBlobStore() : null;
+  if (!blobs) return { ...result, failed: due.length };
+
+  const used = await libraryFileKeys(blobs);
+  for (let start = 0; start < due.length; start += FILE_DELETE_CONCURRENCY) {
+    const batch = due.slice(start, start + FILE_DELETE_CONCURRENCY);
+    const failed: string[] = [];
+    await Promise.all(batch.map(async ({ url }) => {
+      const blob = locateFile(blobs, url);
+      if (!blob || used.has(blobKey(blob))) {
+        result.kept += 1;
+        return;
+      }
+      try {
+        await blobs.delete(blob);
+        result.deleted += 1;
+      } catch (error) {
+        result.failed += 1;
+        failed.push(url);
+        console.error(`[cms] couldn’t delete ${url}; it’s tried again after the next publish`, error);
+      }
+    }));
+    if (failed.length) await store.queueFileDeletions(failed, new Date().toISOString());
+    await store.dropFileDeletions(batch.filter(({ url }) => !failed.includes(url)));
+  }
+  return result;
+}
+
+/** For the publish and deploy-status steps: collecting never fails them. */
+export async function collectDeletedFilesQuietly(liveSince: string): Promise<void> {
+  try {
+    await collectDeletedFiles(liveSince);
+  } catch (error) {
+    console.error("[cms] collecting deleted asset files failed; they stay queued", error);
+  }
+}
+
+/** Files a failed request stored and nothing uses yet: deleted now, or queued when that fails. */
+async function discardStoredFiles(urls: string[]): Promise<void> {
+  const blobs = urls.length ? optionalBlobStore() : null;
+  if (!blobs) return;
+  const failed: string[] = [];
+  await Promise.all(urls.map(async (url) => {
+    const blob = blobs.locate(url);
+    if (!blob) return;
+    try {
+      await blobs.delete(blob);
+    } catch {
+      failed.push(url);
+    }
+  }));
+  if (failed.length) await getDataStore().queueFileDeletions(failed.map(fileUrl), new Date().toISOString()).catch(() => undefined);
+}
+
+/** Editors import into collections they can create in, and into `importable` ones the site fills (form submissions). */
+function assertCanImport(collection: CmsCollection): CmsCollection {
+  return collection.importable ? collection : assertCanCreate(assertWritable(collection));
+}
+
+function assertImportRows(rows: unknown): asserts rows is Array<Record<string, CmsRecordValue>> {
+  if (!Array.isArray(rows)) {
+    throw new CmsError("validation", "rows must be an array.");
+  }
+  if (rows.length > MAX_IMPORT_ROWS) {
+    throw new CmsError("validation", `Import is limited to ${MAX_IMPORT_ROWS} rows per request.`);
+  }
+}
+
+/** Names the row so a long import can be fixed without guessing. */
+function rowError(error: unknown, index: number): unknown {
+  if (isCmsError(error) && error.code === "validation") {
+    return new CmsError("validation", `Import row ${index + 1}: ${error.message}`, { details: { ...(error.details as object | undefined), row: index + 1 } });
+  }
+  return error;
+}
+
+export async function importRecords(
+  collectionId: string,
+  rows: Array<Record<string, CmsRecordValue>>,
+  options: ImportRecordsOptions = {}
+): Promise<CmsRecord[]> {
+  const collection = assertCanImport(getCollectionOrThrow(collectionId));
+  assertImportRows(rows);
+
+  const build = (source: Array<Record<string, CmsRecordValue>>) => Promise.all(source.map(async (row, index) => {
+    try {
+      return { publishStatus: "not_published" as const, values: await buildRecordValues(collection, { ...collection.createDefaults, ...row }, undefined, { enforceRequired: !hasPublishWorkflow(collection) }) };
+    } catch (error) {
+      throw rowError(error, index);
+    }
+  }));
+
+  // Every row is checked (linked images left out) before anything is fetched or written.
+  const links = options.downloadImages ? imageLinks(collection, rows) : [];
+  const prepared = await build(links.length ? rows.map((row, index) => withoutImageLinks(row, links, index)) : rows);
+
+  // Rows whose unique values are already taken are left out rather than refused, when asked.
+  const keep = options.onExisting === "skip" && collection.fields.some(isUniqueField)
+    ? new Set(withoutExistingUniqueValues(collection, prepared, (await getDataStore().listRecords(collection, {})).records).kept)
+    : null;
+  const keptIndexes = prepared.flatMap((item, index) => (!keep || keep.has(item) ? [index] : []));
+  let kept = keptIndexes.map((index) => prepared[index]);
+
+  await assertSingletonCapacity(collection, kept.length);
+  await assertUniqueValues(collection, kept);
+
+  let libraryRecords: CmsRecord[] = [];
+  let storedFiles: string[] = [];
+  try {
+    if (links.length) {
+      const wanted = new Set(keptIndexes);
+      const stored = await storeImageLinks(collection, links.filter((link) => wanted.has(link.row)));
+      libraryRecords = stored.libraryRecords;
+      storedFiles = [...stored.images.values()].map(({ src }) => src);
+      const rebuilt = await build(rows.map((row, index) => withStoredImages(row, stored.images, links, index)));
+      kept = keptIndexes.map((index) => rebuilt[index]);
+    }
+
+    // A restored submission gets the id the site gives every submission, set before the insert so a
+    // committed import is complete, and keeps its original date as its creation date.
+    const rowsToInsert = collection.id === FORM_SUBMISSIONS
+      ? kept.map((row) => ({ ...row, createdAt: importedDate(row.values.submittedAt), values: { ...row.values, submissionId: `sub_${randomUUID()}` } }))
+      : kept;
+    return rowsToInsert.length ? await getDataStore().insertRecords(collection, rowsToInsert) : [];
+  } catch (error) {
+    // The images go with the failed import, entries and files, so Assets and storage don't fill with strays.
+    // A file whose Assets entry couldn't be removed stays with it.
+    const removed = await removeLibraryRecords(libraryRecords);
+    const kept = new Set(libraryRecords.filter(({ id }) => !removed.has(id)).map(({ values }) => values.file));
+    await discardStoredFiles(storedFiles.filter((url) => !kept.has(url)));
+    throw error;
+  }
+}
+
+/** An imported date as an ISO timestamp, or undefined (now) when empty, unreadable or in the future. */
+function importedDate(value: CmsRecordValue | undefined): string | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  const time = Date.parse(value);
+  return Number.isFinite(time) && time <= Date.now() ? new Date(time).toISOString() : undefined;
+}
+
+/** An image cell that's a bare web address, to fetch into Assets. */
+type ImageLink = { row: number; field: CmsField; url: string };
+
+function imageLinks(collection: CmsCollection, rows: Array<Record<string, CmsRecordValue>>): ImageLink[] {
+  const fields = collection.fields.filter((field) => field.type === "image" || field.type === "image-gallery");
+  return rows.flatMap((row, index) => fields.flatMap((field) => {
+    const value = row[field.key];
+    return typeof value === "string" && /^https?:\/\//i.test(value.trim()) ? [{ row: index, field, url: value.trim() }] : [];
+  }));
+}
+
+function withoutImageLinks(row: Record<string, CmsRecordValue>, links: ImageLink[], index: number): Record<string, CmsRecordValue> {
+  const next = { ...row };
+  for (const link of links) if (link.row === index) delete next[link.field.key];
+  return next;
+}
+
+function withStoredImages(
+  row: Record<string, CmsRecordValue>,
+  stored: Map<string, ImageValue>,
+  links: ImageLink[],
+  index: number
+): Record<string, CmsRecordValue> {
+  const next = withoutImageLinks(row, links, index);
+  for (const link of links) {
+    const image = link.row === index ? stored.get(link.url) : undefined;
+    if (image) next[link.field.key] = link.field.type === "image-gallery" ? serializeImageGallery([image]) : serializeImageValue(image);
+  }
+  return next;
+}
+
+const MEDIA_LIBRARY = "media-library";
+const IMAGE_FETCH_TIMEOUT_MS = 15_000;
+const IMAGE_IMPORT_DEADLINE_MS = 120_000;
+const IMAGE_FETCH_CONCURRENCY = 6;
+const MAX_IMPORT_IMAGES = 500;
+
+type StoredImageLinks = { images: Map<string, ImageValue>; libraryRecords: CmsRecord[] };
+
+/**
+ * Fetches each linked image once and stores it like an upload, a few at a
+ * time and within an overall deadline. Their media library entries (so they
+ * show in Assets) are added only once every image has arrived. A link that
+ * can't be fetched refuses the import with its row.
+ */
+async function storeImageLinks(collection: CmsCollection, links: ImageLink[]): Promise<StoredImageLinks> {
+  const unique = [...new Map(links.map((link) => [link.url, link])).values()];
+  if (unique.length > MAX_IMPORT_IMAGES) {
+    throw new CmsError("validation", `An import downloads at most ${MAX_IMPORT_IMAGES} images. Split the file and import it in parts.`);
+  }
+  const deadline = AbortSignal.timeout(IMAGE_IMPORT_DEADLINE_MS);
+  const uploaded: string[] = [];
+  try {
+    return await downloadImageLinks(collection, unique, deadline, uploaded);
+  } catch (error) {
+    // Images that arrived before the failure aren't used by anything.
+    await discardStoredFiles(uploaded);
+    throw error;
+  }
+}
+
+async function downloadImageLinks(collection: CmsCollection, unique: ImageLink[], deadline: AbortSignal, uploaded: string[]): Promise<StoredImageLinks> {
+  const files = await mapWithConcurrency(unique, IMAGE_FETCH_CONCURRENCY, async (link) => {
+    let file: { data: Buffer; contentType: string; fileName: string };
+    let location: ReturnType<typeof assetLocation>;
+    try {
+      file = await fetchImage(link.url, deadline);
+      location = assetLocation(collection.id, link.field.key, { mode: "prepare", fileName: file.fileName, contentType: file.contentType, size: file.data.length }, MAX_ASSET_UPLOAD_BYTES);
+    } catch (error) {
+      if (deadline.aborted) {
+        throw new CmsError("validation", `Downloading the images took longer than ${IMAGE_IMPORT_DEADLINE_MS / 60_000} minutes. Import fewer rows at a time.`);
+      }
+      const reason = error instanceof Error ? error.message : "";
+      throw new CmsError("validation", `Import row ${link.row + 1}: ${link.field.label} couldn’t be downloaded from ${link.url}. ${reason}`.trim(), {
+        details: { row: link.row + 1, field: link.field.key }
+      });
+    }
+    const stored = await getBlobStore().upload({ ...location, data: file.data });
+    uploaded.push(stored.url);
+    return { link, url: stored.url, fileName: file.fileName, contentType: file.contentType, size: file.data.length };
+  });
+
+  const images = new Map(files.map((file) => [file.link.url, { src: file.url, fileName: file.fileName, size: file.size } satisfies ImageValue]));
+  const libraryRecords = siteCollectionRegistry().some(({ id }) => id === MEDIA_LIBRARY)
+    ? await createSystemRecords(MEDIA_LIBRARY, files.map((file) => ({
+      assetName: file.fileName,
+      altText: "",
+      license: "owned",
+      sensitive: false,
+      file: file.url,
+      fileType: file.contentType,
+      fileSize: file.size,
+      uploadedAt: new Date().toISOString()
+    })))
+    : [];
+  return { images, libraryRecords };
+}
+
+/** Removes the entries it can; returns the ids it removed. */
+async function removeLibraryRecords(records: CmsRecord[]): Promise<Set<string>> {
+  if (records.length === 0) return new Set();
+  const library = getCollectionOrThrow(MEDIA_LIBRARY);
+  const results = await Promise.allSettled(records.map((record) => getDataStore().deleteRecord(library, record.id)));
+  return new Set(records.flatMap(({ id }, index) => (results[index].status === "fulfilled" ? [id] : [])));
+}
+
+/** Runs `task` over `items`, at most `limit` at once; the first failure stops new work and is thrown once the rest settle. */
+async function mapWithConcurrency<T, R>(items: T[], limit: number, task: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  let failure: { error: unknown } | null = null;
+  const worker = async () => {
+    while (!failure && next < items.length) {
+      const index = next++;
+      try {
+        results[index] = await task(items[index]);
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  if (failure) throw (failure as { error: unknown }).error;
+  return results;
+}
+
+/**
+ * Address ranges an import never fetches from: this machine, private networks,
+ * and ranges that wrap or translate them. One list per family: a single
+ * BlockList also matches IPv4 addresses against IPv4-mapped IPv6 rules.
+ */
+const privateIpv4 = new BlockList();
+for (const [network, prefix] of [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12],
+  ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 4], ["240.0.0.0", 4]
+] as const) privateIpv4.addSubnet(network, prefix, "ipv4");
+const privateIpv6 = new BlockList();
+for (const [network, prefix] of [
+  ["::", 127], ["64:ff9b::", 96], ["64:ff9b:1::", 48], ["2001:db8::", 32], ["2002::", 16],
+  ["fc00::", 7], ["fe80::", 10], ["fec0::", 10], ["ff00::", 8]
+] as const) privateIpv6.addSubnet(network, prefix, "ipv6");
+
+/** Whether an IP address is one an import must not reach. Anything that isn't an address counts as private. */
+export function isPrivateAddress(address: string): boolean {
+  const family = isIP(address);
+  if (family === 4) return privateIpv4.check(address, "ipv4");
+  if (family !== 6) return true;
+  // IPv4-mapped (::ffff:a.b.c.d, or in hex) reaches an IPv4 host: refused rather than unpacked.
+  if (/^::ffff:|^(0{1,4}:){5}ffff:/i.test(address)) return true;
+  return privateIpv6.check(address, "ipv6");
+}
+
+/** Host names an import never fetches from, judged by the name alone. Every resolved address is checked again on connect. */
+export function isPrivateImageHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (isIP(host)) return isPrivateAddress(host);
+  return host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".home.arpa") || !host.includes(".");
+}
+
+class PrivateAddressError extends Error {
+  readonly code = "EPRIVATEADDRESS";
+  constructor() {
+    super("That address isn’t on the public web.");
+  }
+}
+
+/**
+ * dns.lookup that refuses a name resolving to any private address. Used as the
+ * connection's own lookup, so the address checked is the address connected to
+ * (a name can't switch to a private address between the check and the fetch).
+ */
+const publicLookup: LookupFunction = (hostname, options, callback) => {
+  dnsLookup(hostname, { ...options, all: true }, (error, addresses) => {
+    if (error) return callback(error, "", 0);
+    const list = addresses as LookupAddress[];
+    if (list.length === 0 || list.some((entry) => isPrivateAddress(entry.address))) return callback(new PrivateAddressError(), "", 0);
+    if (options.all) return callback(null, list);
+    return callback(null, list[0].address, list[0].family);
+  });
+};
+
+/** What an image request answered: its status, type, declared size and body. */
+export type ImageResponse = { status: number; contentType: string; contentLength: number | null; body: AsyncIterable<Uint8Array> & { destroy?: () => void } };
+export type ImageRequester = (url: URL, signal: AbortSignal) => Promise<ImageResponse>;
+
+/** A GET over https with the public-only lookup. Redirects aren't followed: one could point at a private address. */
+const requestPublicImage: ImageRequester = (url, signal) => new Promise((resolve, reject) => {
+  const request = httpsRequest(url, { method: "GET", lookup: publicLookup, signal, headers: { accept: "image/*" } }, (response) => {
+    const declared = response.headers["content-length"];
+    resolve({
+      status: response.statusCode ?? 0,
+      contentType: String(response.headers["content-type"] ?? ""),
+      contentLength: declared !== undefined && Number.isFinite(Number(declared)) ? Number(declared) : null,
+      body: response
+    });
+  });
+  request.on("error", reject);
+  request.end();
+});
+
+let requestImage: ImageRequester = requestPublicImage;
+
+/** Tests swap the network for a stub; call without an argument to restore it. */
+export function setImageRequesterForTests(requester?: ImageRequester): void {
+  requestImage = requester ?? requestPublicImage;
+}
+
+async function fetchImage(url: string, deadline: AbortSignal): Promise<{ data: Buffer; contentType: string; fileName: string }> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error("It isn’t a web address.");
+  }
+  if (parsed.protocol !== "https:") throw new Error("Only https addresses are fetched.");
+  if (isPrivateImageHost(parsed.hostname)) throw new PrivateAddressError();
+
+  const signal = AbortSignal.any([AbortSignal.timeout(IMAGE_FETCH_TIMEOUT_MS), deadline]);
+  let response: ImageResponse;
+  try {
+    response = await requestImage(parsed, signal);
+  } catch (error) {
+    if (error instanceof PrivateAddressError) throw error;
+    throw new Error(signal.aborted ? "It took too long to answer." : "It couldn’t be reached.");
+  }
+
+  const limit = `It’s over the ${MAX_ASSET_UPLOAD_BYTES / (1024 * 1024)} MiB limit.`;
+  try {
+    if (response.status >= 300 && response.status < 400) throw new Error("It redirects elsewhere, and redirects aren’t followed.");
+    if (response.status < 200 || response.status >= 300) throw new Error(`The server answered ${response.status}.`);
+    const contentType = response.contentType.split(";")[0].trim().toLowerCase();
+    if (!contentType.startsWith("image/")) throw new Error("It isn’t an image.");
+    if (response.contentLength !== null && response.contentLength > MAX_ASSET_UPLOAD_BYTES) throw new Error(limit);
+    // Read with a cap: a body without a length (or with a false one) stops at the limit.
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > MAX_ASSET_UPLOAD_BYTES) throw new Error(limit);
+      chunks.push(Buffer.from(chunk));
+    }
+    return { data: Buffer.concat(chunks), contentType, fileName: imageFileName(parsed) };
+  } catch (error) {
+    response.body.destroy?.();
+    if (signal.aborted && !(error instanceof Error && error.message === limit)) throw new Error("It took too long to download.");
+    throw error;
+  }
+}
+
+/** The file name in an image link, readable and short enough to store. */
+function imageFileName(url: URL): string {
+  const last = url.pathname.split("/").filter(Boolean).pop() ?? "";
+  let name: string;
+  try {
+    name = decodeURIComponent(last);
+  } catch {
+    name = last;
+  }
+  name = name.trim() || "image";
+  if (name.length <= 200) return name;
+  const dot = name.lastIndexOf(".");
+  const extension = dot > 0 && name.length - dot <= 10 ? name.slice(dot) : "";
+  return name.slice(0, 200 - extension.length) + extension;
+}
+
+const FORM_SUBMISSIONS = "form-submissions";
+
+
+/**
+ * An import that updates: each row updates the record whose `matchField`
+ * value (a page's URL) matches; rows that match none are counted, not
+ * created. Only the columns a row carries change. Every row is checked before
+ * anything is written; the records then save one by one.
+ */
+export async function importUpdates(collectionId: string, matchField: string, rows: Array<Record<string, CmsRecordValue>>): Promise<ImportUpdateResult> {
+  const collection = assertWritable(getCollectionOrThrow(collectionId));
+  assertImportRows(rows);
+  const match = collection.fields.find((field) => field.key === matchField);
+  if (!match) {
+    throw new CmsError("validation", `${collection.label} has no ${matchField} field to match rows by.`);
+  }
+  // A unique field names one record per row, so an update can't fan out.
+  if (!isUniqueField(match)) {
+    throw new CmsError("validation", `${collection.label} can’t match rows by ${match.label}: it isn’t unique.`);
+  }
+
+  const store = getDataStore();
+  const { records } = await store.listRecords(collection, {});
+  const matches = matchImportRows(records, matchField, rows);
+  const updates = new Map<string, { record: CmsRecord; values: Record<string, CmsRecordValue> }>();
+  let unmatched = 0;
+  for (const [index, row] of rows.entries()) {
+    const record = matches[index];
+    if (!record) {
+      unmatched += 1;
+      continue;
+    }
+    // The URL identifies the page; an import never changes it.
+    const changes = Object.fromEntries(Object.entries(row).filter(([key]) => key !== matchField));
+    const current = updates.get(record.id)?.values ?? record.values;
+    const publishStatus = hasPublishWorkflow(collection) ? importUpdateStatus(record.publishStatus) : record.publishStatus;
+    try {
+      // The same checks the save below makes, so a bad row stops the import before anything is written.
+      const enforceRequired = !hasPublishWorkflow(collection) || publishStatus === "published" || publishStatus === "queued_to_publish";
+      const values = await buildRecordValues(collection, { ...current, ...changes }, record.values, { enforceRequired, liveValues: record.liveValues });
+      updates.set(record.id, { record, values });
+    } catch (error) {
+      throw rowError(error, index);
+    }
+  }
+
+  const planned = [...updates.values()].map(({ record, values }) => ({ ...record, values }));
+  await assertUniqueValues(collection, planned);
+  for (const { record, values } of updates.values()) {
+    await assertReferencesKept(collection, record.values, values, async (referencing) => (await store.listRecords(referencing, {})).records);
+  }
+
+  const updated: CmsRecord[] = [];
+  for (const { record, values } of updates.values()) {
+    const publishStatus = hasPublishWorkflow(collection) ? importUpdateStatus(record.publishStatus) : record.publishStatus;
+    updated.push(await saveRecord(collection.id, record.id, { ...record, publishStatus, values }, record.modifiedAt));
+  }
+  return { records: updated, unmatched };
+}
+
+function assetLocation(
+  collectionId: string,
+  fieldKey: string,
+  body: UploadAssetBody | PrepareAssetUploadBody,
+  byteLimit: number
+) {
+  const collection = assertCanCreate(assertWritable(getCollectionOrThrow(collectionId)));
+  const field = resolveFieldPath(collection.fields, fieldKey);
+
+  // Uploads serve generic files (`asset`) as well as typed singles:
+  // `image`, `video`, `file`, and opted-in link fields, plus per-item gallery uploads
+  // (`image-gallery`). The stored record value stays a URL/JSON string the
+  // caller composes — no blob deletes happen here.
+  if (!field || (field.type !== "asset" && field.type !== "image" && field.type !== "image-gallery" && field.type !== "video" && field.type !== "file" && (field.type !== "link" || !field.bucket))) {
+    throw new CmsError("not_found", `Unknown asset field: ${fieldKey}`);
+  }
+  const bucket = (field as { bucket: string }).bucket;
+
+  if (!body || typeof body.fileName !== "string" || !body.fileName.trim() || body.fileName.length > 255) {
+    throw new CmsError("validation", "fileName is required.");
+  }
+  if (!Number.isSafeInteger(body.size) || body.size <= 0) {
+    throw new CmsError("validation", "size must be a positive whole number.");
+  }
+  const contentType = typeof body.contentType === "string" && body.contentType
+    ? body.contentType.trim().toLowerCase()
+    : "application/octet-stream";
+  if (!/^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/.test(contentType)) {
+    throw new CmsError("validation", "contentType must be a media type.");
+  }
+  if (
+    (field.type === "image" || field.type === "image-gallery") &&
+    !contentType.startsWith("image/")
+  ) {
+    throw new CmsError("validation", `${field.label} only accepts images.`);
+  }
+  if (field.type === "video" && !contentType.startsWith("video/")) {
+    throw new CmsError("validation", `${field.label} only accepts videos.`);
+  }
+  if (!matchesAcceptMetadata(body.fileName, contentType, field.accept)) {
+    throw new CmsError("validation", `${field.label} does not accept this file type.`);
+  }
+  if (body.size > byteLimit) {
+    throw new CmsError("validation", `File exceeds the ${byteLimit / (1024 * 1024)} MiB upload limit.`);
+  }
+
+  const safeName = sanitizeFileName(body.fileName);
+  const safeField = fieldKey.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const path = `${collection.tableName}/${safeField}/${randomUUID()}-${safeName}`;
+  return { bucket, path, contentType };
+}
+
+export async function prepareAssetUpload(collectionId: string, fieldKey: string, body: PrepareAssetUploadBody): Promise<PreparedAssetUpload> {
+  const store = getBlobStore();
+  const byteLimit = store.prepareUpload ? MAX_DIRECT_ASSET_UPLOAD_BYTES : MAX_ASSET_UPLOAD_BYTES;
+  const location = assetLocation(collectionId, fieldKey, body, byteLimit);
+  if (!store.prepareUpload) return { mode: "bridge" };
+
+  const { path, url, uploadUrl, headers } = await store.prepareUpload({ ...location, size: body.size });
+  return { mode: "direct", uploadUrl, headers, asset: { path, url, fileName: body.fileName, size: body.size } };
+}
+
+export async function uploadAsset(collectionId: string, fieldKey: string, body: UploadAssetBody): Promise<AssetUploadResult> {
+  const location = assetLocation(collectionId, fieldKey, body, MAX_ASSET_UPLOAD_BYTES);
+  if (typeof body.data !== "string" || !body.data) {
+    throw new CmsError("validation", "data is required.");
+  }
+
+  let buffer: Buffer;
+  try {
+    buffer = Buffer.from(body.data, "base64");
+  } catch {
+    throw new CmsError("validation", "data must be base64-encoded.");
+  }
+
+  if (buffer.length !== body.size) {
+    throw new CmsError("validation", "File data does not match the declared size.");
+  }
+
+  const uploaded = await getBlobStore().upload({ ...location, data: buffer });
+
+  return { path: uploaded.path, url: uploaded.url, fileName: body.fileName, size: buffer.length };
+}
+
+/** What the live site holds: published pages (page settings) and every other published record, site settings aside. */
+export async function countPublishedContent(): Promise<{ records: number; pages: number }> {
+  const store = getDataStore();
+  let records = 0;
+  let pages = 0;
+  for (const collection of siteCollectionRegistry()) {
+    if (!hasPublishWorkflow(collection) || collection.settingsView === "site" || !isCollectionEnabled(collection.id)) continue;
+    // Live means what the site renders: published records, plus published
+    // records since re-queued or moved to draft (their live snapshot still serves).
+    const count = store.listLiveRecords
+      ? (await store.listLiveRecords(collection, { limit: 1 })).total
+      : await store.countRecords(collection, { publishStatus: "published" });
+    if (collection.settingsView === "pages") pages += count;
+    else records += count;
+  }
+  return { records, pages };
+}
+
+export async function publishQueued(collectionId?: string): Promise<{ published: number }> {
+  const collections = collectionId
+    ? [getCollectionOrThrow(collectionId)]
+    : siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id));
+  const store = getDataStore();
+
+  // Preflight every collection before any store promotes records, keeping a
+  // multi-collection publish free of partial promotions from preflight validation failures.
+  for (const collection of collections) {
+    if (!hasPublishWorkflow(collection)) continue;
+    const { records } = await store.listRecords(collection, { publishStatus: "queued_to_publish" });
+    await validatePublishRecords(collection, records, "published");
+    await assertUniqueValues(collection, records);
+  }
+
+  let published = 0;
+  for (const collection of collections) {
+    published += await store.publishQueued(collection);
+  }
+
+  // Files deleted before this publish are due once content read after it is
+  // live. Stamped once the records are promoted, so a deployment that started
+  // reading during the promotions doesn't count.
+  const publishedAt = new Date().toISOString();
+  await getDataStore().markFileDeletionsPublished(publishedAt).catch((error: unknown) => console.error("[cms] couldn’t mark deleted asset files as published; the next publish will", error));
+  // With no site to rebuild, the content API serves the new snapshot now. In
+  // workspaces its answers aren't cached, so this publish's deletes can go.
+  // Elsewhere a CDN may serve an answer read up to s-maxage + stale-while-
+  // revalidate ago, so only deletes published that long before can. With a
+  // site, /api/deploy-status collects them once the rebuild is live.
+  if (!deployHookConfigured()) {
+    const cacheWindow = workspacesEnabled() ? 0 : CONTENT_CACHE_WINDOW_MS;
+    await collectDeletedFilesQuietly(new Date(Date.parse(publishedAt) - cacheWindow).toISOString());
+  }
+
+  return { published };
+}
+
+/**
+ * Bulk status override for the selection toolbar ("Update items"). Only
+ * `queued_to_publish`, `draft` and `not_published` are valid targets — `published` is
+ * reached solely through `publishQueued` + a site deploy — and only
+ * collections with a publish workflow can be queued at all.
+ */
+export async function setPublishStatus(collectionId: string, recordIds: string[], status: PublishStatus): Promise<CmsRecord[]> {
+  const collection = assertWritable(getCollectionOrThrow(collectionId));
+
+  if (!Array.isArray(recordIds) || recordIds.length === 0 || !recordIds.every((id) => typeof id === "string")) {
+    throw new CmsError("validation", "recordIds must be a non-empty array of strings.");
+  }
+  if (recordIds.length > MAX_STATUS_RECORD_IDS) {
+    throw new CmsError("validation", `Status updates are limited to ${MAX_STATUS_RECORD_IDS} records per request.`);
+  }
+
+  if (status === "published") {
+    throw new CmsError(
+      "validation",
+      "Records are published by running publishQueued and deploying the site, not by setting status directly. Use 'queued_to_publish' to queue them first."
+    );
+  }
+  if (!STATUS_TARGETS.includes(status)) {
+    throw new CmsError("validation", "publishStatus must be 'queued_to_publish', 'draft', or 'not_published'.");
+  }
+
+  if (!hasPublishWorkflow(collection)) {
+    throw new CmsError("validation", `${collection.label} has no publish workflow.`);
+  }
+
+  const store = getDataStore();
+  const selectedRecords: CmsRecord[] = [];
+  // Resolve every requested id before mutating any selection, including draft/unpublish actions.
+  for (const recordId of new Set(recordIds)) {
+    const record = await store.getRecord(collection, recordId);
+    if (!record) throw new CmsError("not_found", `Unknown record: ${recordId}`);
+    selectedRecords.push(record);
+  }
+  if (status === "queued_to_publish") {
+    await validatePublishRecords(collection, selectedRecords, "queued");
+    await assertUniqueValues(collection, selectedRecords);
+  }
+
+  return store.setPublishStatus(collection, recordIds, status);
+}

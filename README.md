@@ -11,3 +11,7 @@ POST /api/enquiries accepts JSON with name, email, company, topics (string array
 
 Send a UUID v4 `Idempotency-Key` header and reuse the same key for an identical retry, particularly if the first send timed out. Only Resend deduplicates identical retries, for 24 hours. Cloudflare's HTTP send API does not document idempotency. To avoid a duplicate, do not auto-retry with Cloudflare after an ambiguous timeout; check the mailbox or use an explicit manual retry. A 201 with `{ok:true,id}` indicates provider acceptance, not confirmed recipient delivery. Failure responses should keep form contents on screen and offer retry or direct contact by email. Fire one consent-gated lead event only after 201 and do not send visitor details, receipt IDs, or form contents to GTM/GA4.
 
+
+## Shared platform
+
+The shared Three Acts platform lives in [platform/](platform/README.md) and uses its own Vercel project root, runtime and domain. This repository's root continues to serve enquiries.
