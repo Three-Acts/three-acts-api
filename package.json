@@ -1,1 +1,38 @@
-{"name":"threeacts-enquiry-api","version":"1.0.0","private":true,"type":"module","scripts":{"test":"node --test"},"engines":{"node":"22.x"}}
+{
+  "name": "@three-acts/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "packageManager": "npm@11.12.1",
+  "scripts": {
+    "dev": "tsx scripts/dev-server.ts",
+    "build": "tsc --noEmit",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "schema:sql": "tsx scripts/print-schema.ts",
+    "schema:extensions": "tsx scripts/print-schema-extensions.ts",
+    "schema:json": "tsx scripts/print-schema-json.ts",
+    "schema:diff": "tsx scripts/diff-schema.ts",
+    "schema:migrate": "tsx scripts/diff-schema.ts --write",
+    "test": "tsx --test \"src/**/*.test.ts\" \"test/**/*.test.js\"",
+    "test:integration": "tsx --test \"integration/*.test.mjs\""
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1187.0",
+    "@aws-sdk/s3-request-presigner": "3.1187.0",
+    "@supabase/supabase-js": "^2.110.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.1",
+    "eslint": "^9.39.1",
+    "globals": "^16.5.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.46.3",
+    "@types/node": "^25.0.0",
+    "@vercel/node": "^5.5.13",
+    "tsx": "^4.21.0"
+  }
+}

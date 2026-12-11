@@ -1,0 +1,393 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  CmsError,
+  columnForField,
+  hasPublishWorkflow,
+  resolveSavedStatus,
+  systemColumnsFor,
+  type CmsCollection,
+  type CmsField,
+  type CmsRecord,
+  type CmsRecordValue,
+  type ListRecordsOptions,
+  type ListRecordsResult,
+  type PublishStatus
+} from "../../domains/cms-schema/index.js";
+import { getServiceClient } from "../supabase.js";
+import { cmsBuckets, type CmsBlobStore, type CmsDataStore, type FileDeletionQuery, type NewRecordRow, type QueuedFileDeletion, type StoredBlob, type UpdateRecordOptions } from "./store.js";
+
+/** Field types whose backing column is free text and safe to `ilike` search over. */
+const SEARCHABLE_FIELD_TYPES = new Set<CmsField["type"]>(["text", "textarea", "slug"]);
+
+function requireClient(): SupabaseClient {
+  const client = getServiceClient();
+  if (!client) {
+    throw new CmsError("unavailable", "Supabase is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.");
+  }
+  return client;
+}
+
+/** Stored files waiting for the next live publish (`CmsDataStore.queueFileDeletions`). */
+const FILE_DELETIONS_TABLE = "cms_file_deletions";
+// About 5 KB of query string with Supabase storage URLs, well inside common URL limits.
+const DROP_BATCH = 20;
+
+/** A PostgREST filter value in double quotes, so its commas, dots and colons don't end it. */
+function postgrestQuoted(value: string): string {
+  return `"${value.replace(/["\\]/g, (character) => `\\${character}`)}"`;
+}
+
+function resolveSortColumn(collection: CmsCollection, key: string): string {
+  const sys = systemColumnsFor(collection);
+
+  switch (key) {
+    case "id":
+      return sys.id;
+    case "publishStatus":
+      return sys.publishStatus;
+    case "createdAt":
+      return sys.createdAt;
+    case "modifiedAt":
+      return sys.modifiedAt;
+    default: {
+      const field = collection.fields.find((item) => item.key === key);
+      return field ? columnForField(collection, field) : sys.modifiedAt;
+    }
+  }
+}
+
+/** Escapes ILIKE's own wildcard and the `.or()` filter separator so user input is matched literally. */
+function escapeSearchTerm(term: string): string {
+  return term.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/,/g, "\\,");
+}
+
+function toRecordValue(field: CmsField, raw: unknown): CmsRecordValue {
+  if (raw === null || raw === undefined) {
+    if (field.type === "boolean") return false;
+    if (field.type === "number") return 0;
+    return "";
+  }
+
+  if (field.type === "number") {
+    return typeof raw === "number" ? raw : Number(raw);
+  }
+
+  if (field.type === "boolean") {
+    return Boolean(raw);
+  }
+
+  // Datetimes come back from Supabase already as ISO strings; everything else
+  // (text/textarea/slug/select/asset/image/image-gallery/readonly) is stored as plain text.
+  return String(raw);
+}
+
+function toIsoString(raw: unknown): string {
+  if (typeof raw === "string") {
+    return raw;
+  }
+  if (raw instanceof Date) {
+    return raw.toISOString();
+  }
+  return new Date().toISOString();
+}
+
+function mapRowToRecord(collection: CmsCollection, row: Record<string, unknown>): CmsRecord {
+  const sys = systemColumnsFor(collection);
+  const values: Record<string, CmsRecordValue> = {};
+
+  for (const field of collection.fields) {
+    const column = columnForField(collection, field);
+    values[field.key] = toRecordValue(field, row[column]);
+  }
+
+  return {
+    id: String(row[sys.id]),
+    publishStatus: (row[sys.publishStatus] as PublishStatus | undefined) ?? "not_published",
+    createdAt: toIsoString(row[sys.createdAt]),
+    modifiedAt: toIsoString(row[sys.modifiedAt]),
+    values,
+    liveValues: hasPublishWorkflow(collection) ? snapshotValues(collection, row[sys.liveValues]) : null
+  };
+}
+
+function snapshotValues(collection: CmsCollection, raw: unknown): Record<string, CmsRecordValue> | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const input = raw as Record<string, unknown>;
+  return Object.fromEntries(collection.fields.map((field) => [field.key, toRecordValue(field, input[field.key])]));
+}
+
+/** Kept deterministic to match scripts/schema/sql.ts without importing build tooling. */
+export function publishFunctionName(tableName: string): string {
+  return `cms_publish_${tableName}`;
+}
+
+function mapRecordToRow(collection: CmsCollection, values: Record<string, CmsRecordValue>): Record<string, unknown> {
+  const row: Record<string, unknown> = {};
+
+  for (const field of collection.fields) {
+    const column = columnForField(collection, field);
+    const value = values[field.key];
+    // Built-in form writes stay compatible with databases that have not applied the custom-forms migration.
+    if (collection.id === "form-submissions" && field.key === "customFields" && !value) continue;
+    row[column] = value === undefined || ((field.type === "datetime" || field.storageType === "uuid") && value === "") ? null : value;
+  }
+
+  return row;
+}
+
+/** `CmsDataStore` backed by a Supabase/Postgres table per collection (see scripts/print-schema.ts). */
+export class SupabaseDataStore implements CmsDataStore {
+  readonly name = "supabase";
+
+  constructor(private readonly getClient: () => SupabaseClient = requireClient) {}
+
+  private async queryRows(collection: CmsCollection, options: ListRecordsOptions, live: boolean): Promise<{ rows: Record<string, unknown>[]; total: number }> {
+    const client = this.getClient();
+    const sys = systemColumnsFor(collection);
+    const rows: Record<string, unknown>[] = [];
+    let offset = options.offset ?? 0;
+    let total = 0;
+    const requested = options.limit ?? Number.POSITIVE_INFINITY;
+
+    // PostgREST caps each response (normally 1,000). The no-limit store
+    // contract means all matching rows, notably for whole-queue preflight.
+    // Advance by actual response size so a lower configured cap is safe too.
+    while (rows.length < requested) {
+      let query = client.from(collection.tableName).select("*", { count: "exact" });
+      if (live) {
+        query = query.not(sys.liveValues, "is", null).in(sys.publishStatus, ["published", "draft", "queued_to_publish"]);
+      } else if (options.publishStatus) {
+        query = query.eq(sys.publishStatus, options.publishStatus);
+      }
+      if (options.search) {
+        const fields = collection.fields.filter((field) => SEARCHABLE_FIELD_TYPES.has(field.type));
+        if (fields.length > 0) {
+          const term = escapeSearchTerm(options.search);
+          query = query.or(fields.map((field) => `${live ? `${sys.liveValues}->>${field.key}` : columnForField(collection, field)}.ilike.%${term}%`).join(","));
+        }
+      }
+      const key = options.sort?.key ?? "modifiedAt";
+      const field = collection.fields.find((item) => item.key === key);
+      const sortColumn = live && field ? `${sys.liveValues}->${field.key}` : resolveSortColumn(collection, key);
+      query = query.order(sortColumn, { ascending: options.sort?.direction === "asc" });
+      // Stable ties are essential when crossing response pages.
+      if (sortColumn !== sys.id) query = query.order(sys.id, { ascending: true });
+      const pageSize = Math.min(500, requested - rows.length);
+      const { data, error, count } = await query.range(offset, offset + pageSize - 1);
+      if (error) throw error;
+      const page = (data ?? []) as Record<string, unknown>[];
+      total = count ?? total;
+      rows.push(...page);
+      offset += page.length;
+      if (page.length === 0 || (count !== null && offset >= count)) break;
+    }
+    return { rows, total };
+  }
+
+  async listRecords(collection: CmsCollection, options: ListRecordsOptions): Promise<ListRecordsResult> {
+    const { rows, total } = await this.queryRows(collection, options, false);
+    return { records: rows.map((row) => mapRowToRecord(collection, row)), total };
+  }
+
+  async listLiveRecords(collection: CmsCollection, options: ListRecordsOptions): Promise<ListRecordsResult> {
+    if (!hasPublishWorkflow(collection)) return { records: [], total: 0 };
+    const { rows, total } = await this.queryRows(collection, options, true);
+    return {
+      records: rows.map((row) => {
+        const record = mapRowToRecord(collection, row);
+        // Never fall back to working values for a public response.
+        return { ...record, values: { ...record.liveValues }, liveValues: undefined };
+      }),
+      total
+    };
+  }
+
+  async countRecords(collection: CmsCollection, filter?: { publishStatus?: PublishStatus }): Promise<number> {
+    const client = this.getClient();
+    const sys = systemColumnsFor(collection);
+    let query = client.from(collection.tableName).select("*", { count: "exact", head: true });
+    if (filter?.publishStatus) {
+      query = query.eq(sys.publishStatus, filter.publishStatus);
+    }
+    const { count, error } = await query;
+    if (error) {
+      throw error;
+    }
+    return count ?? 0;
+  }
+
+  async getRecord(collection: CmsCollection, recordId: string): Promise<CmsRecord | null> {
+    const client = this.getClient();
+    const sys = systemColumnsFor(collection);
+    const { data, error } = await client.from(collection.tableName).select("*").eq(sys.id, recordId).maybeSingle();
+    if (error) {
+      throw error;
+    }
+    return data ? mapRowToRecord(collection, data as Record<string, unknown>) : null;
+  }
+
+  async insertRecords(
+    collection: CmsCollection,
+    rows: NewRecordRow[]
+  ): Promise<CmsRecord[]> {
+    const client = this.getClient();
+    const sys = systemColumnsFor(collection);
+    const now = new Date().toISOString();
+
+    const payload = rows.map((row) => ({
+      ...mapRecordToRow(collection, row.values),
+      [sys.publishStatus]: row.publishStatus,
+      ...(hasPublishWorkflow(collection) ? { [sys.liveValues]: row.publishStatus === "published" ? row.values : null } : {}),
+      [sys.createdAt]: row.createdAt ?? now,
+      [sys.modifiedAt]: now
+    }));
+
+    const { data, error } = await client.from(collection.tableName).insert(payload).select("*");
+    if (error) {
+      throw error;
+    }
+
+    return (data ?? []).map((row: Record<string, unknown>) => mapRowToRecord(collection, row));
+  }
+
+  async updateRecord(collection: CmsCollection, record: CmsRecord, expectedModifiedAt?: string, options?: UpdateRecordOptions): Promise<CmsRecord | "conflict" | null> {
+    const client = this.getClient();
+    const sys = systemColumnsFor(collection);
+    const stored = await this.getRecord(collection, record.id);
+    if (!stored) return null;
+    if (expectedModifiedAt !== undefined && stored.modifiedAt !== expectedModifiedAt) return "conflict";
+
+    const storedLive = stored.liveValues ?? null;
+    const patchedLive = options?.liveValuesPatch && storedLive ? { ...storedLive, ...options.liveValuesPatch } : storedLive;
+    const { publishStatus: status, liveValues } = resolveSavedStatus(collection, { publishStatus: stored.publishStatus, liveValues: patchedLive }, record.publishStatus, record.values);
+
+    const payload: Record<string, unknown> = {
+      ...mapRecordToRow(collection, record.values),
+      [sys.publishStatus]: status,
+      [sys.modifiedAt]: new Date().toISOString(),
+      ...(hasPublishWorkflow(collection) ? { [sys.liveValues]: liveValues } : {})
+    };
+    // Always condition on the snapshot we read, including system writes.
+    // A concurrent promotion/edit must not be overwritten by this request.
+    const { data, error } = await client.from(collection.tableName).update(payload)
+      .eq(sys.id, record.id).eq(sys.modifiedAt, stored.modifiedAt).select("*");
+    if (error?.code === "PT409" && collection.id === "orders") throw new CmsError("conflict", error.message);
+    if (error) throw error;
+    if (data && data.length > 0) return mapRowToRecord(collection, data[0] as Record<string, unknown>);
+    return await this.getRecord(collection, record.id) ? "conflict" : null;
+  }
+
+  async deleteRecord(collection: CmsCollection, recordId: string): Promise<boolean> {
+    const client = this.getClient();
+    const sys = systemColumnsFor(collection);
+    const { data, error } = await client.from(collection.tableName).delete().eq(sys.id, recordId).select(sys.id);
+    if (error?.code === "PT409" && collection.id === "orders") throw new CmsError("conflict", error.message);
+    if (error) throw error;
+    return (data?.length ?? 0) > 0;
+  }
+
+  async publishQueued(collection: CmsCollection): Promise<number> {
+    if (!hasPublishWorkflow(collection)) return 0;
+    // A database statement captures working values and changes status
+    // together; a fetch-then-update loop could promote a stale snapshot.
+    const { data, error } = await this.getClient().rpc(publishFunctionName(collection.tableName));
+    if (error) throw error;
+    return Number(data ?? 0);
+  }
+
+  async setPublishStatus(collection: CmsCollection, recordIds: string[], status: PublishStatus): Promise<CmsRecord[]> {
+    const client = this.getClient();
+    const sys = systemColumnsFor(collection);
+    const now = new Date().toISOString();
+
+    const { data, error } = await client
+      .from(collection.tableName)
+      .update({ [sys.publishStatus]: status, [sys.modifiedAt]: now, ...(hasPublishWorkflow(collection) && status === "not_published" ? { [sys.liveValues]: null } : {}) })
+      .in(sys.id, recordIds)
+      .select("*");
+    if (error) {
+      throw error;
+    }
+
+    const records = (data ?? []).map((row: Record<string, unknown>) => mapRowToRecord(collection, row));
+    const byId = new Map(records.map((record) => [record.id, record]));
+    return recordIds.map((id) => byId.get(id)).filter((record): record is CmsRecord => Boolean(record));
+  }
+
+  // The deletion queue lives in its own table (migration 20261209200000_file-deletions.sql), not the registry.
+  async queueFileDeletions(urls: string[], requestedAt: string): Promise<void> {
+    if (!urls.length) return;
+    const { error } = await this.getClient()
+      .from(FILE_DELETIONS_TABLE)
+      .upsert([...new Set(urls)].map((url) => ({ url, requested_at: requestedAt, published_at: null })), { onConflict: "url" });
+    if (error) throw error;
+  }
+
+  async markFileDeletionsPublished(publishedAt: string): Promise<void> {
+    const { error } = await this.getClient().from(FILE_DELETIONS_TABLE).update({ published_at: publishedAt }).is("published_at", null).lte("requested_at", publishedAt);
+    if (error) throw error;
+  }
+
+  async listFileDeletions({ limit = 1000, publishedBy }: FileDeletionQuery = {}): Promise<QueuedFileDeletion[]> {
+    let query = this.getClient().from(FILE_DELETIONS_TABLE).select("url, requested_at, published_at");
+    if (publishedBy !== undefined) query = query.lte("published_at", publishedBy);
+    const { data, error } = await query.order("published_at", { nullsFirst: false }).order("requested_at").limit(limit);
+    if (error) throw error;
+    return (data ?? []).map((row: { url: string; requested_at: string; published_at: string | null }) => ({
+      url: row.url,
+      requestedAt: new Date(row.requested_at).toISOString(),
+      ...(row.published_at ? { publishedAt: new Date(row.published_at).toISOString() } : {})
+    }));
+  }
+
+  // One request per 20 entries, each matched by its URL and request time.
+  async dropFileDeletions(entries: QueuedFileDeletion[]): Promise<void> {
+    for (let start = 0; start < entries.length; start += DROP_BATCH) {
+      const match = entries.slice(start, start + DROP_BATCH).map(({ url, requestedAt }) => `and(url.eq.${postgrestQuoted(url)},requested_at.eq.${postgrestQuoted(requestedAt)})`);
+      const { error } = await this.getClient().from(FILE_DELETIONS_TABLE).delete().or(match.join(","));
+      if (error) throw error;
+    }
+  }
+}
+
+/** `CmsBlobStore` backed by Supabase Storage. */
+export class SupabaseBlobStore implements CmsBlobStore {
+  readonly name = "supabase";
+
+  async upload(input: { bucket: string; path: string; contentType: string; data: Buffer }): Promise<{ path: string; url: string }> {
+    const client = requireClient();
+    const { error } = await client.storage.from(input.bucket).upload(input.path, input.data, {
+      contentType: input.contentType,
+      upsert: false
+    });
+
+    if (error) {
+      throw error;
+    }
+
+    const { data } = client.storage.from(input.bucket).getPublicUrl(input.path);
+    return { path: input.path, url: data.publicUrl };
+  }
+
+  locate(url: string): StoredBlob | null {
+    const client = getServiceClient();
+    if (!client) return null;
+    for (const bucket of cmsBuckets()) {
+      // The same public URL `upload` returns, minus the file: supabase-js owns its shape and encoding.
+      const prefix = client.storage.from(bucket).getPublicUrl("_").data.publicUrl.slice(0, -1);
+      if (!url.startsWith(prefix) || url.length === prefix.length) continue;
+      try {
+        return { bucket, path: decodeURI(url.slice(prefix.length)) };
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  async delete(blob: StoredBlob): Promise<void> {
+    // Removing a path that isn't there isn't an error in Supabase Storage.
+    const { error } = await requireClient().storage.from(blob.bucket).remove([blob.path]);
+    if (error) throw error;
+  }
+}

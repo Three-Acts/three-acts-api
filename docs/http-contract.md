@@ -1,0 +1,72 @@
+# Shared platform HTTP contract
+
+One deployment serves platform and legacy enquiries under `/api/*`. Use `@three-acts/sdk` for website calls. Source uses the SDK transport and the API-owned authoring types for staff and client management.
+
+## Scopes and responses
+
+- Pass `X-Workspace` with the immutable client workspace key on scoped routes. Pass `X-Site` with the website slug for additional sites. Requests with only `X-Workspace` select `main` in a workspace that has one. A legacy single-site deployment can omit both headers.
+- Workspace and site identifiers select a request context. The API verifies bearer sessions, shopper ownership and editor permissions separately. Shopper sessions are scoped to the issuing site or its explicitly configured project shop. Agency routes derive access from the authenticated person's current memberships.
+- Successful requests generally return `{"ok":true,"data":…}`. Failures return `{"ok":false,"error":{"code":"…","message":"…"}}` with an optional `details` field. Consumers should use the HTTP status and error code for branching.
+- Scoped responses use `Cache-Control: no-store` in workspace mode. CORS varies on `Origin`, `X-Workspace` and `X-Site`. Set the explicit browser origins on the API if a consumer calls across origins.
+- Use additive wire changes where possible. Keep established paths, status codes, context and field meanings compatible. A breaking change needs a new versioned contract, a window for both contracts, migration instructions and consumer verification.
+
+## Site and published content
+
+| Request | Contract |
+| --- | --- |
+| `GET /api/platform-health` | Service liveness and timestamp on all origins. `/api/health` preserves the liveness format for the requested hostname. |
+| `GET /api/site/features` | `{ features, managesShopAccounts?, managesAnalytics? }` for the resolved website. A linked order portal reports `managesShopAccounts: false`. A site with analytics explicitly disabled reports `managesAnalytics: false`. The API enforces capabilities on the applicable routes. |
+| `GET /api/content/collections/:collectionId/records` | Reads published editorial snapshots as `{records,total}`. Supports `limit` (1–500), `offset`, `sortKey` and `sortDirection` (`asc` or `desc`). |
+| `GET /api/content/project/collections/:collectionId/records` | Reads a configured project-wide published collection using the same query and response contract. The project and source site come from the API registry. |
+| `GET /api/content/redirects` | Reads public redirects as `{redirects}`. |
+
+A project can opt in to shared published content with `WORKSPACE_<WORKSPACE_KEY>__PROJECT_<PROJECT_KEY>_SHARED_CONTENT` such as `{"sourceSite":"store","collections":["articles"]}`. Use uppercase keys with underscores for hyphens. Both sites must be assigned to the same explicit project. The shared route returns `404 project_content_unavailable` when the requested collection is unavailable to that project. An invalid source configuration returns `503 project_content_unconfigured`. These snapshots are public under the source site's published content contract. Sharing published content grants no shopper or private-data access. Project commerce has a separate opt-in and authorization policy.
+
+Build ordinary editorial pages from these public snapshots. Make authenticated and operational requests at runtime. Source publishes updates to live snapshots before requesting a rebuild. A failed build leaves the previously shipped static deployment available.
+
+
+### Website capability settings
+
+The supported capability keys are `auth`, `commerce`, `forms`, `order-history`, and `analytics`. Order history requires auth. Signed-in storefronts with commerce also select order history because checkout uses the protected order detail. A project portal can use `auth,order-history` with commerce disabled.
+
+`GET /api/cms/agency/workspaces/:key/sites/:siteSlug/features` gives an authorized workspace user `{ features, override }`. The same path accepts `PATCH { features }` from users who can manage sites in the workspace. An explicit array replaces the site override. An empty array turns off optional features, and `null` restores the site-prefixed `PLATFORM_FEATURES` environment setting or the legacy default. The legacy set is `auth,commerce,forms,order-history`. The API rejects unsupported values and enforces the saved settings on the related routes.
+
+The public feature response is served without CDN caching. Hosted API instances may retain their agency snapshot for up to five seconds. Rebuild the static website after changes to publish matching routes and components.
+
+## Website runtime
+
+| Request | Contract |
+| --- | --- |
+| `GET /api/forms/definitions?form=:id` | Reads the approved public field definition for a custom form on the selected website. |
+| `POST /api/forms/submit` | Validates and saves a contact, newsletter, inquiry, or site-configured form. Legacy built-in inputs remain supported. |
+| `POST /api/auth/sign-up` | Creates a site shopper and returns a signed session. |
+| `POST /api/auth/sign-in` | Takes `{email,password,scope?}` and returns a session. The default scope is `shop`. Source requests `cms`. |
+| `GET /api/auth/session` | Returns `{user}` for a valid bearer token or `{user:null}` when no session is active. |
+| `POST /api/auth/sign-out` | The SDK drops its local token. Current bearer tokens expire according to the configured lifetime. |
+| `GET, PUT /api/auth/account` | Reads or updates the signed-in shopper's profile. |
+| `GET /api/shop/products` and `GET /api/shop/products/:slug` | Reads the live catalogue. |
+| `GET, POST /api/shop/products/:slug/reviews` | Reads approved reviews and accepts new reviews for moderation. |
+| `POST /api/shop/discounts/validate` | Checks a code for the current cart. A rejected code returns `{valid:false,reason}`. |
+| `POST /api/shop/quote` | Takes `{lines,discountCode?,country,shippingMethod}` and returns `{breakdown,currency,payment?}`. Uses current stock, prices and discounts. Hosted sites see their available payment method. |
+| `POST /api/shop/checkout` | Returns `201` with `{order}` in mock mode. Hosted mode requires `Idempotency-Key` and returns `{payment}` with an attempt ID and, when available, a redirect to the provider. |
+| `GET /api/shop/checkout/status?attempt=:id` | Reads the status of a hosted attempt. It checks the signed-in shopper or the guest key attached to the attempt. |
+| `POST /api/finance/webhooks/stripe/:workspace/:site` | Verifies the scoped Stripe signature over the original request bytes before applying a provider event. |
+| `POST /api/finance/reconcile` | Allows the scoped administrator or reconciliation service to verify and reconcile a hosted attempt. |
+| `GET /api/shop/orders` and `GET /api/shop/orders/:orderNumber` | Requires a valid shopper bearer for the selected site and limits results to that shopper's orders. |
+
+An explicitly disabled feature responds with `404 feature_disabled`. An invalid scope or token can also lead to `400`, `401`, `403` or `404` according to the route and authorization rule.
+
+## Source management
+
+The API-owned `src/domains/cms-schema/api-contract.ts` defines the CMS path builders, request types and route inventory. The app validates editor bearer sessions on scoped management routes. The configured legacy single-site publishing token is for server-side scripts.
+
+- `GET /api/cms/workspaces` lists accessible workspaces. The agency routes under `/api/cms/agency` manage the directory, permissions, invitations and activity through an authenticated agency session.
+- `POST /api/cms/agency/workspaces/:key/projects` accepts `{name,slug}` and `PATCH /api/cms/agency/workspaces/:key/projects/:projectKey` accepts `{name}`. An authorized workspace admin can use either route. The response is the updated workspace view.
+- `POST /api/cms/agency/workspaces/:key/sites` accepts an optional `projectKey` for a new site. The workspace view includes project entries and each site's project key. Older sites keep an implicit project and their existing data identity.
+- `/api/cms/collections/*` manages site records and uploads. Source uploads to an authorized, short-lived storage URL when the storage adapter supports direct upload.
+- `GET, POST /api/cms/media/private` lists or uploads private files for authorized editors. `GET, DELETE /api/cms/media/private/:fileId` creates a scoped short-lived download URL or deletes the file.
+- `POST /api/cms/publish` promotes queued edits. `POST /api/deploy` triggers the selected site's configured hook. `GET /api/deploy-status` returns its normalized status.
+
+See also [Finance](finance.md) and [project commerce](project-commerce.md).
+
+The enquiry route preserves its existing [compatibility contract](enquiries.md) on the shared API.

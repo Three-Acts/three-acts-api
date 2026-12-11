@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "routes": [
+    {
+      "src": "^/api/(?<endpoint>.+)$",
+      "dest": "/api/index",
+      "transforms": [
+        { "type": "request.path", "op": "set", "args": "/api/$endpoint" }
+      ]
+    }
+  ]
+}
