@@ -1,4 +1,9 @@
 node_modules/
 .env*
+!.env.example
 .vercel/
-
+dist/
+data/*
+!data/.gitkeep
+*.tsbuildinfo
+/.authoring-*/

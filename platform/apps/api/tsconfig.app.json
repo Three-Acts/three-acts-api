@@ -1,7 +1,0 @@
-{
-  "extends": "../../tsconfig.base.json",
-  "compilerOptions": {
-    "types": ["node", "@vercel/node"]
-  },
-  "include": ["api/**/*.ts", "scripts/**/*.ts"]
-}
