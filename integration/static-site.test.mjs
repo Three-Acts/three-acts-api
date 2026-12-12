@@ -335,7 +335,9 @@ test("the same API composes marketing, account and transactional sites", { timeo
       await page.locator("astro-island").filter({ has: page.getByRole("button", { name: "Add to cart" }) })
         .locator("xpath=self::*[not(@ssr)]").waitFor({ state: "attached" });
       await page.getByRole("button", { name: "Add to cart" }).click();
-      await page.goto(shopHost.origin + "/checkout");
+      // Wait for the live stock check and durable cart write before leaving the product.
+      await page.getByRole("link", { name: "View cart", exact: true }).click();
+      await page.getByRole("link", { name: "Proceed to checkout", exact: true }).click();
 
       await page.getByRole("textbox", { name: /^Full name/ }).fill("Fixture Shopper");
       await page.getByRole("textbox", { name: "Email", exact: true }).fill("browser-guest@example.test");
