@@ -1,10 +1,11 @@
 import { getAuthSecret } from "../../services/auth/config.js";
+import { checkEditorLimits } from "../../services/request-limit.js";
 import { siteFeatures } from "../../services/features.js";
 import { hostedPaymentOptions } from "../../services/finance/checkout.js";
 import { ApiError, ok, withApi } from "../../services/http.js";
 import { publicationMarker, verificationOrigin } from "../../services/publishing/revision.js";
 import { sitePricing } from "../../services/shop/checkout.js";
-import { withProjectShopData } from "../../services/shop/project-shop.js";
+import { sharedShopBinding, withProjectShopData } from "../../services/shop/project-shop.js";
 import { getServiceClient } from "../../services/supabase.js";
 import { isHosted, workspaceEnv } from "../../services/workspaces.js";
 
@@ -29,9 +30,10 @@ export default withApi(["GET"], async (_request, response) => {
       if (!workspaceEnv("VERCEL_PROJECT_ID") || !workspaceEnv("VERCEL_TOKEN")) throw new Error("Missing deployment checks");
     }
     if (isHosted() || getServiceClient()) {
-      await checkDatabase();
-      await publicationMarker();
-      if (features.includes("auth")) await withProjectShopData(checkDatabase);
+      await Promise.all([
+        checkDatabase(), publicationMarker(), isHosted() && checkEditorLimits(),
+        features.includes("auth") && sharedShopBinding() && withProjectShopData(checkDatabase)
+      ]);
     }
     ok(response, { ready: true });
   } catch {

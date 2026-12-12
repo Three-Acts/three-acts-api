@@ -225,7 +225,8 @@ function header(value: string | string[] | undefined): string | undefined {
 export function withWorkspace<T>(
   request: Pick<VercelRequest, "headers">,
   required: boolean,
-  run: () => T | Promise<T>
+  run: () => T | Promise<T>,
+  fresh = false
 ): T | Promise<T> {
   if (isHosted() && !workspacesEnabled()) {
     throw new ApiError(503, "workspaces_unconfigured", "Hosted platform routes require a registered workspace.");
@@ -242,7 +243,7 @@ export function withWorkspace<T>(
   if (agencyEnabled()) {
     // Loaded on demand: most deployments without the agency store never need it.
     return import("./agency/service.js")
-      .then(({ resolveAgencyScope }) => resolveAgencyScope(workspaceKey ?? DEFAULT_WORKSPACE, siteSlug ?? MAIN_SITE_SLUG, Boolean(request.headers.authorization)))
+      .then(({ resolveAgencyScope }) => resolveAgencyScope(workspaceKey ?? DEFAULT_WORKSPACE, siteSlug ?? MAIN_SITE_SLUG, fresh || Boolean(request.headers.authorization)))
       .then((scope) => context.run(scope, run));
   }
 

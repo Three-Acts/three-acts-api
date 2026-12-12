@@ -175,6 +175,13 @@ test("deleting a person removes the account but keeps the customer record", asyn
   refused(await call(person, { method: "DELETE", path: identity.id, token: editor }), 404, "not_found");
   refused(await call(account, { token: session.token }), 401);
   assert.equal((await findRecords("customers", (record) => record.id === session.user.customerId)).length, 1);
+  const replacement = await getIdentityStore().create({ email: identity.email, customerId: identity.customerId, passwordHash: null });
+  assert.notEqual(replacement.sessionVersion, identity.sessionVersion);
+  refused(await call(account, { token: session.token }), 401);
+  const { token } = signAccountLink(replacement, "invite", siteKey(), SECRET);
+  data(await call(passwordReset, { method: "POST", body: { token, password: "replacement-password" } }));
+  refused(await call(account, { token: session.token }), 401);
+  assert.ok(await signIn({ email: identity.email, password: "replacement-password" }));
 });
 
 test("unknown people routes and actions are refused", async (t) => {

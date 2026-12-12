@@ -38,10 +38,10 @@ function fixture(t: TestContext) {
   });
 }
 
-async function preview(input: ReturnType<typeof cart>) {
+async function preview(input: ReturnType<typeof cart>, destination: { country?: string; shippingMethod?: string } = {}) {
   let dto: ApiResponse<ValidateDiscountResponse> | undefined;
   await validate({
-    method: "POST", query: {}, headers: {}, body: { code: input.discountCode, lines: input.lines }
+    method: "POST", query: {}, headers: {}, body: { code: input.discountCode, lines: input.lines, ...destination }
   } as unknown as VercelRequest, {
     setHeader() {},
     status() { return this; },
@@ -129,4 +129,27 @@ test("a site can opt in to local pricing while invalid settings and mixed curren
   await rejectEverywhere(cart("DELIVERY", "content-package"), /currency is unavailable/);
   process.env.SHOP_PRICING = "{}";
   await assert.rejects(quoteCart(input), { code: "pricing_unconfigured" });
+});
+
+test("free delivery is rechecked against the actual destination without consuming an unused code", async (t) => {
+  fixture(t);
+  process.env.SHOP_PRICING = JSON.stringify({
+    currency: "ZAR", vatRate: 0, pricesIncludeVat: false,
+    shipping: { domesticCountry: "ZA", domestic: 0, international: 100, freeOverInclVat: 200 }
+  });
+  const used = await promotion("SHIP", 0, 0, "free_shipping");
+  const input = cart("SHIP");
+  const domestic = await preview(input);
+  assert.equal(domestic.valid, false);
+  assert.equal(domestic.destinationDependent, true);
+  await assert.rejects(checkout(input, null), /already free/);
+  assert.equal(await used(), 0);
+  input.shipping.country = "GB";
+  input.shipping.method = "international";
+  const overseas = await preview(input, { country: "gb", shippingMethod: "international" });
+  assert.equal(overseas.valid, true);
+  assert.equal(overseas.breakdown?.shippingTotal, 0);
+  assert.deepEqual((await quoteCart(input)).breakdown, overseas.breakdown);
+  assert.equal((await checkout(input, null)).order.shippingTotal, 0);
+  assert.equal(await used(), 1);
 });

@@ -166,7 +166,9 @@ export class SupabaseDataStore implements CmsDataStore {
           query = query.or(fields.map((field) => `${live ? `${sys.liveValues}->>${field.key}` : columnForField(collection, field)}.ilike.%${term}%`).join(","));
         }
       }
-      const key = options.sort?.key ?? "modifiedAt";
+      // Draft saves and inventory updates must not move a live record
+      // across page boundaries during a static build.
+      const key = options.sort?.key ?? (live ? "createdAt" : "modifiedAt");
       const field = collection.fields.find((item) => item.key === key);
       const sortColumn = live && field ? `${sys.liveValues}->${field.key}` : resolveSortColumn(collection, key);
       query = query.order(sortColumn, { ascending: options.sort?.direction === "asc" });

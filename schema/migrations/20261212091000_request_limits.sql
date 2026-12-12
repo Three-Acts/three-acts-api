@@ -23,3 +23,11 @@ end;
 $$;
 revoke execute on function public.consume_request_limit(text,integer) from public, anon, authenticated;
 grant execute on function public.consume_request_limit(text,integer) to service_role;
+
+create or replace function public.platform_limits_ready()
+returns boolean language sql stable security invoker set search_path = '' as $$
+  select has_function_privilege(current_user, 'public.consume_request_limit(text,integer)', 'EXECUTE')
+    and to_regclass('public.platform_request_limits') is not null;
+$$;
+revoke execute on function public.platform_limits_ready() from public, anon, authenticated;
+grant execute on function public.platform_limits_ready() to service_role;

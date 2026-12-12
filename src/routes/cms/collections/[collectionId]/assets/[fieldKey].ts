@@ -1,13 +1,13 @@
 import type { PrepareAssetUploadBody, UploadAssetBody } from "../../../../../domains/cms-schema/index.js";
 import { ApiError, ok, readJsonBody, withApi } from "../../../../../services/http.js";
-import { requireAuth } from "../../../../../services/auth.js";
+import { requireCollectionAccess } from "../../../../../services/auth/operations.js";
 import { prepareAssetUpload, uploadAsset } from "../../../../../services/cms/service.js";
 
 const readStringParam = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 
 /** POST /api/cms/collections/:collectionId/assets/:fieldKey reserves a direct upload or accepts legacy base64. */
 export default withApi(["POST"], async (request, response) => {
-  requireAuth(request);
+  requireCollectionAccess(request);
 
   const collectionId = readStringParam(request.query.collectionId);
   const fieldKey = readStringParam(request.query.fieldKey);

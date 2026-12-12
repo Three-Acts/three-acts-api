@@ -350,7 +350,7 @@ test("client workspaces isolate the CMS, published content and storefront API", 
 
     const { token: legacyToken } = signSessionToken({
       sub: signedUp.user.id, email, name: signedUp.user.name, scope: "shop",
-      workspace: ALPHA, customerId: signedUp.user.customerId
+      workspace: ALPHA, customerId: signedUp.user.customerId, sessionVersion: signedUp.user.sessionVersion
     }, "fixture-auth-secret-with-32-characters");
     successful(await request(account, { slug: ALPHA, token: legacyToken }));
     denied(await request(account, { slug: ALPHA, site: LANDING, token: legacyToken }), 401, "unauthorized");

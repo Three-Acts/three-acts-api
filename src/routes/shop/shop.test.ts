@@ -209,13 +209,13 @@ test("only an active shopper can verify their own purchase when submitting a rev
   const identity = await identities.create({ email: buyerEmail, passwordHash: "fixture-only", customerId: buyer.id });
 
   const { token } = issueSession({
-    id: `customer:${buyer.id}`, email: buyerEmail, name: "Buyer", scope: "shop", customerId: buyer.id
+    id: `customer:${buyer.id}`, email: buyerEmail, name: "Buyer", scope: "shop", customerId: buyer.id, sessionVersion: identity.sessionVersion
   });
   const otherEmail = "unrelated-reviewer@example.com";
   const otherId = "another-customer";
-  await identities.create({ email: otherEmail, passwordHash: "fixture-only", customerId: otherId });
+  const otherIdentity = await identities.create({ email: otherEmail, passwordHash: "fixture-only", customerId: otherId });
   const { token: otherToken } = issueSession({
-    id: `customer:${otherId}`, email: otherEmail, name: "Other buyer", scope: "shop", customerId: otherId
+    id: `customer:${otherId}`, email: otherEmail, name: "Other buyer", scope: "shop", customerId: otherId, sessionVersion: otherIdentity.sessionVersion
   });
 
   async function post(customerEmail: string, bearer?: string): Promise<ProductReview> {

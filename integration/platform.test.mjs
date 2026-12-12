@@ -128,6 +128,8 @@ test("packaged SDK and Source use one real HTTP API across workspaces and sites"
     await owner(projectPath, { method: "PATCH", body: JSON.stringify({ name: "Commerce project" }) });
     for (const site of [{ slug: "catalogue", name: "Catalogue" }, { slug: "portal", name: "Customer portal" }]) {
       await owner(workspacePath + "/sites", jsonPost({ ...site, projectKey: project.slug }));
+    }
+    for (const site of [{ slug: "catalogue" }, { slug: "portal" }]) {
       await owner(workspacePath + "/sites/" + site.slug + "/features", {
         method: "PATCH", body: JSON.stringify({ features: site.slug === "portal" ? ["auth", "order-history"] : ["auth", "commerce"] })
       });

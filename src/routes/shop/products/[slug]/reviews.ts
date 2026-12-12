@@ -23,7 +23,8 @@ export default withApi(["GET", "POST"], async (request, response) => {
   }
 
   const body = readJsonBody<unknown>(request);
-  await limitRequest(request, "review", (body as { email?: string })?.email, 5);
-  const review = await submitReview(slug, body, await activeShopUser(request));
+  const shopper = await activeShopUser(request);
+  await limitRequest(request, "review", shopper?.id ?? (body as { customerEmail?: string })?.customerEmail, 5);
+  const review = await submitReview(slug, body, shopper);
   json(response, 201, { ok: true, data: { review } });
 }, "required", "commerce");

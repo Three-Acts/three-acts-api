@@ -156,21 +156,25 @@ function assertSingleCurrency(lines: ResolvedLine[]): string {
   return lines[0]!.product.currency;
 }
 
+function readQuoteDestination(rawCountry: unknown, method: unknown): { country: string; shippingMethod: ShippingMethod } {
+  const country = isNonEmptyString(rawCountry) ? rawCountry.trim().toUpperCase() : "";
+  if (!/^[A-Z]{2}$/.test(country)) fail("country must be a 2-letter ISO country code.");
+  if (typeof method !== "string" || !shippingMethods.includes(method as ShippingMethod)) {
+    fail(`shippingMethod must be one of ${shippingMethods.join(", ")}.`);
+  }
+  return { country, shippingMethod: method as ShippingMethod };
+}
+
 /** Rejects malformed input before reading the same live prices and stock used by checkout. */
 export async function quote(input: unknown): Promise<QuoteResponse> {
   if (!input || typeof input !== "object") fail("Request body must be an object.");
   const body = input as Record<string, unknown>;
   const lines = validateLines(body.lines);
-  const country = isNonEmptyString(body.country) ? body.country.trim().toUpperCase() : "";
-  if (!/^[A-Z]{2}$/.test(country)) fail("country must be a 2-letter ISO country code.");
-  const method = body.shippingMethod;
-  if (typeof method !== "string" || !shippingMethods.includes(method as ShippingMethod)) {
-    fail(`shippingMethod must be one of ${shippingMethods.join(", ")}.`);
-  }
+  const { country, shippingMethod } = readQuoteDestination(body.country, body.shippingMethod);
   const discountCode = isNonEmptyString(body.discountCode) ? body.discountCode.trim().toUpperCase() : undefined;
   const { currency, breakdown } = await resolvePricedCart(lines, {
     discountCode,
-    shippingMethod: method as ShippingMethod,
+    shippingMethod,
     country
   });
   const payment = hostedPaymentOptions(currency, breakdown.total);
@@ -239,22 +243,36 @@ async function resolvePricedCart(
       fail("That discount code is unavailable.");
     }
     if (!discountApplies(breakdown.subtotal, code)) fail("The minimum subtotal for this code has not been reached.");
-    if (breakdown.total >= priceCart(resolvedLines, destination).total) fail("This code does not reduce the current order total.");
+    if (breakdown.total >= priceCart(resolvedLines, destination).total) {
+      const alternate = shippingMethod === "domestic" ? "international" : "domestic";
+      if (code.kind === "free_shipping" && priceCart(resolvedLines, { ...destination, shippingMethod: alternate }).shippingTotal > 0) {
+        throw new ApiError(400, "validation_error", "Shipping is already free for this destination.", { destinationDependent: true });
+      }
+      fail("This code does not reduce the current order total.");
+    }
   }
   return { resolvedLines, currency, discount, breakdown };
 }
 
 /** Preview uses the same stock, currency and eligibility checks as both checkout paths. */
-export async function previewDiscount(code: string, lines: unknown): Promise<ValidateDiscountResponse> {
+export async function previewDiscount(
+  code: string, lines: unknown, country?: string, shippingMethod: ShippingMethod = "domestic"
+): Promise<ValidateDiscountResponse> {
   const pricing = sitePricing();
   const cart = validateLines(lines);
+  const destination = readQuoteDestination(
+    country === undefined ? (pricing ?? shopConfig).shipping.domesticCountry : country, shippingMethod
+  );
   try {
     const { discount, breakdown } = await resolvePricedCart(cart, {
-      discountCode: code, shippingMethod: "domestic", country: (pricing ?? shopConfig).shipping.domesticCountry
+      discountCode: code, ...destination
     }, pricing);
     return { valid: true, discount: discount?.discount, breakdown };
   } catch (error) {
-    if (error instanceof ApiError && error.code === "validation_error") return { valid: false, reason: error.message };
+    if (error instanceof ApiError && error.code === "validation_error") {
+      const destinationDependent = (error.details as { destinationDependent?: boolean } | undefined)?.destinationDependent;
+      return { valid: false, reason: error.message, ...(destinationDependent ? { destinationDependent } : {}) };
+    }
     throw error;
   }
 }

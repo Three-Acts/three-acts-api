@@ -62,6 +62,7 @@ export interface IdentityStore {
 function newIdentity(identity: NewIdentity, email: string): Identity {
   return {
     id: randomUUID(),
+    sessionVersion: randomUUID(),
     email,
     passwordHash: identity.passwordHash,
     customerId: identity.customerId,

@@ -1,6 +1,6 @@
 import type { ImportRecordsBody } from "../../../../domains/cms-schema/index.js";
 import { ApiError, ok, readJsonBody, withApi } from "../../../../services/http.js";
-import { requireAuth } from "../../../../services/auth.js";
+import { requireCollectionAccess } from "../../../../services/auth/operations.js";
 import { importRecords, importUpdates } from "../../../../services/cms/service.js";
 
 const readStringParam = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
@@ -10,7 +10,7 @@ const readStringParam = (value: unknown): string | undefined => (typeof value ==
  * With `match`, the rows update the records they match instead -> ImportUpdateResult.
  */
 export default withApi(["POST"], async (request, response) => {
-  requireAuth(request);
+  requireCollectionAccess(request);
 
   const collectionId = readStringParam(request.query.collectionId);
   if (!collectionId) {

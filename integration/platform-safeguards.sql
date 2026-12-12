@@ -2,6 +2,7 @@ set role service_role;
 do $$
 declare
   shopper uuid;
+  initial uuid;
   generation uuid;
   affected int;
 begin
@@ -16,9 +17,11 @@ begin
   insert into public.orders(order_number, customer_email, shop_ownership_required) values ('GUEST-SIGNUP', 'guest-signup@example.test',true);
   shopper := public.register_shop_customer('New shopper','guest-signup@example.test','first-hash',false);
   if public.shopper_orders(shopper,'guest-signup@example.test',null) <> '[]'::jsonb then raise exception 'Guest order was claimed'; end if;
-  update public.shop_identities set password_hash='second-hash' where customer_id=shopper and session_version is null returning session_version into generation;
-  if generation is null then raise exception 'No session rotation'; end if;
-  update public.shop_identities set password_hash='third-hash' where customer_id=shopper and session_version is null;
+  select session_version into initial from public.shop_identities where customer_id=shopper;
+  if initial is null then raise exception 'Missing starting generation'; end if;
+  update public.shop_identities set password_hash='second-hash' where customer_id=shopper and session_version=initial returning session_version into generation;
+  if generation is null or generation=initial then raise exception 'No session rotation'; end if;
+  update public.shop_identities set password_hash='third-hash' where customer_id=shopper and session_version=initial;
   get diagnostics affected = row_count;
   if affected <> 0 then raise exception 'Reset link reused'; end if;
   update public.shop_identities set disabled_at=now() where customer_id=shopper;

@@ -244,6 +244,13 @@ export function snapshotSupportSql(tableName: string, statusColumn: string, snap
     `  if exists (select 1 from pg_roles where rolname = 'service_role') then`,
     `    grant execute on function ${fn}() to service_role;`,
     `  end if;`,
+    // Extensions can be added after the site publication migration. The
+    // migration attaches this trigger to tables that were created earlier.
+    `  if to_regprocedure('public.cms_track_withdrawal()') is not null then`,
+    `    drop trigger if exists cms_track_withdrawal on ${table};`,
+    `    create trigger cms_track_withdrawal after update or delete on ${table}`,
+    `      for each row execute function public.cms_track_withdrawal();`,
+    `  end if;`,
     `end $$;`
   ].join("\n");
 }

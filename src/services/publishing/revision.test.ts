@@ -1,15 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildRevision, verificationOrigin, verifiedLiveSince } from "./revision.js";
+import { buildRevision, publicationFeatureDigest, verificationOrigin, verifiedLiveSince } from "./revision.js";
 import { getLiveDeploymentCreatedAt, getDeploymentStatus } from "../vercel.js";
 
 const marker = {
+  featureDigest: publicationFeatureDigest(["forms", "auth"]),
   site: "example/portal", revision: "6df485a1-93bf-4ce1-892a-e021608f2a8a",
   sharedContent: { sourceSite: "store", revision: "b19e120c-32d0-486c-a986-4577ea4ac239" }
 };
 const expected = buildRevision(marker);
 const id = "dpl_one";
 const when = "2026-12-12T01:00:00.000Z";
+
+test("the canonical feature digest distinguishes an editorial build from account and forms builds", () => {
+  assert.equal(publicationFeatureDigest(["auth", "forms"]), marker.featureDigest);
+  assert.equal(marker.featureDigest, "560069c061b47f38682b7cffe72d74d097d39180b8bbd4a2195cb0e6e1946c54");
+  assert.notEqual(publicationFeatureDigest([]), publicationFeatureDigest(["auth"]));
+  assert.notEqual(buildRevision({ ...marker, featureDigest: publicationFeatureDigest([]) }), expected);
+});
 
 test("publication verification accepts only a configured public HTTPS origin", () => {
   for (const invalid of [undefined, "http://page.example", "https://127.0.0.1", "https://[::1]", "https://localhost", "https://page.example/next", "https://user@page.example", "https://page.example:8443"]) {
@@ -28,6 +36,8 @@ test("a ready build confirms only the requested live site, publication and share
   const live = async () => when;
   const check = (data: unknown) => verifiedLiveSince(id, expected, read, live, async () => data);
   assert.equal(await check(marker), when);
+  assert.equal(await check({ ...marker, featureDigest: undefined }), undefined);
+  assert.equal(await check({ ...marker, featureDigest: publicationFeatureDigest([]) }), undefined);
   assert.equal(await check({ ...marker, site: "other/portal" }), undefined);
   assert.equal(await check({ ...marker, revision: "changed" }), undefined);
   assert.equal(await check({ ...marker, sharedContent: { ...marker.sharedContent, revision: "changed" } }), undefined);

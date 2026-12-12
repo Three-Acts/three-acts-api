@@ -59,10 +59,18 @@ export type HostedCheckoutResponse = {
 };
 export type CheckoutResult = CheckoutResponse | HostedCheckoutResponse;
 
-export type ValidateDiscountRequest = { code: string; lines: CartLine[] };
+export type ValidateDiscountRequest = {
+  code: string;
+  lines: CartLine[];
+  /** Use the same destination as the quote. Omit for a domestic preview. */
+  country?: string;
+  shippingMethod?: ShippingMethod;
+};
 
 export type ValidateDiscountResponse = {
   valid: boolean;
+  /** The code could reduce delivery fees elsewhere. Recheck if the destination changes. */
+  destinationDependent?: boolean;
   discount?: Discount;
   reason?: string;
   breakdown?: PriceBreakdown;

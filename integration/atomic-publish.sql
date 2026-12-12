@@ -6,6 +6,7 @@ declare
 begin
   foreach caller in array array['anon', 'authenticated', 'outside_client'] loop
     if has_function_privilege(caller, 'public.cms_publish_reviewed(jsonb)', 'execute') or
+       has_function_privilege(caller, 'public.cms_track_withdrawal()', 'execute') or
        has_table_privilege(caller, 'public.cms_publication', 'select,insert,update,delete') then
       raise exception 'Unexpected publication permissions for %', caller;
     end if;
@@ -83,5 +84,44 @@ begin
     raise exception 'Empty promotion changed the revision';
   end if;
 end $$;
+-- A running build must see a different revision after a withdrawal,
+-- even when no records remain to be promoted on the next rebuild.
+do $$
+declare
+  before_build uuid := (select revision from public.cms_publication);
+  after_change uuid;
+  result jsonb;
+begin
+  update public.articles set title = 'Private edit', publish_status = 'draft' where slug = 'reviewed-article';
+  if (select revision from public.cms_publication) is distinct from before_build then
+    raise exception 'Private draft invalidated the live build';
+  end if;
+  update public.articles set publish_status = 'not_published', published_data = null where slug = 'reviewed-article';
+  select revision into strict after_change from public.cms_publication;
+  if after_change = before_build then raise exception 'Unpublish during build was missed'; end if;
+  delete from public.articles where slug = 'reviewed-article';
+  if (select revision from public.cms_publication) is distinct from after_change then
+    raise exception 'Deleting a withdrawn row invalidated the live build';
+  end if;
+  before_build := after_change;
+  update public.cms_extra_courses set publish_status = 'draft' where slug = 'reviewed-course';
+  delete from public.cms_extra_courses where slug = 'reviewed-course';
+  result := public.cms_publish_reviewed('{"articles": [], "cms_extra_courses": []}');
+  after_change := (result->>'revision')::uuid;
+  if (result->>'published')::int <> 0 or after_change = before_build then
+    raise exception 'Empty rebuild missed a deleted live extension snapshot';
+  end if;
+  insert into public.redirect_rules(source_path, target_url, status_code) values ('before-review','/new','301');
+  if (select revision from public.cms_publication) = after_change then raise exception 'Redirect insert missed'; end if;
+  select revision into strict before_build from public.cms_publication;
+  update public.redirect_rules set hits = 42 where source_path = 'before-review';
+  if (select revision from public.cms_publication) <> before_build then raise exception 'Hits changed publication'; end if;
+  update public.redirect_rules set target_url = '/changed' where source_path = 'before-review';
+  select revision into strict after_change from public.cms_publication;
+  if after_change = before_build then raise exception 'Redirect edit missed'; end if;
+  delete from public.redirect_rules where source_path = 'before-review';
+  if (select revision from public.cms_publication) = after_change then raise exception 'Redirect deletion missed'; end if;
+end $$;
 rollback;
+\echo Verified withdrawal, deletion, empty rebuild and redirect revision changes.
 \echo Verified atomic reviewed publication, rollback, revision proof and permissions.

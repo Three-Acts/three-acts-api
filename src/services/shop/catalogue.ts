@@ -1,7 +1,6 @@
 import type { AuthUser } from "../../domains/auth/index.js";
 import type { CmsRecord } from "../../domains/cms-schema/index.js";
 import {
-  parseOrderItems,
   toProduct,
   toProductReview,
   type Discount,
@@ -11,8 +10,7 @@ import {
   type SubmitReviewRequest
 } from "../../domains/ecommerce/index.js";
 import { ApiError } from "../http.js";
-import { hasVerifiedOrderOwnership } from "./orders.js";
-import { sharedShopBinding } from "./project-shop.js";
+import { listOrdersForShopper } from "./orders.js";
 import { createSystemRecord, findRecords, listPublishedRecords } from "../cms/service.js";
 
 /**
@@ -46,16 +44,8 @@ export async function listApprovedReviews(slug: string): Promise<ProductReview[]
 
 /** Whether `email` has a paid order that includes `slug` among its line items — the review route's `verifiedPurchase`, never trusted from the client. */
 export async function hasVerifiedPurchase(slug: string, shopper: AuthUser): Promise<boolean> {
-  const normalizedEmail = shopper.email.trim().toLowerCase();
-  const shared = Boolean(sharedShopBinding());
-  const orders = await findRecords("orders", ({ values }) => {
-    if (values.paymentStatus !== "paid") return false;
-    if (shared || hasVerifiedOrderOwnership(values)) {
-      return Boolean(shopper.customerId && values.shopCustomerId === shopper.customerId);
-    }
-    return String(values.customerEmail ?? "").trim().toLowerCase() === normalizedEmail;
-  });
-  return orders.some((order) => parseOrderItems(order.values.items).some((item) => item.slug === slug));
+  const orders = await listOrdersForShopper(shopper);
+  return orders.some((order) => order.paymentStatus === "paid" && order.items.some((item) => item.slug === slug));
 }
 
 function reviewFail(message: string): never {

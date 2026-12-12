@@ -8,5 +8,5 @@ export default withApi(["POST"], async (request, response) => {
   if (typeof body?.code !== "string" || !body.code.trim()) {
     throw new ApiError(400, "validation_error", "code is required.");
   }
-  ok(response, await previewDiscount(body.code, body.lines));
+  ok(response, await previewDiscount(body.code, body.lines, body.country, body.shippingMethod));
 }, "required", "commerce");

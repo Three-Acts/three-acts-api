@@ -9,6 +9,7 @@ import type { CmsRecord, ListRecordsResult } from "../../domains/cms-schema/inde
 import { hashPassword, signSessionToken } from "../../domains/auth/server/index.js";
 import { SAMPLE_PEOPLE, sampleAgency } from "../../domains/agency/sample.js";
 import type { AgencyDocument, AgencySettingsView, MeView, MembersView, TeamView, WorkspaceView } from "../../domains/agency/index.js";
+import customerRecord from "../../routes/cms/collections/[collectionId]/records/[recordId].js";
 import people from "../../routes/cms/people.js";
 import domains from "../../routes/cms/publishing/[...path].js";
 import agency from "../../routes/cms/agency/[...path].js";
@@ -713,8 +714,25 @@ test("workspace role governs operational actions independently of editorial acce
     assert.equal(data(await call<SiteFeaturesResponse>(readFeatures, editor)).operations, false);
     assert.equal(data(await call<SiteFeaturesResponse>(readFeatures, admin)).operations, true);
     refused(await call(people, editor), 403, "forbidden");
+    const query = { collectionId: "customers", recordId: "fixture" };
+    for (const method of ["GET", "PUT", "DELETE"]) {
+      refused(await call(customerRecord, { ...editor, method, query }), 403, "forbidden");
+    }
+    const summaries = async (token: string) => data(await call<{ id: string }[]>(collections, { ...scope, token }));
+    assert.equal((await summaries(daniel)).some(({ id }) => ["customers", "orders", "discount-codes"].includes(id)), false);
+    assert.equal((await summaries(hannah)).some(({ id }) => id === "customers"), true);
+    refused(await call(customerRecord, { ...admin, query }), 404, "not_found");
     refused(await call(domains, { ...editor, path: "domains", method: "POST", body: {} }), 403, "forbidden");
     data(await call(people, admin));
   }
   refused(await call(people, { workspace: "cedar-house", token: sofia }), 403, "forbidden");
+});
+
+test("a registry outage fails safely without returning stale permissions", async (t) => {
+  await useAgency(t);
+  class Unavailable extends MemoryAgencyStore {
+    override async read(): Promise<never> { throw new Error("private database details"); }
+  }
+  setAgencyStoreForTests(new Unavailable());
+  refused(await call(collections, { workspace: "cedar-house", token: hannah }), 503, "agency_unavailable");
 });

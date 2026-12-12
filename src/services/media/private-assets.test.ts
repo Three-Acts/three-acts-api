@@ -128,7 +128,8 @@ test("the actual HTTP surface keeps private media files outside publish and sibl
   process.env.SUPABASE_SERVICE_ROLE_KEY = "test";
   process.env.CMS_AUTH_MODE = "env";
   process.env.CMS_EDITORS = `${betaEditor}:test-phrase`;
-  assert.equal((await request(`${privatePath}?availability=1`, { token: alpha, workspace: "default" })).status, 403);
+  assert.equal((await request(`${privatePath}?availability=1`, { token: alpha, workspace: "default" })).status, 401);
+  assert.equal((await request("/api/cms/collections", { token: alpha, workspace: "default" })).status, 401);
   process.env.CMS_EDITORS = `${alphaEditor}:test-phrase`;
   assert.deepEqual(await data(await request(`${privatePath}?availability=1`, { token: alpha, workspace: "default" })), {
     available: true, assets: []

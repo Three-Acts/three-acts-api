@@ -1,5 +1,6 @@
 -- A site owns a dedicated database. The build reads this marker before and
--- after collecting published snapshots. Nonempty batches advance it once.
+-- after collecting published snapshots. Batches, withdrawals and redirect
+-- changes advance it in the transaction that changes the public inputs.
 begin;
 create table if not exists public.cms_publication (
   id smallint primary key check (id = 1),
@@ -7,6 +8,53 @@ create table if not exists public.cms_publication (
 );
 insert into public.cms_publication (id) values (1) on conflict (id) do nothing;
 alter table public.cms_publication enable row level security;
+
+-- A live snapshot can be withdrawn without any promotion. A draft or
+-- requeued row still serves its previous snapshot until explicitly withdrawn.
+-- Never rotate for an inventory patch, private draft or redirect hit counter.
+create or replace function public.cms_track_withdrawal()
+returns trigger language plpgsql security invoker set search_path = '' as $$
+begin
+  if tg_table_name = 'redirect_rules' then
+    if tg_op = 'UPDATE' and
+       (old.source_path, old.target_url, old.status_code) is not distinct from
+       (new.source_path, new.target_url, new.status_code) then return null; end if;
+  else
+    if old.published_data is null or old.publish_status not in ('published', 'draft', 'queued_to_publish') then
+      return null;
+    end if;
+    if tg_op = 'UPDATE' and new.published_data is not null and
+       new.publish_status in ('published', 'draft', 'queued_to_publish') then return null; end if;
+  end if;
+  update public.cms_publication set revision = gen_random_uuid() where id = 1;
+  if not found then raise exception 'Missing publication marker'; end if;
+  return null;
+end;
+$$;
+
+-- Existing extensions may predate this migration. Future extensions attach
+-- the same trigger when their snapshot support SQL is generated.
+do $$
+declare
+  target text;
+begin
+  for target in
+    select tablename from pg_catalog.pg_tables
+      where schemaname = 'public'
+        and to_regprocedure(format('public.%I()', 'cms_publish_' || tablename)) is not null
+        and (tablename in ('articles', 'authors', 'article_categories', 'faqs', 'testimonials', 'clients',
+                           'services', 'case_studies', 'composer_examples', 'products', 'product_categories',
+                           'site_settings', 'page_settings')
+             or tablename ~ '^cms_extra_[a-z][a-z0-9]*(_[a-z0-9]+)*$')
+  loop
+    execute format('drop trigger if exists cms_track_withdrawal on public.%I', target);
+    execute format('create trigger cms_track_withdrawal after update or delete on public.%I
+                    for each row execute function public.cms_track_withdrawal()', target);
+  end loop;
+end $$;
+drop trigger if exists cms_track_withdrawal on public.redirect_rules;
+create trigger cms_track_withdrawal after insert or update or delete on public.redirect_rules
+  for each row execute function public.cms_track_withdrawal();
 
 -- queues maps each enabled editorial table (including empty queues) to
 -- [{id, modifiedAt}]. Only the API builds this map from registry metadata.
@@ -27,7 +75,6 @@ begin
     raise sqlstate 'PT400' using message = 'Invalid publication queue';
   end if;
 
-  select revision into strict current_revision from public.cms_publication where id = 1 for update;
   -- Lock in a stable order. This prevents a new queued row appearing after
   -- the comparison and before the generated promotion function runs.
   for target in select jsonb_object_keys(queues) order by 1 loop
@@ -51,6 +98,8 @@ begin
     end if;
   end loop;
 
+  -- Match withdrawal-trigger lock ordering: collection before marker.
+  select revision into strict current_revision from public.cms_publication where id = 1 for update;
   for target in select jsonb_object_keys(queues) order by 1 loop
     if jsonb_array_length(queues->target) = 0 then continue; end if;
     execute format('select public.%I()', 'cms_publish_' || target) into affected;
@@ -68,6 +117,7 @@ $$;
 
 revoke all on public.cms_publication from public;
 revoke all on function public.cms_publish_reviewed(jsonb) from public;
+revoke all on function public.cms_track_withdrawal() from public;
 do $$
 declare
   browser_role name;
@@ -75,6 +125,7 @@ begin
   for browser_role in select rolname from pg_roles where rolname in ('anon', 'authenticated') loop
     execute format('revoke all on public.cms_publication from %I', browser_role);
     execute format('revoke all on function public.cms_publish_reviewed(jsonb) from %I', browser_role);
+    execute format('revoke all on function public.cms_track_withdrawal() from %I', browser_role);
   end loop;
   if exists (select 1 from pg_roles where rolname = 'service_role') then
     revoke all on public.cms_publication from service_role;

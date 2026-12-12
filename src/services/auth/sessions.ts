@@ -18,7 +18,7 @@ import {
   siteKey,
   workspacesEnabled
 } from "../workspaces.js";
-import { getAuthSecret, getTokenTtlSeconds } from "./config.js";
+import { getAuthSecret, getCmsEditors, getTokenTtlSeconds } from "./config.js";
 import { getIdentityStore } from "./identity-store.js";
 
 /** Signs a `Session` for `user`, using the configured secret and TTL (see `config.ts`). */
@@ -75,7 +75,11 @@ export function authenticate(request: VercelRequest): AuthUser | null {
   try {
     const baseSecret = getAuthSecret();
     const legacy = verifySessionToken(token, baseSecret);
-    if (legacy?.scope === "cms") return legacy;
+    if (legacy?.scope === "cms") {
+      if (isHosted() && !agencyEnabled() && (!workspacesEnabled() ||
+          !getCmsEditors().some(({ email }) => email === legacy.email.toLowerCase()))) return null;
+      return legacy;
+    }
 
     if (workspacesEnabled() && !currentWorkspace()) return null;
     const secret = shopSessionSecret(baseSecret);
@@ -135,7 +139,7 @@ export function requireShopAuth(request: VercelRequest): AuthUser {
 
 async function isActive(user: AuthUser): Promise<boolean> {
   const identity = await getIdentityStore().findByEmail(user.email);
-  return Boolean(identity && !identity.disabledAt && identity.customerId === user.customerId && identity.sessionVersion === user.sessionVersion);
+  return Boolean(identity?.passwordHash && !identity.disabledAt && identity.customerId === user.customerId && identity.sessionVersion === user.sessionVersion);
 }
 
 /** Returns a verified shopper whose account still exists and is enabled. */

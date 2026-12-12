@@ -67,7 +67,11 @@ async function registerShopper({ name, email, password, marketingOptIn }: Valida
   if (identityStore.registerCustomer) {
     const passwordHash = await hashPassword(password);
     const customerId = await identityStore.registerCustomer({ name, email, passwordHash, marketingOptIn });
-    return { id: `customer:${customerId}`, email, name, scope: "shop", customerId };
+    const identity = await identityStore.findByEmail(email);
+    if (!identity?.sessionVersion || identity.customerId !== customerId || identity.passwordHash !== passwordHash || identity.disabledAt) {
+      throw unauthorized();
+    }
+    return { id: `customer:${customerId}`, email, name, scope: "shop", customerId, sessionVersion: identity.sessionVersion };
   }
 
   const existingIdentity = await identityStore.findByEmail(email);
@@ -91,8 +95,8 @@ async function registerShopper({ name, email, password, marketingOptIn }: Valida
     customerId = created.id;
   }
 
-  await identityStore.create({ email, passwordHash, customerId });
-  return { id: `customer:${customerId}`, email, name, scope: "shop", customerId };
+  const identity = await identityStore.create({ email, passwordHash, customerId });
+  return { id: `customer:${customerId}`, email, name, scope: "shop", customerId, sessionVersion: identity.sessionVersion };
 }
 
 function timingSafeStringEqual(expectedValue: string, actualValue: string): boolean {

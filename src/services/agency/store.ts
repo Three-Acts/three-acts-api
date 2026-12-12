@@ -94,7 +94,7 @@ export class SupabaseAgencyStore implements AgencyStore {
   }
 
   async read(): Promise<StoredAgency | null> {
-    const { data, error } = await this.client.from("agency_documents").select("version, document").eq("id", ROW_ID).maybeSingle();
+    const { data, error } = await this.client.from("agency_documents").select("version, document").eq("id", ROW_ID).abortSignal(AbortSignal.timeout(4000)).maybeSingle();
     if (error) throw new Error(`Agency store read failed: ${error.message}`);
     if (!data) return null;
     return { version: Number(data.version), doc: data.document as AgencyDocument };

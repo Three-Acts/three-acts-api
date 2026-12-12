@@ -1,6 +1,7 @@
 -- A compare-and-set reset consumes the link and invalidates old sessions,
 -- including sessions issued through another member of a shared project shop.
 alter table public.shop_identities add column if not exists session_version uuid;
+alter table public.shop_identities alter column session_version set default gen_random_uuid();
 create or replace function public.rotate_shopper_session() returns trigger
 language plpgsql set search_path = '' as $$
 begin
@@ -11,6 +12,7 @@ begin
   return new;
 end;
 $$;
+revoke execute on function public.rotate_shopper_session() from public, anon, authenticated;
 drop trigger if exists rotate_shopper_session on public.shop_identities;
 create trigger rotate_shopper_session before update on public.shop_identities
   for each row execute function public.rotate_shopper_session();

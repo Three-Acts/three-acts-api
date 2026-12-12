@@ -3,6 +3,7 @@ import { request } from "node:https";
 import { isIP } from "node:net";
 import { sharedContentRevision } from "../cms/project-content.js";
 import { isPrivateImageHost, publicLookup } from "../cms/service.js";
+import { siteFeatures } from "../features.js";
 import { ApiError } from "../http.js";
 import { getServiceClient } from "../supabase.js";
 import { getLiveDeploymentCreatedAt } from "../vercel.js";
@@ -11,6 +12,7 @@ import { isHosted, siteKey, workspaceEnv } from "../workspaces.js";
 export type PublicationMarker = {
   site: string;
   revision: string;
+  featureDigest: string;
   sharedContent?: { sourceSite: string; revision: string };
 };
 
@@ -52,17 +54,22 @@ async function readRevision(): Promise<string | undefined> {
   return data.revision;
 }
 
+/** SHA-256 of the sorted JSON feature list, shared with the Astro build check. */
+export function publicationFeatureDigest(features: readonly string[]) {
+  return createHash("sha256").update(JSON.stringify([...features].sort())).digest("hex");
+}
+
 export async function publicationMarker(): Promise<PublicationMarker> {
   const revision = await readRevision();
   if (!revision) unavailable();
   const sharedContent = await sharedContentRevision(readRevision);
-  return { site: siteKey(), revision, ...(sharedContent ? { sharedContent } : {}) };
+  return { site: siteKey(), revision, featureDigest: publicationFeatureDigest(siteFeatures()), ...(sharedContent ? { sharedContent } : {}) };
 }
 
 /** The deploy token covers the requested site and its configured project dependency. */
 export function buildRevision(marker: PublicationMarker): string {
   return createHash("sha256").update(JSON.stringify([
-    marker.site, marker.revision, marker.sharedContent?.sourceSite, marker.sharedContent?.revision
+    marker.site, marker.revision, marker.featureDigest, marker.sharedContent?.sourceSite, marker.sharedContent?.revision
   ])).digest("hex");
 }
 
@@ -108,7 +115,7 @@ async function readLiveMarker(origin: URL): Promise<unknown> {
 export function samePublication(value: unknown, current: PublicationMarker): boolean {
   if (!value || typeof value !== "object") return false;
   const marker = value as Partial<PublicationMarker>;
-  return marker.site === current.site && marker.revision === current.revision &&
+  return marker.site === current.site && marker.revision === current.revision && marker.featureDigest === current.featureDigest &&
     marker.sharedContent?.sourceSite === current.sharedContent?.sourceSite &&
     marker.sharedContent?.revision === current.sharedContent?.revision;
 }
