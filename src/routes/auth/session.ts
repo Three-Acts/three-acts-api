@@ -7,7 +7,7 @@ import { agencyEnabled } from "../../services/workspaces.js";
 async function currentUser(user: AuthUser | null): Promise<AuthUser | null> {
   if (user?.scope !== "cms" || !agencyEnabled()) return user;
   const { loadAgency } = await import("../../services/agency/service.js");
-  const { doc } = await loadAgency();
+  const { doc } = await loadAgency({ fresh: true });
   const person = cmsPerson(doc, user);
   return person ? { ...user, name: person.name } : null;
 }

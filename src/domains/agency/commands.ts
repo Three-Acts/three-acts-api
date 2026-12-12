@@ -176,9 +176,8 @@ export const inviteTeammate: Command<InviteTeammateInput, Invitation> = (doc, co
   requireAgencyAdmin(doc, context);
   const email = requireEmail("email", input.email);
   const role = requireTeamRole(input.role);
-  const domains = doc.settings.teamDomains;
-  if (domains.length && !domains.includes(emailDomain(email))) {
-    throw invalid("email", `Only addresses at ${domains.join(", ")} can join the team.`, "domain_not_allowed");
+  if (invitationDomainIssue(doc, "team", email, context.actorId)) {
+    throw invalid("email", `Only addresses at ${doc.settings.teamDomains.join(", ")} can join the team.`, "domain_not_allowed");
   }
   const existing = findPersonByEmail(doc, email);
   if (existing && teamRole(doc, existing.id)) throw conflict("already_on_team", "This person is already on the team.", "email");
@@ -275,6 +274,15 @@ function assertRoomForInvitation(pending: number): void {
   }
 }
 
+/** A resend is a new invitation from the current actor. The existing link still belongs to its original sender. */
+export function invitationDomainIssue(doc: AgencyDocument, kind: Invitation["target"]["kind"], email: string, sender: string) {
+  const domains = doc.settings.teamDomains;
+  if (!domains.length) return;
+  const agencyAddress = domains.includes(emailDomain(email));
+  if (kind === "team" && !agencyAddress) return "domain_not_allowed";
+  if (kind === "workspace" && agencyAddress && !teamRole(doc, sender)) return "domain_reserved";
+}
+
 /** Whether the person who sent an invitation may still invite people to where it leads. */
 function inviterStillAllowed(doc: AgencyDocument, invitation: Invitation): boolean {
   const target = invitation.target;
@@ -282,6 +290,14 @@ function inviterStillAllowed(doc: AgencyDocument, invitation: Invitation): boole
   const workspace = doc.workspaces.find(({ key }) => key === target.workspaceKey);
   return Boolean(workspace && workspaceCapabilities(doc, invitation.invitedBy, workspace).invite);
 }
+
+export function invitationBlock(doc: AgencyDocument, invitation: Invitation) {
+  return invitationDomainIssue(doc, invitation.target.kind, invitation.email, invitation.invitedBy)
+    ?? (inviterStillAllowed(doc, invitation) ? undefined : "sender_unavailable");
+}
+
+const addressBlocked = "This address no longer qualifies for the agency team. Ask your agency to invite an eligible address.";
+const reservedAddress = "This address belongs to the agency. Ask the agency team to invite you.";
 
 /**
  * Whether an invitation can still be opened and accepted: not expired, and
@@ -292,12 +308,11 @@ export function assertInvitationUsable(doc: AgencyDocument, invitation: Invitati
   if (Date.parse(invitation.expiresAt) <= Date.parse(now)) {
     throw new AgencyError(410, "invitation_expired", "This invitation has expired. Ask for a new one.");
   }
-  if (!inviterStillAllowed(doc, invitation)) {
+  const block = invitationBlock(doc, invitation);
+  if (block === "domain_not_allowed") throw forbidden(addressBlocked);
+  if (block === "domain_reserved") throw new AgencyError(410, "invitation_withdrawn", reservedAddress);
+  if (block === "sender_unavailable") {
     throw new AgencyError(410, "invitation_withdrawn", "The person who sent this invitation can no longer invite people. Ask for a new one.");
-  }
-  const domains = doc.settings.teamDomains;
-  if (invitation.target.kind === "team" && domains.length && !domains.includes(emailDomain(invitation.email))) {
-    throw forbidden(`Only addresses at ${domains.join(", ")} can join the team.`);
   }
 }
 
@@ -317,6 +332,9 @@ function invitationFor(doc: AgencyDocument, context: CommandContext, invitationI
 /** A new link (older ones stop working) and a fresh expiry. */
 export const resendInvitation: Command<{ invitationId: unknown }, Invitation> = (doc, context, input) => {
   const invitation = invitationFor(doc, context, input.invitationId);
+  const block = invitationDomainIssue(doc, invitation.target.kind, invitation.email, context.actorId);
+  if (block === "domain_not_allowed") throw forbidden(addressBlocked);
+  if (block === "domain_reserved") throw forbidden("Only the agency team can resend invitations to this address.");
   invitation.nonce = context.newNonce();
   // Whoever resends it now stands behind it (see `assertInvitationUsable`).
   invitation.invitedBy = context.actorId;
@@ -325,9 +343,12 @@ export const resendInvitation: Command<{ invitationId: unknown }, Invitation> = 
   return invitation;
 };
 
-/** Read access for copying a link; same permission as resending. */
-export const readInvitation: Command<{ invitationId: unknown }, Invitation> = (doc, context, input) =>
-  invitationFor(doc, context, input.invitationId);
+/** Copying shares the existing link without replacing its sender or expiry. */
+export const readInvitation: Command<{ invitationId: unknown }, Invitation> = (doc, context, input) => {
+  const invitation = invitationFor(doc, context, input.invitationId);
+  assertInvitationUsable(doc, invitation, context.now);
+  return invitation;
+};
 
 export const revokeInvitation: Command<{ invitationId: unknown }, void> = (doc, context, input) => {
   const invitation = invitationFor(doc, context, input.invitationId);
@@ -596,8 +617,7 @@ export const inviteMember: Command<{ key: unknown; email: unknown; role: unknown
     throw conflict("already_member", `This person is already in ${workspace.name}.`, "email");
   }
   // Agency addresses join through the team, so a client can't open an account in the agency's name.
-  const domains = doc.settings.teamDomains;
-  if (!teamRole(doc, context.actorId) && domains.includes(emailDomain(email))) {
+  if (invitationDomainIssue(doc, "workspace", email, context.actorId)) {
     throw invalid("email", `Addresses at ${emailDomain(email)} join through the agency team. Ask your agency to add them.`, "domain_reserved");
   }
   const pending = doc.invitations.some((invitation) =>

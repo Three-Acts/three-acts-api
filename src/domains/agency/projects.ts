@@ -1,6 +1,13 @@
 import type { Site, Workspace } from "./model.js";
 
-export type ProjectView = { key: string; name: string; legacy: boolean };
+export type ProjectView = { key: string; name: string; legacy: boolean; sharing?: true };
+
+/** Only the project administrator receives this projection of published content access. */
+export type ProjectSharingView = {
+  source: Pick<Site, "slug" | "name">;
+  collections: { id: string; label: string }[];
+  readers: (Pick<Site, "slug" | "name"> & { collectionIds: string[]; journal: boolean })[];
+} | null;
 
 export function projectKeyForSite(site: Pick<Site, "slug" | "projectKey">): string {
   return site.projectKey ?? site.slug;

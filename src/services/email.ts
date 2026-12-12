@@ -24,7 +24,7 @@ export const escapeHtml = (value: string) =>
  * caller decides what that means (the agency hands over a link; site account
  * emails are simply not sent). A provider that is set but broken throws.
  */
-export async function sendEmail(message: EmailMessage): Promise<"email" | "unconfigured"> {
+export async function sendEmail(message: EmailMessage, timeoutMs = 10_000): Promise<"email" | "unconfigured"> {
   const provider = process.env.EMAIL_PROVIDER?.trim().toLowerCase();
   if (!provider) return "unconfigured";
   if (provider !== "resend") throw new ApiError(503, "email_unconfigured", `EMAIL_PROVIDER "${provider}" isn't supported. Use resend.`);
@@ -46,7 +46,7 @@ export async function sendEmail(message: EmailMessage): Promise<"email" | "uncon
         html: message.html,
         ...(message.replyTo ? { reply_to: message.replyTo } : {})
       }),
-      signal: AbortSignal.timeout(10_000)
+      signal: AbortSignal.timeout(timeoutMs)
     });
   } catch (error) {
     throw new EmailDeliveryError(`Resend request failed: ${(error as Error).message}`);

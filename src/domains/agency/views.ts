@@ -10,7 +10,7 @@ import {
   type AgencyCapabilities,
   type WorkspaceCapabilities
 } from "./access.js";
-import { invitationAccount, type InvitationAccount } from "./commands.js";
+import { invitationAccount, invitationBlock, invitationDomainIssue, type InvitationAccount } from "./commands.js";
 import { notFound } from "./errors.js";
 import { projectKeyForSite, workspaceProjects, type ProjectView } from "./projects.js";
 import type { ActivityKind, AgencyDocument, AgencyRole, Invitation, Person, Site, TeamRole, Workspace, WorkspaceRole } from "./model.js";
@@ -56,6 +56,10 @@ export type InvitationView = {
   sentAt: string;
   expiresAt: string;
   expired: boolean;
+  /** Existing links are safe to copy only when neither blocked nor expired. */
+  blocked?: ReturnType<typeof invitationBlock>;
+  /** A replacement would be sent by the viewer, who may differ from the original sender. */
+  canResend?: boolean;
 };
 
 export type TeammateView = PersonSummary & {
@@ -124,9 +128,11 @@ function summaryOf(doc: AgencyDocument, personId: string): PersonSummary | undef
   return person && summary(person);
 }
 
-function invitationView(doc: AgencyDocument, invitation: Invitation, now: string): InvitationView {
+function invitationView(doc: AgencyDocument, invitation: Invitation, now: string, viewer: string): InvitationView {
   return {
     id: invitation.id,
+    blocked: invitationBlock(doc, invitation),
+    canResend: !invitationDomainIssue(doc, invitation.target.kind, invitation.email, viewer),
     email: invitation.email,
     role: invitation.target.role,
     ...(invitation.target.kind === "team" && invitation.target.role === "editor" ? { workspaceKeys: invitation.target.workspaceKeys } : {}),
@@ -205,7 +211,7 @@ export function teamView(doc: AgencyDocument, personId: string, now: string): Te
     ...(capabilities.manageTeam ? {
       invitations: doc.invitations
         .filter(({ target }) => target.kind === "team")
-        .map((invitation) => invitationView(doc, invitation, now))
+        .map((invitation) => invitationView(doc, invitation, now, personId))
         .sort((left, right) => left.sentAt.localeCompare(right.sentAt))
     } : {})
   };
@@ -237,7 +243,7 @@ export function membersView(doc: AgencyDocument, personId: string, key: string, 
     ...(capabilities.invite ? {
       invitations: doc.invitations
         .filter(({ target }) => target.kind === "workspace" && target.workspaceKey === workspace.key)
-        .map((invitation) => invitationView(doc, invitation, now))
+        .map((invitation) => invitationView(doc, invitation, now, personId))
         .sort((left, right) => left.sentAt.localeCompare(right.sentAt))
     } : {}),
     agencyAdmins,

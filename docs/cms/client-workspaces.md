@@ -89,6 +89,8 @@ An invitation only works while the person who sent it may still invite people th
 
 Set `EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, `EMAIL_FROM` (an address on a domain verified with Resend) and `CMS_ORIGIN` to email invitations. Replies go to the agency's reply-to address. Without a provider, the CMS shows the link to copy, and local development also logs it. A new invitation that can't be sent, because the email failed or email or `CMS_ORIGIN` isn't set up, is withdrawn, so nobody waits for an email that never left and trying again works.
 
+Existing editors can choose **Forgot password?** from sign-in or their invitation. The agency uses the same email settings to send a single-use link to `<CMS_ORIGIN>/editor-password` with a fragment token that expires in an hour. Keep the original tab open. After resetting, sign in there or enter the new password to accept a still-valid invitation. Resetting ends earlier editor sessions and grants no access by itself. If delivery is unavailable, ask the agency administrator to check mail configuration. Credentials managed through `CMS_EDITORS` without the agency store require administrator assistance.
+
 ### Mock mode
 
 `VITE_CMS_BACKEND=mock` runs the dashboard against a sample agency in memory. Sign in with any password as a sample person: `cameron@studio.example` (owner), `ama@studio.example` (admin), `sofia@studio.example` or `tom@studio.example` (agency editors), `hannah@cedarhouse.example` (Cedar House admin), or `daniel@cedarhouse.example` or `lena@cedarhouse.example` (Cedar House editors). Changes last for the browser tab. Every site opens the same mock content.
