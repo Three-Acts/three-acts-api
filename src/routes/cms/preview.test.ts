@@ -284,3 +284,28 @@ test("preview and public pages share creation order with stable IDs across pagin
     assert.deepEqual((await live.json()).data.records.map(({ id }: CmsRecord) => id), draft, store.name);
   }
 });
+
+test("only the site's authenticated preview response carries a bounded client module bundle", async (t) => {
+  const { preview, respond } = await fixture(t);
+  const source = Buffer.from("export const title = 'Shop'").toString("base64");
+  const modules = { "/_astro/site.ABC.js": source };
+  const scripts = ["customElements.get('astro-island')"];
+  const runtime = { modules, scripts };
+  respond(res => { res.end(JSON.stringify({ ...rendered, runtime: { ...runtime, debug: "omit" } })); });
+  const response = await preview();
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.deepEqual((await response.json()).data.runtime, runtime);
+  for (const invalid of [
+    { modules: { "https://other.example.com/site.js": source }, scripts },
+    { modules: { "/_astro/../private.js": source }, scripts },
+    { modules: { "/_astro/entry.js": Buffer.from(secret).toString("base64") }, scripts },
+    { modules: { "/_astro/entry.js": "arbitrary javascript" }, scripts },
+    { modules: { "/_astro/entry.js": "a".repeat(1536 * 1024 + 4) }, scripts },
+    { modules, scripts: ["</script>"] }, { modules, scripts: [null] }, { modules, scripts: Array(12).fill("x") }
+  ]) {
+    respond(res => { res.end(JSON.stringify({ ...rendered, runtime: invalid })); });
+    const failure = await preview();
+    assert.ok([413, 502].includes(failure.status));
+    assert.equal((await failure.json()).error.code, "preview_failed");
+  }
+});
