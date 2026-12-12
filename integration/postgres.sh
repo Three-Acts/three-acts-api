@@ -85,6 +85,26 @@ SQL
     db "$database" --file="$migration"
   done
 
+  # A clean schema diff only compares the registry and snapshot. Check the
+  # actual migrated tables too, before applying any site-specific extensions.
+  db "$database" --set=registry="$(cat schema/snapshot.json)" <<'SQL'
+create temporary table registry_mismatches as
+  select t.key as relation, c.key as field, c.value->>'type' as expected, a.udt_name as actual
+  from jsonb_each(:'registry'::jsonb->'tables') t
+  cross join lateral jsonb_each(t.value->'columns') c
+  left join information_schema.columns a
+    on a.table_schema = 'public' and a.table_name = t.key and a.column_name = c.key
+  where a.udt_name is distinct from
+    (case c.value->>'type' when 'boolean' then 'bool' else c.value->>'type' end);
+table registry_mismatches;
+do $$
+begin
+  if exists (select from registry_mismatches) then
+    raise exception 'Shared migrations do not match the CMS registry';
+  end if;
+end $$;
+SQL
+
   npm --silent run schema:extensions -- "$scratch/$site.json" >"$scratch/$site.sql"
   db "$database" --file="$scratch/$site.sql"
   db "$database" --file="$scratch/$site.sql"
@@ -195,6 +215,19 @@ begin
     is distinct from related_courses_json then
     raise exception 'Working edit changed the published relationship order';
   end if;
+  begin
+    update public.cms_extra_lessons set course = gen_random_uuid()::text where slug = 'first-lesson';
+    raise exception 'A missing course was accepted';
+  exception when sqlstate 'PT409' then
+    null;
+  end;
+  begin
+    update public.cms_extra_lessons set related_courses = '[]' where slug = 'first-lesson';
+    delete from public.cms_extra_courses where id = draft_id::uuid;
+    raise exception 'A course still used by a published lesson was removed';
+  exception when sqlstate 'PT409' then
+    null;
+  end;
 end $$;
 SQL
 printf 'Verified service-role publication, unchanged live snapshots on draft edits, slug uniqueness, and ordered relationships.\n'
@@ -220,7 +253,13 @@ SQL
 printf 'Verified that a second site can publish the same collection ID and slug with independent rows and fields.\n'
 
 # Finance shares this temporary site database and its service-role grants.
+db fixture_courses --file=integration/sellable-products.sql
+db fixture_courses --file=src/services/shop/product-selection.test.sql
 db fixture_courses --file=integration/finance-postgres.sql
+db fixture_courses --file=integration/finance-refunds.sql
+db fixture_courses --file=integration/simulated-checkout.sql
+db fixture_courses --file=integration/checkout-preference-postgres.sql
+db fixture_courses --file=integration/saved-carts.sql
 db fixture_courses --file=integration/atomic-publish.sql
 db fixture_courses --file=src/services/finance/recovery.test.sql
 printf 'Verified payment recovery leases and retry isolation.\n'

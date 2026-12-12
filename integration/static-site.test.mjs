@@ -293,6 +293,37 @@ test("the same API composes marketing, account and transactional sites", { timeo
     const html = await productPage.text();
     assert.ok(html.includes(product.title));
 
+    await verify.test("the storefront fits preview widths and Shop remains reachable on a short screen", {
+      skip: !browser && "Set THREE_ACTS_BROWSER=1 to exercise Chrome"
+    }, async (browserTest) => {
+      const { page, context } = await browserPage(browser, shopHost.origin, fixture.origin);
+      browserTest.after(() => context.close());
+      await page.goto(shopHost.origin + "/about");
+      const header = page.locator("header");
+      for (const [width, height] of [[1024, 720], [768, 700], [768, 1024], [390, 844], [598, 340]]) {
+        await page.setViewportSize({ width, height });
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+          `The storefront overflows at ${width}×${height}`);
+        const menu = header.locator("summary");
+        if (await menu.isVisible()) {
+          await menu.press("Enter");
+          await header.getByRole("navigation", { name: "Mobile" }).waitFor();
+        }
+        const shop = header.getByRole("link", { name: "Shop", exact: true });
+        await shop.focus();
+        await shop.scrollIntoViewIfNeeded();
+        const box = await shop.boundingBox();
+        assert.ok(box && box.x >= 0 && box.x + box.width <= width &&
+          box.y >= 0 && box.y + box.height <= height, `Shop is clipped at ${width}×${height}`);
+        if (height === 340) {
+          await shop.press("Enter");
+          await page.waitForURL("**/shop");
+        } else if (await menu.isVisible()) {
+          await menu.press("Enter");
+        }
+      }
+    });
+
     await verify.test("a guest places a mock-paid order using the built checkout", {
       skip: !browser && "Set THREE_ACTS_BROWSER=1 to exercise Chrome"
     }, async (browserTest) => {
