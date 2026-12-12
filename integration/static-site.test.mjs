@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { cp, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -17,7 +17,7 @@ const defaultWebCheckout = fileURLToPath(new URL("../../three-acts-web/", import
 const defaultSourceCheckout = fileURLToPath(new URL("../../three-acts-source/", import.meta.url));
 const ignoredEntries = new Set([".git", "node_modules", "dist", ".astro", ".platform", ".vercel", "coverage", ".playwright-cli"]);
 const storefrontPages = ["/shop", "/cart", "/checkout"];
-const accountPages = ["/account", "/sign-in", "/sign-up"];
+const accountPages = ["/account", "/account/password", "/sign-in", "/sign-up"];
 const types = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -170,6 +170,7 @@ test("the same API composes marketing, account and transactional sites", { timeo
   await t.test("the account-only build includes account screens and omits commerce and submission islands", async (verify) => {
     await buildWebsite(web, accountOutput, accountSite, fixture.origin, "https://account.example.test");
     assert.equal((await fetch(accountHost.origin + "/sign-up")).status, 200);
+    assert.equal((await fetch(accountHost.origin + "/account/password")).status, 200);
     await assertOmittedPages(accountHost.origin, storefrontPages);
     await assertNoClientRoutes(accountOutput, ["/shop/checkout", "/shop/quote", "/forms/submit"]);
     const contact = await (await fetch(accountHost.origin + "/contact")).text();
@@ -214,6 +215,72 @@ test("the same API composes marketing, account and transactional sites", { timeo
       await page.waitForURL("**/sign-in?next=/account", { waitUntil: "commit" });
       assert.ok(paths.includes("/api/auth/sign-up") && paths.includes("/api/auth/account"));
       assert.ok(paths.every((path) => path.startsWith("/api/auth/")), paths.join(", "));
+    });
+
+    await verify.test("the shopper reset link clears the URL, changes the password once and rejects reuse", {
+      skip: !browser && "Set THREE_ACTS_BROWSER=1 to exercise Chrome"
+    }, async (browserTest) => {
+      const { page, context } = await browserPage(browser, accountHost.origin, fixture.origin);
+      browserTest.after(() => context.close());
+      const url = accountHost.origin + "/account/password";
+      const email = "browser-password@example.test";
+      const scope = { "X-Workspace": accountSite.workspace, "X-Site": accountSite.site, "Content-Type": "application/json" };
+      const auth = (path, password) => fetch(fixture.origin + "/api/auth/" + path, {
+        headers: scope, method: "POST", body: JSON.stringify({ name: "Password fixture", email, password })
+      });
+      const oldSession = await auth("sign-up", "first-fixture-password");
+      assert.equal(oldSession.status, 200);
+      const token = (await oldSession.json()).data.token;
+      const link = await fixture.requestPasswordReset(accountSite, email);
+      assert.ok(link.startsWith("/account/password#token="));
+      const requests = [];
+      page.on("request", (request) => requests.push(request.url(), request.headers().referer ?? ""));
+      const capture = async (state) => {
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+        if (process.env.THREE_ACTS_BROWSER_OUT) {
+          await page.screenshot({ path: resolve(process.env.THREE_ACTS_BROWSER_OUT, "password-" + state + ".png") });
+        }
+      };
+
+      await page.goto(url);
+      await page.getByRole("alert").filter({ hasText: "complete link" }).waitFor();
+      await capture("missing");
+      await page.goto("about:blank");
+      await page.goto(accountHost.origin + link);
+      const password = "new-browser-test-password";
+      const first = page.getByLabel(/^New password/);
+      const repeat = page.getByLabel(/^Confirm password/);
+      const submit = page.getByRole("button", { name: "Save password" });
+      await first.waitFor();
+      assert.equal(page.url(), url);
+      assert.equal(await page.locator('meta[name="referrer"]').getAttribute("content"), "no-referrer");
+      assert.match(await page.locator('meta[name="robots"]').getAttribute("content"), /noindex/);
+      await capture("mobile");
+      await first.fill(password);
+      await repeat.fill("incorrect-password");
+      await submit.click();
+      await page.getByRole("alert").filter({ hasText: "must match" }).waitFor();
+      assert.ok(!requests.some((value) => value.endsWith("/auth/password-reset")));
+      await capture("mismatch");
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await repeat.fill(password);
+      await capture("desktop");
+      await submit.click();
+      await page.getByRole("status").filter({ hasText: "password is saved" }).waitFor();
+      await capture("saved");
+      const session = await fetch(fixture.origin + "/api/auth/session", { headers: { ...scope, Authorization: "Bearer " + token } });
+      assert.equal((await session.json()).data.user, null);
+      assert.equal((await auth("sign-in", password)).status, 200);
+      assert.equal((await auth("sign-in", "first-fixture-password")).status, 401);
+      await page.goto("about:blank");
+      await page.goto(accountHost.origin + link);
+      await first.fill("another-test-password");
+      await repeat.fill("another-test-password");
+      await submit.click();
+      await page.getByRole("alert").filter({ hasText: "expired" }).waitFor();
+      await capture("expired");
+      assert.ok(!requests.some((value) => value.includes("token=")), "the token must never appear in URLs or referrers sent over HTTP");
+      assert.equal((await auth("sign-in", password)).status, 200);
     });
   });
 
@@ -271,6 +338,59 @@ test("the same API composes marketing, account and transactional sites", { timeo
     });
   });
 
+  await t.test("a custom widget shares the Web session and discovers features through the real same-origin Astro proxy", {
+    skip: !browser && "Set THREE_ACTS_BROWSER=1 to exercise Chrome"
+  }, async (verify) => {
+    // This page only exists inside the disposable consumer. Exercise a fresh
+    // SDK client with the quickstart defaults alongside Web's own auth client.
+    const probe = resolve(web, "src/pages/session-probe.astro");
+    await writeFile(probe, `<output></output><script>
+      import { createWebsiteClient } from "@three-acts/sdk";
+      import { authClient } from "../lib/session";
+      const client = createWebsiteClient({ workspace: import.meta.env.PUBLIC_WORKSPACE, site: import.meta.env.PUBLIC_SITE });
+      const result = document.querySelector("output");
+      const profile = await client.site.features();
+      await authClient.signUp({ name: "Custom profile", email: "custom-widget@example.test", password: "fixture-widget-password" });
+      const email = client.auth.getUser()?.email;
+      const account = await client.account.get();
+      await client.auth.signOut();
+      result.textContent = JSON.stringify({ features: profile.features, email, stored: account.customer.email, signedOut: authClient.getUser() === null });
+    </script>`);
+    verify.after(() => rm(probe, { force: true }));
+    const env = {
+      ...process.env, API_ORIGIN: fixture.origin, CONTENT_SOURCE: "api", PUBLIC_API_URL: "",
+      PUBLIC_SITE: accountSite.site, PUBLIC_WORKSPACE: accountSite.workspace,
+      PUBLIC_MEDIA_ORIGIN: "https://media.example.test", VITE_SITE_URL: "https://account.example.test",
+      ASTRO_TELEMETRY_DISABLED: "1"
+    };
+    delete env.SITE_PRESET;
+    delete env.SITE_FEATURES;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", `
+      import { dev } from "astro";
+      const server = await dev({ server: { host: "127.0.0.1", port: 0 }, devToolbar: { enabled: false } });
+      process.send(server.address.port);
+    `], { cwd: web, env, stdio: ["ignore", "ignore", "inherit", "ipc"] });
+    verify.after(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        const closed = once(child, "close");
+        child.kill();
+        return closed;
+      }
+    });
+    const [port] = await once(child, "message", { signal: AbortSignal.timeout(25_000) });
+    const local = "http://127.0.0.1:" + port;
+    const { page, context } = await browserPage(browser, local, local);
+    verify.after(() => context.close());
+    const paths = watchApiCalls(page, local);
+    await page.goto(local + "/session-probe");
+    const output = page.locator("output");
+    await output.waitFor();
+    assert.deepEqual(JSON.parse(await output.textContent()), {
+      features: ["auth"], email: "custom-widget@example.test", stored: "custom-widget@example.test", signedOut: true
+    });
+    assert.ok(paths.includes("/api/site/features") && paths.includes("/api/auth/account"));
+  });
+
   await t.test("marketing serves only its own published HTML after the API stops", async (verify) => {
     const builtOrigin = "https://marketing.example.test";
     await fixture.seedArticle(marketingSite, marketingArticle);
@@ -286,7 +406,7 @@ test("the same API composes marketing, account and transactional sites", { timeo
     const homeHtml = await home.text();
     assert.match(homeHtml, /<main\b/);
     assert.doesNotMatch(homeHtml, /<astro-island\b[^>]*component-url="[^"]*(?:cart-button|account-link)/i);
-    await assertNoClientRoutes(marketingOutput, ["/auth/sign-in", "/auth/sign-up", "/auth/account", "/shop/checkout", "/shop/quote"]);
+    await assertNoClientRoutes(marketingOutput, ["/auth/password-reset", "/auth/sign-in", "/auth/sign-up", "/auth/account", "/shop/checkout", "/shop/quote"]);
 
     const articlePath = "/blog/" + marketingArticle.slug;
     const article = await fetch(marketingHost.origin + articlePath);

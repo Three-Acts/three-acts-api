@@ -1,6 +1,7 @@
-import { ok, withApi } from "../services/http.js";
+import { deploymentRevision, verifyDeployments } from "../services/publishing/revision.js";
+import { ok, readJsonBody, withApi } from "../services/http.js";
 import { requireAuth } from "../services/auth.js";
-import { triggerDeploy } from "../services/vercel.js";
+import { deployHookConfigured, triggerDeploy } from "../services/vercel.js";
 
 /**
  * POST /api/deploy — trigger a Vercel deploy hook to rebuild the static site
@@ -11,5 +12,7 @@ import { triggerDeploy } from "../services/vercel.js";
  */
 export default withApi(["POST"], async (request, response) => {
   requireAuth(request);
-  ok(response, await triggerDeploy());
+  const body = readJsonBody<{ revision?: unknown }>(request);
+  const revision = verifyDeployments() && deployHookConfigured() ? await deploymentRevision(body?.revision) : undefined;
+  ok(response, { ...await triggerDeploy(), ...(revision ? { revision } : {}) });
 }, "required");

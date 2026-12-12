@@ -1,3 +1,4 @@
+import { limitRequest } from "../../../../services/request-limit.js";
 import { activeShopUser } from "../../../../services/auth/sessions.js";
 import { ApiError, json, ok, readJsonBody, withApi } from "../../../../services/http.js";
 import { listApprovedReviews, submitReview } from "../../../../services/shop/catalogue.js";
@@ -22,6 +23,8 @@ export default withApi(["GET", "POST"], async (request, response) => {
   }
 
   const body = readJsonBody<unknown>(request);
-  const review = await submitReview(slug, body, await activeShopUser(request));
+  const shopper = await activeShopUser(request);
+  await limitRequest(request, "review", shopper?.id ?? (body as { customerEmail?: string })?.customerEmail, 5);
+  const review = await submitReview(slug, body, shopper);
   json(response, 201, { ok: true, data: { review } });
 }, "required", "commerce");

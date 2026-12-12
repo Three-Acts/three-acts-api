@@ -1,13 +1,10 @@
 /**
- * Fork-time shop configuration for the Three Acts storefront — the template
+ * Default shop configuration for the Three Acts storefront — the template
  * selling its own pieces (apps, packages, modules, themes, integrations,
  * licences, services and bundles) as digital products.
  *
- * This is the one file a client fork edits to retarget the whole package:
- * currency, VAT handling, shipping rates/thresholds, the order number
- * prefix and the low-stock threshold. Nothing else in `@three-acts/ecommerce`
- * (or in `apps/api`'s shop routes) should hardcode these values — they all
- * read from `shopConfig`.
+ * The API can override currency, VAT and delivery settings per website with
+ * SHOP_PRICING. Order numbering and stock thresholds retain these defaults.
  */
 export const shopConfig = {
   /** ISO 4217 currency code every price, cart and order is denominated in. */
@@ -49,3 +46,10 @@ export const shopConfig = {
 } as const;
 
 export type ShopConfig = typeof shopConfig;
+
+export type ShopPricing = {
+  currency: string;
+  vatRate: number;
+  pricesIncludeVat: boolean;
+  shipping: { domesticCountry: string; domestic: number; international: number; collection: number; freeOverInclVat: number };
+};

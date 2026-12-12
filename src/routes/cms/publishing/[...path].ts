@@ -1,6 +1,6 @@
 import { SITE_DOMAIN_ACTIONS, type AddDomainBody, type SiteDomainAction } from "../../../domains/cms-schema/index.js";
 import { ApiError, ok, readJsonBody, withApi } from "../../../services/http.js";
-import { requireAuth } from "../../../services/auth.js";
+import { requireOperator } from "../../../services/auth/operations.js";
 import { addDomain, domainAction, removeDomain } from "../../../services/publishing/service.js";
 
 /** Vercel gives a catch-all segment as an array; accept a bare string too. */
@@ -17,7 +17,7 @@ const isAction = (value: string): value is SiteDomainAction => (SITE_DOMAIN_ACTI
  * POST   /api/cms/publishing/domains/:name/:action   -> SitePublishing (primary | verify)
  */
 export default withApi(["POST", "DELETE"], async (request, response) => {
-  requireAuth(request);
+  requireOperator(request, "domains");
   const [resource, name, action, ...rest] = segmentsFrom(request.query.path);
   if (resource !== "domains" || rest.length > 0) throw new ApiError(404, "not_found", "No such publishing route.");
 

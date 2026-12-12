@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { CheckoutRequest } from "../../contracts/commerce/api-contract.js";
 import type { AuthUser } from "../../domains/auth/index.js";
+import { createProviderRegistry, sitePaymentMethods } from "./registry.js";
 import { createHostedCheckout, getHostedStatus } from "./checkout.js";
 import type { HostedPaymentProvider, HostedSession, HostedSessionRequest } from "./provider.js";
 import type { AttemptStore, CheckoutAttempt, CheckoutPlan } from "./store.js";
@@ -86,6 +87,11 @@ function fixture({ loseResponse = false }: { loseResponse?: boolean } = {}) {
   };
 
   const provider: HostedPaymentProvider = {
+    id: "stripe",
+    mode: "demo",
+    methods: ["card"],
+    acceptsAmount: (currency, amount) => currency === "zar" && amount >= 50,
+    validReference: (reference) => reference.startsWith("cs_"),
     get credentialFingerprint() { return fingerprint; },
     async findSession(input) {
       searches.push(input);
@@ -110,7 +116,7 @@ function fixture({ loseResponse = false }: { loseResponse?: boolean } = {}) {
   };
   const checkout = createHostedCheckout({ scope, store, provider, now: () => time });
   return {
-    checkout, calls, store, searches,
+    checkout, calls, store, provider, searches,
     releaseCount: () => releaseCount,
     credentials: (value: string) => { fingerprint = value; },
     discovery: (value: HostedSession | null | Error) => { discovery = value; },
@@ -233,4 +239,63 @@ test("discovery of a paid session after an ambiguous reservation settles it and 
   });
   assert.equal(f.releaseCount(), 0);
   assert.equal(f.settlements(), 1);
+});
+
+test("a site-selected EFT adapter uses the same checkout, reference checks and settlement after a provider switch", async () => {
+  const f = fixture();
+  const calls: HostedSessionRequest[] = [];
+  let verified: HostedSession;
+  const bank: HostedPaymentProvider = {
+    ...f.provider,
+    id: "bank-fixture",
+    methods: ["eft", "card"],
+    validReference: (reference) => /^bank-[0-9]+$/.test(reference),
+    async start(input) {
+      calls.push(input);
+      verified = { ...input, status: "paid", reference: "bank-123" };
+      return { ...verified, status: "pending", redirectUrl: "https://bank.example.test/payment" };
+    },
+    async retrieve() { return verified; }
+  };
+  const registry = createProviderRegistry([
+    { id: "bank-fixture", credentialKeys: [], create: () => bank },
+    { id: "stripe", credentialKeys: [], create: () => f.provider }
+  ]);
+  const read = (key: string) => key === "PAYMENT_MODE" ? "demo" : undefined;
+  const provider = registry.resolve("bank-fixture", read);
+  assert.deepEqual(sitePaymentMethods(provider, "eft"), ["eft"]);
+  assert.throws(() => sitePaymentMethods(provider, "gift_card"), { code: "payment_methods_invalid" });
+  assert.throws(() => registry.resolve("unknown", read), { code: "payment_unconfigured" });
+
+  const checkout = createHostedCheckout({ scope, store: f.store, provider, now: () => placed });
+  const input = { ...request, paymentMethod: "eft" as const };
+  await assert.rejects(checkout.start(input, shopper, key, async (id) => ({ ...await plan(id), currency: "usd" })),
+    { code: "invalid_payment_amount" });
+  assert.equal(f.current(), null);
+  const { payment } = await checkout.start(input, shopper, key, plan);
+  assert.equal(f.current()?.provider, "bank-fixture");
+  assert.equal(calls[0].paymentMethod, "eft");
+  assert.equal(payment.redirectUrl, "https://bank.example.test/payment");
+  await assert.rejects(f.checkout.start(input, shopper, key, plan), { code: "payment_mode_changed" });
+  await assert.rejects(f.checkout.reconcile(payment.attemptId), { code: "payment_mode_changed" });
+  await assert.rejects(checkout.reconcile(payment.attemptId, "cs_test_wrong"), { code: "invalid_payment_reference" });
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.settlements(), 0);
+
+  const original = registry.resolve(f.current()?.provider, read);
+  const recovery = createHostedCheckout({ scope, store: f.store, provider: original, now: () => placed });
+  assert.equal((await recovery.reconcile(payment.attemptId)).payment.status, "paid");
+  assert.equal((await recovery.reconcile(payment.attemptId)).payment.status, "paid");
+  assert.equal(f.settlements(), 1);
+  assert.equal(calls.length, 1);
+});
+
+test("a provider switch cannot discover or release another adapter's reserved hold", async () => {
+  const f = fixture({ loseResponse: true });
+  await assert.rejects(f.checkout.start(request, null, key, plan), /response lost/);
+  const provider = { ...f.provider, id: "second-fixture" };
+  const switched = createHostedCheckout({ scope, store: f.store, provider, now: () => placed + 70 * 60_000 });
+  await assert.rejects(switched.reconcile(f.providerSession().attemptId), { code: "payment_mode_changed" });
+  assert.equal(f.searches.length, 0);
+  assert.equal(f.releaseCount(), 0);
 });

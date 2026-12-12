@@ -122,9 +122,14 @@ test("the actual HTTP surface keeps private media files outside publish and sibl
     R2_PRIVATE_ACCESS_KEY_ID: "private-key", R2_PRIVATE_SECRET_ACCESS_KEY: "private-secret"
   });
   assert.equal((await request(`${privatePath}?availability=1`, { token: alpha, workspace: "default" })).status, 503);
+  process.env.CMS_WORKSPACES = JSON.stringify([{ slug: "default", name: "Default", members: [alphaEditor] }]);
+  process.env.CMS_ADMINS = alphaEditor;
+  process.env.SUPABASE_URL = "https://private-fixture.example.test";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "test";
   process.env.CMS_AUTH_MODE = "env";
   process.env.CMS_EDITORS = `${betaEditor}:test-phrase`;
-  assert.equal((await request(`${privatePath}?availability=1`, { token: alpha, workspace: "default" })).status, 403);
+  assert.equal((await request(`${privatePath}?availability=1`, { token: alpha, workspace: "default" })).status, 401);
+  assert.equal((await request("/api/cms/collections", { token: alpha, workspace: "default" })).status, 401);
   process.env.CMS_EDITORS = `${alphaEditor}:test-phrase`;
   assert.deepEqual(await data(await request(`${privatePath}?availability=1`, { token: alpha, workspace: "default" })), {
     available: true, assets: []

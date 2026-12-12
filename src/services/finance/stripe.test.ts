@@ -16,6 +16,7 @@ const timestamp = Math.floor(Date.parse("2026-12-11T00:00:00.000Z") / 1000);
 const checkout: HostedSessionRequest = {
   attemptId,
   siteKey,
+  paymentMethod: "card",
   email: "customer@example.test",
   currency: "USD",
   amountMinor: 1234,

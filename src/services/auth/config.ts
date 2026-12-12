@@ -1,6 +1,6 @@
 import { DEFAULT_TOKEN_TTL_SECONDS } from "../../domains/auth/server/index.js";
 import { ApiError } from "../http.js";
-import { isHosted, workspacesEnabled } from "../workspaces.js";
+import { isHosted } from "../workspaces.js";
 
 const DEV_SECRET = "three-acts-dev-secret";
 let warnedDevSecret = false;
@@ -19,12 +19,12 @@ function isProduction(): boolean {
  */
 export function getAuthSecret(): string {
   const configured = process.env.AUTH_SECRET;
-  if (configured && configured.trim()) {
+  if (configured?.trim() && (!isHosted() || configured.trim().length >= 32)) {
     return configured.trim();
   }
 
-  if (isProduction() || (workspacesEnabled() && isHosted())) {
-    throw new ApiError(503, "auth_unconfigured", "Set AUTH_SECRET to enable authentication.");
+  if (isHosted()) {
+    throw new ApiError(503, "auth_unconfigured", "Set AUTH_SECRET to a random secret of at least 32 characters.");
   }
 
   if (!warnedDevSecret) {
@@ -51,6 +51,7 @@ export type CmsAuthMode = "open" | "env";
  * default) or "env" (must match `CMS_EDITORS` — the production default).
  */
 export function getCmsAuthMode(): CmsAuthMode {
+  if (isHosted()) return "env";
   const raw = process.env.CMS_AUTH_MODE;
   if (raw === "open" || raw === "env") {
     return raw;
@@ -91,7 +92,7 @@ export function getCmsEditors(): CmsEditor[] {
  * production — this is a dev convenience, not something to leave open live.
  */
 export function shopOpenPasswords(): boolean {
-  if (workspacesEnabled() && isHosted()) return false;
+  if (isHosted()) return false;
   const raw = process.env.SHOP_OPEN_PASSWORDS;
   if (raw !== undefined && raw.trim()) {
     const normalized = raw.trim().toLowerCase();

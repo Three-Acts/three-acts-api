@@ -34,6 +34,7 @@ const routes = {
   "/api/cms/collections/[collectionId]/assets/[fieldKey]": () =>
     import("../routes/cms/collections/[collectionId]/assets/[fieldKey].js"),
   "/api/cms/collections/[collectionId]/status": () => import("../routes/cms/collections/[collectionId]/status.js"),
+  "/api/cms/preview": () => import("../routes/cms/preview.js"),
   "/api/cms/publish": () => import("../routes/cms/publish.js"),
   "/api/cms/publishing": () => import("../routes/cms/publishing.js"),
   "/api/cms/publishing/[...path]": () => import("../routes/cms/publishing/[...path].js"),
@@ -48,6 +49,9 @@ const routes = {
   "/api/shop/products/[slug]/reviews": () => import("../routes/shop/products/[slug]/reviews.js"),
   "/api/shop/discounts/validate": () => import("../routes/shop/discounts/validate.js"),
   "/api/shop/quote": () => import("../routes/shop/quote.js"),
+  "/api/site/revision": () => import("../routes/site/revision.js"),
+  "/api/site/readiness": () => import("../routes/site/readiness.js"),
+  "/api/finance/recovery": () => import("../routes/finance/recovery.js"),
   "/api/site/features": () => import("../routes/site/features.js"),
   "/api/shop/checkout/status": () => import("../routes/shop/checkout/status.js"),
   "/api/finance/webhooks/stripe/[workspace]/[site]": () => import("../routes/finance/webhooks/stripe.js"),
@@ -144,7 +148,7 @@ function readTarget(request: IncomingMessage) {
   }
 }
 
-async function readRawBody(request: IncomingMessage): Promise<Buffer> {
+async function readRawBody(request: IncomingMessage, limit = requestBodyLimit): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let bytes = 0;
 
@@ -154,11 +158,11 @@ async function readRawBody(request: IncomingMessage): Promise<Buffer> {
     request.on("data", (value: Buffer | string) => {
       const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
       bytes += chunk.byteLength;
-      if (bytes <= requestBodyLimit) chunks.push(chunk);
+      if (bytes <= limit) chunks.push(chunk);
     });
     request.once("error", reject);
     request.once("end", () => {
-      if (bytes > requestBodyLimit) {
+      if (bytes > limit) {
         reject(new RequestInputError(413, "request_too_large", "Request body is too large."));
         return;
       }
@@ -229,7 +233,7 @@ export async function dispatch(incoming: IncomingMessage, outgoing: ServerRespon
 
     let body: unknown;
     if (incoming.method !== "GET" && incoming.method !== "HEAD" && incoming.method !== "OPTIONS") {
-      const raw = await readRawBody(incoming);
+      const raw = await readRawBody(incoming, /^\/api\/cms\/preview\/?$/.test(url.pathname) ? 4096 : requestBodyLimit);
       if (url.pathname === "/api/enquiries" || url.pathname === "/api/enquiries/") {
         body = raw.toString("utf8");
       } else if (url.pathname.startsWith("/api/finance/webhooks/")) {

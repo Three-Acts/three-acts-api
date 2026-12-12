@@ -2,7 +2,7 @@ import { requireShopWriteOwner } from "../../../services/shop/project-shop.js";
 import { SITE_PERSON_ACTIONS, type ImportPeopleBody, type InvitePeopleBody, type SitePersonAction } from "../../../domains/cms-schema/index.js";
 import { ApiError, ok, readJsonBody, withApi } from "../../../services/http.js";
 import { requireFeature } from "../../../services/features.js";
-import { requireAuth } from "../../../services/auth.js";
+import { requireOperator } from "../../../services/auth/operations.js";
 import { deletePerson, getPerson, importPeople, invitePeople, personAction } from "../../../services/people/service.js";
 
 /** Vercel gives a catch-all segment as an array; accept a bare string too. */
@@ -22,7 +22,7 @@ const isAction = (value: string): value is SitePersonAction => (SITE_PERSON_ACTI
  * (Person ids are UUIDs, so "import" and "invite" never name a person.)
  */
 export default withApi(["GET", "DELETE", "POST"], async (request, response) => {
-  requireAuth(request);
+  requireOperator(request, "people");
   requireFeature("auth");
   requireShopWriteOwner();
   const [personId, action, ...rest] = segmentsFrom(request.query.path);

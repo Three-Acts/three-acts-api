@@ -280,6 +280,7 @@ test("workspace addresses are unique, never reuse a retired key, and keep the ke
   refused(doc, P.ama.id, updateWorkspace, { key: "rivet-works", slug: "cedar" }, "address_taken");
   doc = run(doc, P.hannah.id, updateWorkspace, { key: "cedar-house", slug: "cedar-house" }).doc;
   assert.equal(cedar(doc).slug, "cedar-house");
+  refused(doc, P.ama.id, createWorkspace, { name: "Old address", slug: "cedar" }, "address_taken");
   refused(doc, P.daniel.id, updateWorkspace, { key: "cedar-house", name: "Renamed" }, "forbidden");
 
   refused(doc, P.hannah.id, deleteWorkspace, { key: "cedar-house" }, "forbidden");
@@ -301,6 +302,7 @@ test("sites: admins add and remove them, slugs are never reused, websites must b
   refused(doc, P.hannah.id, createSite, { key: "cedar-house", name: "Spring", slug: "spring", siteUrl: "https://spring.example/path" }, "invalid");
   const created = run(doc, P.hannah.id, createSite, { key: "cedar-house", name: "Spring launch", slug: "spring-launch", siteUrl: "https://spring.example/" });
   assert.equal(created.result.siteUrl, "https://spring.example");
+  assert.deepEqual(created.result.features, []);
   doc = created.doc;
   assert.equal(notificationsView(doc, P.cameron.id)[0].kind, "site_added");
   doc = run(doc, P.hannah.id, removeSite, { key: "cedar-house", siteSlug: "spring-launch" }).doc;

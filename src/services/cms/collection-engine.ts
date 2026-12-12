@@ -73,7 +73,9 @@ export class RecordCollectionEngine {
     const live = this.records
       .filter((record) => LIVE_STATUSES.has(record.publishStatus) && record.liveValues)
       .map(({ liveValues, ...record }): CmsRecord => ({ ...record, values: { ...(liveValues ?? {}) } }));
-    return this.query(live, { ...options, publishStatus: undefined });
+    return this.query(live, {
+      ...options, publishStatus: undefined, sort: options.sort ?? { key: "createdAt", direction: "desc" }
+    });
   }
 
   private query(input: CmsRecord[], options: ListRecordsOptions): ListRecordsResult {
@@ -91,7 +93,14 @@ export class RecordCollectionEngine {
 
     const sortKey = options.sort?.key ?? "modifiedAt";
     const direction = options.sort?.direction === "asc" ? 1 : -1;
-    records.sort((a, b) => compareValues(getSortValue(a, sortKey), getSortValue(b, sortKey)) * direction);
+    records.sort((a, b) => {
+      // Keep equal creation times in the same stable order as Supabase,
+      // even when an editor saves a row during pagination.
+      if (sortKey === "createdAt") {
+        return (Date.parse(a.createdAt) - Date.parse(b.createdAt)) * direction || a.id.localeCompare(b.id);
+      }
+      return compareValues(getSortValue(a, sortKey), getSortValue(b, sortKey)) * direction;
+    });
 
     const total = records.length;
     const offset = options.offset ?? 0;
@@ -116,7 +125,7 @@ export class RecordCollectionEngine {
     const now = new Date().toISOString();
     const inserted = rows.map(
       (row): CmsRecord => ({
-        id: randomUUID(),
+        id: row.id ?? randomUUID(),
         publishStatus: row.publishStatus,
         createdAt: row.createdAt ?? now,
         modifiedAt: now,
@@ -125,6 +134,7 @@ export class RecordCollectionEngine {
       })
     );
 
+    if (rows.some((row) => row.id && this.records.some(({ id }) => id === row.id))) throw new Error("Duplicate record ID.");
     validateUniqueFieldValues(this.collection, inserted, this.records);
     this.records.unshift(...inserted);
     this.onChange?.();

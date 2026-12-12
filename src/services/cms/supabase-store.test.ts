@@ -132,7 +132,9 @@ test("Supabase no-limit queries read beyond server response caps with stable pag
       const url = new URL(String(input));
       const offset = Number(url.searchParams.get("offset") ?? 0);
       offsets.push(offset);
-      assert.match(url.searchParams.get("order") ?? "", /id.asc$/);
+      assert.equal(url.searchParams.get("order"), url.searchParams.has("published_data")
+        ? "created_at.desc,id.asc"
+        : "updated_at.desc,id.asc");
       // Simulate a server capped below the adapter's requested page size.
       return new Response(JSON.stringify(rows.slice(offset, offset + Math.min(200, Number(url.searchParams.get("limit"))))), {
         headers: { "content-type": "application/json", "content-range": `${offset}-${Math.min(offset + 199, 1002)}/1003` }

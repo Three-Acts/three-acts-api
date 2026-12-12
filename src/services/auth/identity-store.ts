@@ -15,6 +15,7 @@ import { isHosted, requireWorkspace, workspacesEnabled } from "../workspaces.js"
  * hashes are never reachable through the CMS.
  */
 export type Identity = {
+  sessionVersion?: string;
   id: string;
   /** Always lowercase — see `findByEmail`/`create`. */
   email: string;
@@ -48,7 +49,7 @@ export interface IdentityStore {
   registerCustomer?(input: { name: string; email: string; passwordHash: string; marketingOptIn: boolean }): Promise<string>;
   findByEmail(email: string): Promise<Identity | null>;
   create(identity: NewIdentity): Promise<Identity>;
-  setPassword(email: string, passwordHash: string): Promise<void>;
+  replacePassword(expected: Identity, passwordHash: string): Promise<Identity | null>;
   /** Every account, newest first. */
   list(): Promise<Identity[]>;
   findById(id: string): Promise<Identity | null>;
@@ -61,6 +62,7 @@ export interface IdentityStore {
 function newIdentity(identity: NewIdentity, email: string): Identity {
   return {
     id: randomUUID(),
+    sessionVersion: randomUUID(),
     email,
     passwordHash: identity.passwordHash,
     customerId: identity.customerId,
@@ -166,7 +168,7 @@ export class FileIdentityStore implements IdentityStore {
       const index = identities.findIndex((identity) => identity.id === id);
       if (index < 0) throw new CmsError("not_found", "Account not found.");
       const next = [...identities];
-      next[index] = { ...next[index], ...patch };
+      next[index] = { ...next[index], ...patch, ...(patch.disabledAt ? { sessionVersion: randomUUID() } : {}) };
       return { next, result: { ...next[index] } };
     });
   }
@@ -178,18 +180,20 @@ export class FileIdentityStore implements IdentityStore {
     });
   }
 
-  setPassword(email: string, passwordHash: string): Promise<void> {
-    const normalized = normalizeEmail(email);
-
-    return this.mutate((identities) => {
-      const index = identities.findIndex((identity) => identity.email === normalized);
-      if (index < 0) throw new CmsError("not_found", "Account not found.");
-
+  replacePassword(expected: Identity, passwordHash: string): Promise<Identity | null> {
+    return this.mutate<Identity | null>((identities) => {
       const next = [...identities];
-      next[index] = { ...next[index], passwordHash };
-      return { next, result: undefined };
+      return { next, result: replaceActive(next, expected, passwordHash) };
     });
   }
+}
+
+function replaceActive(rows: Identity[], expected: Identity, passwordHash: string): Identity | null {
+  const index = rows.findIndex((row) => row.id === expected.id && !row.disabledAt &&
+    row.sessionVersion === expected.sessionVersion && row.passwordHash === expected.passwordHash);
+  if (index < 0) return null;
+  rows[index] = { ...rows[index], passwordHash, sessionVersion: randomUUID() };
+  return { ...rows[index] };
 }
 
 /** In-process `IdentityStore` for local dev without a file backend, and for tests. State lives for the lifetime of this process only. */
@@ -224,7 +228,7 @@ export class MemoryIdentityStore implements IdentityStore {
   async update(id: string, patch: IdentityPatch): Promise<Identity> {
     const index = this.identities.findIndex((identity) => identity.id === id);
     if (index < 0) throw new CmsError("not_found", "Account not found.");
-    this.identities[index] = { ...this.identities[index], ...patch };
+    this.identities[index] = { ...this.identities[index], ...patch, ...(patch.disabledAt ? { sessionVersion: randomUUID() } : {}) };
     return { ...this.identities[index] };
   }
 
@@ -233,13 +237,8 @@ export class MemoryIdentityStore implements IdentityStore {
     this.identities = this.identities.filter((identity) => identity.id !== id);
   }
 
-  async setPassword(email: string, passwordHash: string): Promise<void> {
-    const normalized = normalizeEmail(email);
-    const index = this.identities.findIndex((identity) => identity.email === normalized);
-    if (index < 0) {
-      throw new Error(`No identity for "${normalized}".`);
-    }
-    this.identities[index] = { ...this.identities[index], passwordHash };
+  async replacePassword(expected: Identity, passwordHash: string): Promise<Identity | null> {
+    return replaceActive(this.identities, expected, passwordHash);
   }
 }
 
@@ -249,12 +248,13 @@ type IdentityRow = {
   password_hash: string | null;
   customer_id: string;
   created_at: string;
+  session_version: string | null;
   disabled_at: string | null;
   last_signed_in_at: string | null;
   source: SitePersonSource;
 };
 
-const IDENTITY_COLUMNS = "id,email,password_hash,customer_id,created_at,disabled_at,last_signed_in_at,source";
+const IDENTITY_COLUMNS = "id,email,password_hash,customer_id,created_at,session_version,disabled_at,last_signed_in_at,source";
 
 function toIdentity(row: IdentityRow): Identity {
   return {
@@ -263,6 +263,7 @@ function toIdentity(row: IdentityRow): Identity {
     passwordHash: row.password_hash,
     customerId: row.customer_id,
     createdAt: row.created_at,
+    sessionVersion: row.session_version ?? undefined,
     disabledAt: row.disabled_at,
     lastSignedInAt: row.last_signed_in_at,
     source: row.source
@@ -281,7 +282,7 @@ export class SupabaseIdentityStore implements IdentityStore {
       customer_marketing_opt_in: input.marketingOptIn
     });
     if (error?.code === "23505") {
-      throw new CmsError("conflict", "This email already has an account or customer activity.");
+      throw new CmsError("conflict", "An existing account or customer profile uses this email. Sign in or contact the site for help.");
     }
     if (error) throw new Error(`Customer registration failed (${error.code}).`);
     if (typeof data !== "string") throw new Error("The registration function did not return a customer ID.");
@@ -315,23 +316,30 @@ export class SupabaseIdentityStore implements IdentityStore {
     return toIdentity(data);
   }
 
-  async setPassword(email: string, passwordHash: string): Promise<void> {
-    const { data, error } = await this.client.from("shop_identities")
-      .update({ password_hash: passwordHash })
-      .eq("email", normalizeEmail(email))
-      .select("id")
-      .maybeSingle();
+  async replacePassword(expected: Identity, passwordHash: string): Promise<Identity | null> {
+    // The database rotates the version in the same UPDATE. Never send
+    // password hashes in PostgREST URL filters.
+    let query = this.client.from("shop_identities").update({ password_hash: passwordHash })
+      .eq("id", expected.id).is("disabled_at", null);
+    query = expected.sessionVersion ? query.eq("session_version", expected.sessionVersion) : query.is("session_version", null);
+    const { data, error } = await query.select(IDENTITY_COLUMNS).maybeSingle().overrideTypes<IdentityRow, { merge: false }>();
     if (error) throw new Error(`Identity password update failed (${error.code}).`);
-    if (!data) throw new CmsError("not_found", "Account not found.");
+    return data ? toIdentity(data) : null;
   }
 
   async list(): Promise<Identity[]> {
-    const { data, error } = await this.client.from("shop_identities")
-      .select(IDENTITY_COLUMNS)
-      .order("created_at", { ascending: false })
-      .overrideTypes<IdentityRow[], { merge: false }>();
-    if (error) throw new Error(`Identity list failed (${error.code}).`);
-    return (data ?? []).map(toIdentity);
+    const result: Identity[] = [];
+    for (;;) {
+      const { data, error, count } = await this.client.from("shop_identities")
+        .select(IDENTITY_COLUMNS, { count: "exact" })
+        .order("created_at", { ascending: false }).order("id")
+        .range(result.length, result.length + 499)
+        .overrideTypes<IdentityRow[], { merge: false }>();
+      if (error) throw new Error(`Identity list failed (${error.code}).`);
+      if (!data?.length) return result;
+      result.push(...data.map(toIdentity));
+      if (count !== null && result.length >= count) return result;
+    }
   }
 
   async findById(id: string): Promise<Identity | null> {
@@ -376,7 +384,8 @@ let testStore: IdentityStore | undefined;
 export function getIdentityStore(): IdentityStore {
   if (testStore) return testStore;
   if (!workspacesEnabled()) {
-    legacyStore ??= isHosted() ? new MemoryIdentityStore() : new FileIdentityStore();
+    if (isHosted()) throw new CmsError("unavailable", "Configure a registered site.");
+    legacyStore ??= new FileIdentityStore();
     return legacyStore;
   }
 

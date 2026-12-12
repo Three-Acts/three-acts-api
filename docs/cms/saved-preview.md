@@ -1,0 +1,26 @@
+# Saved website preview
+
+Source calls `POST /api/cms/preview` with its signed CMS session and the same `X-Workspace` and `X-Site` headers used to save changes. A publishing token cannot read drafts. The API reads the selected site's current working records and requests a separate Web build without modifying the public site or its publication queue.
+
+## Configure one renderer per site
+
+Use the site's regular environment prefix. For example, workspace `example-client` and site `launch` use these settings.
+
+```dotenv
+WORKSPACE_EXAMPLE_CLIENT__SITE_LAUNCH_DRAFT_PREVIEW_ORIGIN=https://preview.example.com
+WORKSPACE_EXAMPLE_CLIENT__SITE_LAUNCH_DRAFT_PREVIEW_SECRET=
+```
+
+Supply the same private random secret on the API and the matching Web renderer. Use at least 32 printable non-space ASCII characters and keep it separate from editor, API and deployment credentials. Set an exact HTTPS origin with no path or trailing slash. Local development also accepts an HTTP loopback server. The API sends the snapshot to `/render` with the secret as a bearer token and refuses redirects. The renderer must verify the token, workspace and site before processing any snapshot.
+
+## Requests and results
+
+An empty JSON object selects the website's default view. A saved record can be selected with `{"target":{"collectionId":"articles","recordId":"article-intro"}}`. To navigate, send a site-relative path such as `{"path":"/blog/intro"}`. Paths exclude queries, fragments and encoded separators. The browser cannot choose the renderer, credentials or snapshot content.
+
+Working values come from the site's enabled editorial collections, including operator-defined collections and the catalogue on commerce sites. The payload excludes live snapshots, analytics settings, operational records, media library rows and redirects. An unpublished record marked `not_published` appears only when explicitly selected. A target outside the eligible collections returns `404 preview_page_missing` unless the request also specifies a path. In that case the renderer receives only the path selection. A missing record in an eligible collection always yields `404 preview_page_missing`. Default ordering matches published content, newest creation time first with IDs in ascending order for ties.
+
+The standard API success envelope contains `html`, `path`, `paths`, `assetOrigin` and an optional HTTPS `mediaOrigin`. Render previews in a sandboxed frame. Treat the HTML as private editorial input. Never inject it into the editor document, include it in logs or store it in a shared cache.
+
+A site can have one render in progress per API process. Hosted limits also apply across instances. A busy renderer returns `429 preview_busy`. Missing or rejected credentials return `503 preview_unconfigured`. Renderer errors return `502 preview_failed` without the upstream response body.
+
+Requests are limited to 4 KiB. The snapshot is read in pages of 100 and capped at 3,000 scanned records and 3.5 MiB of JSON. An oversized snapshot returns `413 preview_failed`. The API allows 30 seconds in total, returns `504 timeout` on expiry, gives the renderer up to 25 seconds and accepts up to 3.5 MiB of JSON, 2 MiB of HTML and 4,096 page paths.

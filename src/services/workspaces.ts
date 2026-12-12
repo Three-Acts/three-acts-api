@@ -116,11 +116,11 @@ export function siteDatabaseOrigin(workspaceKey: string, siteSlug: string, hoste
 }
 
 /** Workspaces from `CMS_WORKSPACES`, validated. Also the agency store's import source. */
-export function configuredWorkspaces(): Workspace[] {
+export function configuredWorkspaces(selected?: { key: string; site: string }): Workspace[] {
   const raw = process.env.CMS_WORKSPACES;
   if (!raw) return [legacy];
   const hosted = isHosted();
-  if (cached?.raw === raw && cached.hosted === hosted) return cached.workspaces;
+  if (!selected && cached?.raw === raw && cached.hosted === hosted) return cached.workspaces;
 
   try {
     const configured = JSON.parse(raw) as WorkspaceConfig[];
@@ -140,7 +140,15 @@ export function configuredWorkspaces(): Workspace[] {
 
       const sites = workspaceSites(workspace, hosted);
       for (const site of sites) {
-        const origin = siteDatabaseOrigin(workspace.slug, site.slug, hosted);
+        let origin: string | undefined;
+        try {
+          origin = siteDatabaseOrigin(workspace.slug, site.slug, hosted);
+        } catch (error) {
+          // A missing sibling database must not take this site offline. Still
+          // check every valid origin and key for accidental sharing.
+          if ((selected?.key === workspace.slug && selected.site === site.slug) || (!selected && !hosted)) throw error;
+          continue;
+        }
         if (origin) {
           const key = process.env[`${environmentPrefix(workspace.slug, site.slug)}SUPABASE_SERVICE_ROLE_KEY`]?.trim() ?? "";
           if (databases.has(origin) || (hosted && serviceKeys.has(key))) throw new Error("database is shared");
@@ -158,7 +166,7 @@ export function configuredWorkspaces(): Workspace[] {
         sites
       };
     });
-    cached = { raw, hosted, workspaces };
+    if (!selected) cached = { raw, hosted, workspaces };
     return workspaces;
   } catch {
     throw new ApiError(503, "workspaces_unconfigured", "Check the server's workspace, database, and site configuration.");
@@ -195,7 +203,7 @@ export function workspaceEnv(name: string): string | undefined {
 
 /** `CMS_WORKSPACES` membership. The agency store answers this itself when it's on. */
 export function editorWorkspaces(email: string) {
-  return configuredWorkspaces()
+  return configuredWorkspaces(currentWorkspace() ? { key: currentWorkspace()!.key, site: currentSite()!.slug } : undefined)
     .filter((workspace) => !workspacesEnabled() || workspace.members.includes(email.toLowerCase()))
     .map(({ slug, name, sites }) => ({
       key: slug, slug, name,
@@ -217,8 +225,12 @@ function header(value: string | string[] | undefined): string | undefined {
 export function withWorkspace<T>(
   request: Pick<VercelRequest, "headers">,
   required: boolean,
-  run: () => T | Promise<T>
+  run: () => T | Promise<T>,
+  fresh = false
 ): T | Promise<T> {
+  if (isHosted() && !workspacesEnabled()) {
+    throw new ApiError(503, "workspaces_unconfigured", "Hosted platform routes require a registered workspace.");
+  }
   const workspaceKey = header(request.headers["x-workspace"]);
   const siteSlug = header(request.headers["x-site"]);
   if (workspaceKey === undefined && siteSlug === undefined && !required) {
@@ -231,11 +243,11 @@ export function withWorkspace<T>(
   if (agencyEnabled()) {
     // Loaded on demand: most deployments without the agency store never need it.
     return import("./agency/service.js")
-      .then(({ resolveAgencyScope }) => resolveAgencyScope(workspaceKey ?? DEFAULT_WORKSPACE, siteSlug ?? MAIN_SITE_SLUG))
+      .then(({ resolveAgencyScope }) => resolveAgencyScope(workspaceKey ?? DEFAULT_WORKSPACE, siteSlug ?? MAIN_SITE_SLUG, fresh || Boolean(request.headers.authorization)))
       .then((scope) => context.run(scope, run));
   }
 
-  const workspace = configuredWorkspaces().find((candidate) => candidate.key === (workspaceKey ?? DEFAULT_WORKSPACE));
+  const workspace = configuredWorkspaces({ key: workspaceKey ?? DEFAULT_WORKSPACE, site: siteSlug ?? MAIN_SITE_SLUG }).find((candidate) => candidate.key === (workspaceKey ?? DEFAULT_WORKSPACE));
   if (!workspace) throw new ApiError(404, "workspace_not_found", "Workspace not found.");
 
   const site = workspace.sites.find((candidate) => candidate.slug === (siteSlug ?? MAIN_SITE_SLUG));

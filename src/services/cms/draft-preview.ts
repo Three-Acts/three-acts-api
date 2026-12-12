@@ -1,0 +1,209 @@
+import type { VercelRequest } from "@vercel/node";
+import type { AuthUser } from "../../domains/auth/index.js";
+import { hasPublishWorkflow, type CmsCollection, type CmsRecord } from "../../domains/cms-schema/index.js";
+import { mayViewCollection } from "../auth/operations.js";
+import { isCollectionEnabled, siteFeatures } from "../features.js";
+import { ApiError } from "../http.js";
+import { limitRequest } from "../request-limit.js";
+import { currentSite, isHosted, requireWorkspace, siteKey, workspaceEnv } from "../workspaces.js";
+import { getDataStore } from "./resolve-store.js";
+import { isPrivateImageHost } from "./service.js";
+import { siteCollectionRegistry } from "./site-registry.js";
+
+const maxRecords = 3000;
+const maxJsonBytes = 3584 * 1024;
+const maxHtmlBytes = 2 * 1024 * 1024;
+const rendering = new Set<string>();
+
+type Target = { collectionId: string; recordId: string };
+type Selection = { target?: Target; path?: string };
+
+function invalid(): never {
+  throw new ApiError(400, "invalid_preview", "Select a saved record or a page on this website.");
+}
+
+function unconfigured(): never {
+  throw new ApiError(503, "preview_unconfigured", "Configure a preview renderer for this website.");
+}
+
+function missing(): never {
+  throw new ApiError(404, "preview_page_missing", "This page is unavailable in the saved preview.");
+}
+
+function busy(): never {
+  throw new ApiError(429, "preview_busy", "The preview is busy. Try again shortly.");
+}
+
+function failed(): never {
+  throw new ApiError(502, "preview_failed", "The website preview could not be rendered.");
+}
+
+function tooLarge(): never {
+  throw new ApiError(413, "preview_failed", "The saved content exceeds the preview limit.");
+}
+
+function object(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function pagePath(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 512 &&
+    (value === "/" || /^\/(?:[A-Za-z0-9_~-][A-Za-z0-9_.~-]*\/)*[A-Za-z0-9_~-][A-Za-z0-9_.~-]*\/?$/.test(value));
+}
+
+function selection(input: unknown): Selection {
+  if (!object(input) || Object.keys(input).some((key) => key !== "target" && key !== "path")) invalid();
+  const { target, path } = input;
+  if (path !== undefined && !pagePath(path)) invalid();
+  if (target === undefined) return { path };
+  if (!object(target) || Object.keys(target).some((key) => key !== "collectionId" && key !== "recordId")) invalid();
+  const { collectionId, recordId } = target;
+  if (typeof collectionId !== "string" || !/^[a-z][a-z0-9-]{0,63}$/.test(collectionId) ||
+      typeof recordId !== "string" || !/^[A-Za-z0-9_-]{1,160}$/.test(recordId)) invalid();
+  return { target: { collectionId, recordId }, path };
+}
+
+function trustedOrigin(value: unknown, allowLocal: boolean): value is string {
+  if (typeof value !== "string" || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  if (url.origin !== value) return false;
+  if (allowLocal && !isHosted() && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+    return url.protocol === "http:" || url.protocol === "https:";
+  }
+  return url.protocol === "https:" && !isPrivateImageHost(url.hostname);
+}
+
+function rendererConfig() {
+  const origin = workspaceEnv("DRAFT_PREVIEW_ORIGIN");
+  const secret = workspaceEnv("DRAFT_PREVIEW_SECRET");
+  if (!trustedOrigin(origin, true) || !secret || !/^[!-~]{32,512}$/.test(secret)) unconfigured();
+  return { origin, secret };
+}
+
+/** Whitelist schema fields and the working values only. Never serialize the store row itself. */
+function draftRecord(collection: CmsCollection, row: CmsRecord): CmsRecord {
+  const { id, publishStatus, createdAt, modifiedAt } = row;
+  const values: CmsRecord["values"] = {};
+  for (const { key } of collection.fields) {
+    if (collection.id === "site-settings" && key.startsWith("analytics")) continue;
+    if (Object.hasOwn(row.values, key)) values[key] = row.values[key];
+  }
+  return { id, publishStatus, createdAt, modifiedAt, values };
+}
+
+async function snapshot(editor: AuthUser, selected: Selection, signal: AbortSignal) {
+  const workspace = requireWorkspace().key;
+  const site = currentSite()!.slug;
+  const features = siteFeatures().filter((feature) => feature !== "analytics");
+  const registry = siteCollectionRegistry().filter((collection) => hasPublishWorkflow(collection) &&
+    collection.id !== "redirect-rules" && isCollectionEnabled(collection.id) && mayViewCollection(collection.id, editor));
+  const target = registry.some(({ id }) => id === selected.target?.collectionId) ? selected.target : undefined;
+  if (selected.target && !target && selected.path === undefined) missing();
+  const store = getDataStore();
+  const collections: Record<string, CmsRecord[]> = {};
+  let scanned = 0;
+  let bytes = 0;
+  for (const collection of registry) {
+    const rows: CmsRecord[] = [];
+    const seen = new Set<string>();
+    let total: number | undefined;
+    do {
+      signal.throwIfAborted();
+      const result = await store.listRecords(collection, {
+        // Match public collections, including the store's ascending ID tie-break.
+        limit: 100, offset: seen.size, sort: { key: "createdAt", direction: "desc" }
+      });
+      if (total !== undefined && total !== result.total) busy();
+      total = result.total;
+      if (scanned + total > maxRecords) tooLarge();
+      if ((seen.size < total && !result.records.length) || seen.size + result.records.length > total) failed();
+      for (const row of result.records) {
+        if (seen.has(row.id)) busy();
+        seen.add(row.id);
+        if (row.publishStatus !== "published" && row.publishStatus !== "draft" && row.publishStatus !== "queued_to_publish" &&
+            !(row.publishStatus === "not_published" && target?.collectionId === collection.id && row.id === target.recordId)) continue;
+        const record = draftRecord(collection, row);
+        bytes += Buffer.byteLength(JSON.stringify(record));
+        if (bytes > maxJsonBytes) tooLarge();
+        rows.push(record);
+      }
+    } while (seen.size < total);
+    scanned += seen.size;
+    if (target?.collectionId === collection.id && !rows.some(({ id }) => id === target.recordId)) missing();
+    collections[collection.id] = rows;
+  }
+  const body = JSON.stringify({ workspace, site, features, target, path: selected.path, collections });
+  if (Buffer.byteLength(body) > maxJsonBytes) tooLarge();
+  return body;
+}
+
+async function readResult(response: Response, secret: string) {
+  if (response.status !== 200 || !response.body || !/^application\/json(?:;|$)/i.test(response.headers.get("content-type") ?? "") ||
+      Number(response.headers.get("content-length")) > maxJsonBytes) {
+    await response.body?.cancel().catch(() => {});
+    if (response.status === 404) missing();
+    if (response.status === 429) busy();
+    if (response.status === 401 || response.status === 403) unconfigured();
+    failed();
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > maxJsonBytes) {
+      await reader.cancel().catch(() => {});
+      failed();
+    }
+    chunks.push(value);
+  }
+  const data: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  if (!object(data)) failed();
+  const { html, path, paths, mediaOrigin } = data;
+  if (typeof html !== "string" || !html.trim() || Buffer.byteLength(html) > maxHtmlBytes ||
+      !pagePath(path) || !Array.isArray(paths) || paths.length > 4096 || !paths.every(pagePath) ||
+      (mediaOrigin !== undefined && !trustedOrigin(mediaOrigin, false))) failed();
+  const result = { html, path, paths, ...(mediaOrigin ? { mediaOrigin } : {}) };
+  if (JSON.stringify(result).includes(secret)) failed();
+  return result;
+}
+
+/** Each request uses its own tenant scope. No editable fields, headers or query strings can override the destination. */
+export async function renderDraftPreview(request: VercelRequest, editor: AuthUser, input: unknown) {
+  const selected = selection(input);
+  const { origin, secret } = rendererConfig();
+  const key = siteKey();
+  if (rendering.has(key) || rendering.size >= 8) busy();
+  rendering.add(key);
+  const deadline = AbortSignal.timeout(30_000);
+  const run = async () => {
+    await limitRequest(request, "draft-preview", editor.id, 60);
+    const body = await snapshot(editor, selected, deadline);
+    deadline.throwIfAborted();
+    const response = await fetch(`${origin}/render`, {
+      method: "POST", body, redirect: "error", credentials: "omit", cache: "no-store",
+      headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json", Accept: "application/json" },
+      signal: AbortSignal.any([deadline, AbortSignal.timeout(25_000)])
+    });
+    return { ...await readResult(response, secret), assetOrigin: origin };
+  };
+  try {
+    // Bound even a stalled database page. Any late result stops before the
+    // next page or renderer request, so it cannot trigger a second build.
+    const timeout = new Promise<never>((_, reject) => {
+      deadline.addEventListener("abort", () => reject(deadline.reason), { once: true });
+    });
+    return await Promise.race([run(), timeout]);
+  } catch (error) {
+    if (deadline.aborted || (error instanceof Error && error.name === "TimeoutError")) {
+      throw new ApiError(504, "timeout", "The draft preview took too long.");
+    }
+    if (error instanceof ApiError && error.code === "rate_limited") busy();
+    if (error instanceof ApiError && error.code.startsWith("preview_")) throw error;
+    failed();
+  } finally {
+    rendering.delete(key);
+  }
+}

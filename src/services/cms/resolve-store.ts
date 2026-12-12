@@ -71,6 +71,9 @@ export function resolveSiteDataDir(): string {
 export function getDataStore(): CmsDataStore {
   if (workspacesEnabled()) requireWorkspace();
   if (testDataStore) return testDataStore;
+  if ((isProduction() || isVercelEnvironment()) && (!workspacesEnabled() || !workspaceEnv("SUPABASE_URL") || !workspaceEnv("SUPABASE_SERVICE_ROLE_KEY"))) {
+    throw new Error("Hosted sites require a dedicated database.");
+  }
 
   const key = siteKey();
   const cached = dataStores.get(key);

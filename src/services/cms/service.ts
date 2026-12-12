@@ -40,6 +40,7 @@ import {
   type PrepareAssetUploadBody,
   type PreparedAssetUpload,
   type PublishStatus,
+  type ReviewedRecord,
   type UploadAssetBody
 } from "../../domains/cms-schema/index.js";
 import { hasSiteFeatureConfiguration, isCollectionEnabled, requireCollectionFeature, siteFeatures } from "../features.js";
@@ -49,7 +50,7 @@ import { deployHookConfigured } from "../vercel.js";
 import { workspacesEnabled } from "../workspaces.js";
 import { getBlobStore, getDataStore } from "./resolve-store.js";
 import { siteCollectionRegistry } from "./site-registry.js";
-import type { CmsBlobStore, StoredBlob } from "./store.js";
+import type { CmsBlobStore, PublicationQueues, StoredBlob } from "./store.js";
 
 /** How long a CDN may serve a content API answer outside workspaces: s-maxage=60 plus stale-while-revalidate=300. */
 const CONTENT_CACHE_WINDOW_MS = 360_000;
@@ -327,13 +328,14 @@ export async function createRecord(collectionId: string, values?: Partial<Record
 export async function createSystemRecord(
   collectionId: string,
   values: Partial<Record<string, CmsRecordValue>>,
-  publishStatus: PublishStatus = "not_published"
+  publishStatus: PublishStatus = "not_published",
+  id?: string
 ): Promise<CmsRecord> {
   const collection = getCollectionOrThrow(collectionId);
   await assertSingletonCapacity(collection, 1);
   const normalizedValues = await buildRecordValues(collection, values, undefined, { enforceRequired: true, allowReadOnlyInput: true });
   await assertUniqueValues(collection, [{ values: normalizedValues }]);
-  const [record] = await getDataStore().insertRecords(collection, [{ publishStatus, values: normalizedValues }]);
+  const [record] = await getDataStore().insertRecords(collection, [{ id, publishStatus, values: normalizedValues }]);
   return record;
 }
 
@@ -528,6 +530,10 @@ export async function collectDeletedFiles(liveSince: string): Promise<CollectedF
   if (Number.isNaN(Date.parse(liveSince))) return result;
   const store = getDataStore();
   const due = await store.listFileDeletions({ publishedBy: liveSince, limit: MAX_FILES_PER_COLLECTION });
+  if (due.length && workspacesEnabled()) {
+    const { sharedReadersReady } = await import("./project-content.js");
+    if (!await sharedReadersReady()) return { ...result, kept: due.length };
+  }
   const blobs = due.length ? optionalBlobStore() : null;
   if (!blobs) return { ...result, failed: due.length };
 
@@ -869,7 +875,7 @@ class PrivateAddressError extends Error {
  * connection's own lookup, so the address checked is the address connected to
  * (a name can't switch to a private address between the check and the fetch).
  */
-const publicLookup: LookupFunction = (hostname, options, callback) => {
+export const publicLookup: LookupFunction = (hostname, options, callback) => {
   dnsLookup(hostname, { ...options, all: true }, (error, addresses) => {
     if (error) return callback(error, "", 0);
     const list = addresses as LookupAddress[];
@@ -1125,24 +1131,46 @@ export async function countPublishedContent(): Promise<{ records: number; pages:
   return { records, pages };
 }
 
-export async function publishQueued(collectionId?: string): Promise<{ published: number }> {
-  const collections = collectionId
-    ? [getCollectionOrThrow(collectionId)]
-    : siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id));
-  const store = getDataStore();
-
-  // Preflight every collection before any store promotes records, keeping a
-  // multi-collection publish free of partial promotions from preflight validation failures.
-  for (const collection of collections) {
-    if (!hasPublishWorkflow(collection)) continue;
-    const { records } = await store.listRecords(collection, { publishStatus: "queued_to_publish" });
-    await validatePublishRecords(collection, records, "published");
-    await assertUniqueValues(collection, records);
+function reviewedVersions(reviewed: ReviewedRecord[]): Set<string> {
+  if (!Array.isArray(reviewed) || reviewed.some((row) => !row || typeof row.collectionId !== "string" ||
+    typeof row.id !== "string" || typeof row.modifiedAt !== "string")) {
+    throw new CmsError("validation", "Send the collection, record ID and modification time of each reviewed item.");
   }
+  const versions = new Set(reviewed.map(({ collectionId, id, modifiedAt }) => JSON.stringify([collectionId, id, modifiedAt])));
+  if (versions.size !== reviewed.length) throw new CmsError("validation", "Each reviewed item must appear exactly once.");
+  return versions;
+}
 
-  let published = 0;
+export async function publishQueued(collectionId?: string, reviewed?: ReviewedRecord[]): Promise<{ published: number; revision?: string }> {
+  const collections = (collectionId
+    ? [getCollectionOrThrow(collectionId)]
+    : siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id))).filter(hasPublishWorkflow);
+  const store = getDataStore();
+  const remaining = reviewed === undefined ? undefined : reviewedVersions(reviewed);
+  const queues: PublicationQueues = {};
+  const stale = () => new CmsError("conflict", "The queue changed. Review the current items before publishing.");
+
+  // Check both directions. A newly queued row, a changed row or a removed
+  // row invalidates the whole review, even when the count stays the same.
   for (const collection of collections) {
-    published += await store.publishQueued(collection);
+    const { records } = await store.listRecords(collection, { publishStatus: "queued_to_publish" });
+    queues[collection.tableName] = records.map(({ id, modifiedAt }) => {
+      if (remaining && !remaining.delete(JSON.stringify([collection.id, id, modifiedAt]))) throw stale();
+      return { id, modifiedAt };
+    });
+    await validatePublishRecords(collection, records, "published");
+    if (records.length) await assertUniqueValues(collection, records);
+  }
+  if (remaining?.size) throw stale();
+
+  let result: { published: number; revision?: string };
+  if (store.publishReviewed) {
+    result = await store.publishReviewed(queues);
+  } else {
+    // Single-process development stores have no cross-table transaction.
+    let published = 0;
+    for (const collection of collections) published += await store.publishQueued(collection);
+    result = { published };
   }
 
   // Files deleted before this publish are due once content read after it is
@@ -1160,7 +1188,7 @@ export async function publishQueued(collectionId?: string): Promise<{ published:
     await collectDeletedFilesQuietly(new Date(Date.parse(publishedAt) - cacheWindow).toISOString());
   }
 
-  return { published };
+  return result;
 }
 
 /**

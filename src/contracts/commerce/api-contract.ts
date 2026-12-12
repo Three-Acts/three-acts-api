@@ -42,7 +42,9 @@ export type QuoteRequest = {
 export type QuoteResponse = {
   breakdown: PriceBreakdown;
   currency: string;
-  payment?: { mode: "hosted"; methods: PaymentMethod[] };
+  /** The site selects the provider. Pass one offered method back to checkout.
+   * Older deployments may omit the public provider identifier. */
+  payment?: { mode: "hosted"; provider?: string; methods: PaymentMethod[] };
 };
 
 export type CheckoutResponse = { order: Order };
@@ -57,10 +59,18 @@ export type HostedCheckoutResponse = {
 };
 export type CheckoutResult = CheckoutResponse | HostedCheckoutResponse;
 
-export type ValidateDiscountRequest = { code: string; lines: CartLine[] };
+export type ValidateDiscountRequest = {
+  code: string;
+  lines: CartLine[];
+  /** Use the same destination as the quote. Omit for a domestic preview. */
+  country?: string;
+  shippingMethod?: ShippingMethod;
+};
 
 export type ValidateDiscountResponse = {
   valid: boolean;
+  /** The code could reduce delivery fees elsewhere. Recheck if the destination changes. */
+  destinationDependent?: boolean;
   discount?: Discount;
   reason?: string;
   breakdown?: PriceBreakdown;

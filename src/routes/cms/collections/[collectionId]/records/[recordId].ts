@@ -1,6 +1,6 @@
 import type { SaveRecordBody } from "../../../../../domains/cms-schema/index.js";
 import { ApiError, ok, readJsonBody, withApi } from "../../../../../services/http.js";
-import { requireAuth } from "../../../../../services/auth.js";
+import { requireCollectionAccess } from "../../../../../services/auth/operations.js";
 import { deleteRecord, getRecord, saveRecord } from "../../../../../services/cms/service.js";
 
 const readStringParam = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
@@ -11,7 +11,7 @@ const readStringParam = (value: unknown): string | undefined => (typeof value ==
  * DELETE /api/cms/collections/:collectionId/records/:recordId -> { deleted: true }
  */
 export default withApi(["GET", "PUT", "DELETE"], async (request, response) => {
-  requireAuth(request);
+  requireCollectionAccess(request);
 
   const collectionId = readStringParam(request.query.collectionId);
   const recordId = readStringParam(request.query.recordId);

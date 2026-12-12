@@ -1,3 +1,4 @@
+import { verifiedLiveSince, verifyDeployments } from "../services/publishing/revision.js";
 import { ApiError, ok, withApi } from "../services/http.js";
 import { requireAuth } from "../services/auth.js";
 import { getDeploymentStatus, getLiveDeploymentCreatedAt } from "../services/vercel.js";
@@ -40,7 +41,14 @@ export default withApi(["GET"], async (request, response) => {
 
   const status = await getDeploymentStatus({ id, after, since });
   if (status.state === "READY") {
-    const liveSince = await getLiveDeploymentCreatedAt();
+    const verify = verifyDeployments();
+    const liveSince = verify
+      ? await verifiedLiveSince(status.id, readStringParam(request.query.revision))
+      : await getLiveDeploymentCreatedAt();
+    if (verify && !liveSince) {
+      ok(response, { state: "pending", id: status.id, message: "Waiting to confirm the published revision on the live site." });
+      return;
+    }
     if (liveSince) await collectDeletedFilesQuietly(liveSince);
   }
   ok(response, status);

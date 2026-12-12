@@ -129,6 +129,11 @@ test("packaged SDK and Source use one real HTTP API across workspaces and sites"
     for (const site of [{ slug: "catalogue", name: "Catalogue" }, { slug: "portal", name: "Customer portal" }]) {
       await owner(workspacePath + "/sites", jsonPost({ ...site, projectKey: project.slug }));
     }
+    for (const site of [{ slug: "catalogue" }, { slug: "portal" }]) {
+      await owner(workspacePath + "/sites/" + site.slug + "/features", {
+        method: "PATCH", body: JSON.stringify({ features: site.slug === "portal" ? ["auth", "order-history"] : ["auth", "commerce"] })
+      });
+    }
     const registered = await owner(workspacePath);
     assert.equal(registered.projects.find(({ key }) => key === project.slug).name, "Commerce project");
     assert.deepEqual(registered.sites.filter(({ projectKey }) => projectKey === project.slug).map(({ slug }) => slug).sort(), ["catalogue", "portal"]);
@@ -264,7 +269,12 @@ test("packaged SDK and Source use one real HTTP API across workspaces and sites"
     }), fromApi(400, "invalid_json"));
 
     const email = "launch-form@example.test";
-    await marketing.forms.submit({ form: "newsletter", email });
+    const submissionKey = crypto.randomUUID();
+    const submit = () => marketing.forms.submit({ form: "newsletter", email }, submissionKey);
+    const receipts = await Promise.all([submit(), submit()]);
+    assert.ok(receipts[0].submissionId);
+    assert.deepEqual(receipts[0], receipts[1]);
+    await assert.rejects(marketing.forms.submit({ form: "newsletter", email: "different@example.test" }, submissionKey), fromApi(409, "submission_conflict"));
     const forms = await source(marketingSite).data.listRecords("form-submissions");
     assert.deepEqual(forms.records.map(({ values }) => values.email), [email]);
     assert.deepEqual((await source(shopSite).data.listRecords("form-submissions")).records, []);
@@ -399,6 +409,8 @@ test("packaged SDK and Source use one real HTTP API across workspaces and sites"
     const isolatedSite = { workspace: shopSite.workspace, site: "unlinked" };
     const registered = createRestAgencyClient(scopedFetch(null, publishToken));
     await registered.createSite(isolatedSite.workspace, { name: "Unlinked site", slug: isolatedSite.site, projectKey: "commerce-services" });
+    assert.deepEqual((await siteClient(isolatedSite).site.features()).features, []);
+    await registered.updateSiteFeatures(isolatedSite.workspace, isolatedSite.site, ["auth", "order-history"]);
     const catalogue = siteClient(catalogueSite);
     const portal = siteClient(portalSite);
     const isolated = siteClient(isolatedSite);
@@ -450,6 +462,16 @@ test("packaged SDK and Source use one real HTTP API across workspaces and sites"
     const guest = siteClient(catalogueSite);
     const guestReceipt = await guest.commerce.checkout(input);
     await assert.rejects(portal.commerce.order(guestReceipt.order.orderNumber), fromApi(404, "not_found"));
+    const link = new URL(await fixture.requestPasswordReset(catalogueSite, email), "https://fixture.example.test");
+    const token = new URLSearchParams(link.hash.slice(1)).get("token");
+    assert.ok(token);
+    const nextPassword = "new-password-after-reset";
+    await guest.auth.resetPassword(token, nextPassword);
+    await assert.rejects(portal.commerce.orders(), fromApi(401, "unauthorized"));
+    await assert.rejects(catalogue.account.get(), fromApi(401, "unauthorized"));
+    await portal.auth.signIn({ email, password: nextPassword });
+    await catalogue.auth.signIn({ email, password: nextPassword });
+    assert.equal((await portal.commerce.order(order.orderNumber)).order.id, order.id);
     const person = (await source(catalogueSite).people.listPeople()).find((person) => person.email === email);
     assert.ok(person, "the designated store can manage the shared account");
     await source(catalogueSite).people.personAction(person.id, "disable");

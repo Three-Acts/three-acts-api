@@ -9,6 +9,9 @@ import type { CmsRecord, ListRecordsResult } from "../../domains/cms-schema/inde
 import { hashPassword, signSessionToken } from "../../domains/auth/server/index.js";
 import { SAMPLE_PEOPLE, sampleAgency } from "../../domains/agency/sample.js";
 import type { AgencyDocument, AgencySettingsView, MeView, MembersView, TeamView, WorkspaceView } from "../../domains/agency/index.js";
+import customerRecord from "../../routes/cms/collections/[collectionId]/records/[recordId].js";
+import people from "../../routes/cms/people.js";
+import domains from "../../routes/cms/publishing/[...path].js";
 import agency from "../../routes/cms/agency/[...path].js";
 import collections from "../../routes/cms/collections.js";
 import createRecord from "../../routes/cms/collections/[collectionId]/records.js";
@@ -360,6 +363,8 @@ test("project content opt-in shares only the source's published editorial snapsh
 
   data(await api("PATCH", `${root}/projects/shop`, hannah, { name: "Retail" }));
   data(await api("POST", `${root}/sites`, hannah, { name: "Portal", slug: "portal", projectKey: "shop" }));
+  assert.deepEqual(data(await api("GET", `${root}/sites/portal/features`, hannah)), { features: [], override: [] });
+  data(await api("PATCH", `${root}/sites/portal/features`, hannah, { features: null }));
   const query = { collectionId: "article-categories" };
   const draft = data<CmsRecord>(await call(createRecord, {
     ...scope, site: "shop", token: hannah, method: "POST", query,
@@ -698,4 +703,36 @@ test("a hosted import needs the owner's email and password", async (t) => {
 test("a shared Supabase store never guesses the owner", async (t) => {
   setEnv(t, { VERCEL: undefined, VERCEL_ENV: undefined, NODE_ENV: "test", CMS_OWNER_EMAIL: undefined, CMS_EDITORS: "client@client.example:pw", CMS_WORKSPACES: undefined });
   await assert.rejects(importAgencyFromEnvironment(new Date().toISOString(), { requireOwnerEmail: true }), { code: "agency_unconfigured" });
+});
+
+test("workspace role governs operational actions independently of editorial access", async (t) => {
+  await useAgency(t);
+  for (const site of ["main", "journal"]) {
+    const scope = { workspace: "cedar-house", site };
+    const editor = { ...scope, token: daniel };
+    const admin = { ...scope, token: hannah };
+    assert.equal(data(await call<SiteFeaturesResponse>(readFeatures, editor)).operations, false);
+    assert.equal(data(await call<SiteFeaturesResponse>(readFeatures, admin)).operations, true);
+    refused(await call(people, editor), 403, "forbidden");
+    const query = { collectionId: "customers", recordId: "fixture" };
+    for (const method of ["GET", "PUT", "DELETE"]) {
+      refused(await call(customerRecord, { ...editor, method, query }), 403, "forbidden");
+    }
+    const summaries = async (token: string) => data(await call<{ id: string }[]>(collections, { ...scope, token }));
+    assert.equal((await summaries(daniel)).some(({ id }) => ["customers", "orders", "discount-codes"].includes(id)), false);
+    assert.equal((await summaries(hannah)).some(({ id }) => id === "customers"), true);
+    refused(await call(customerRecord, { ...admin, query }), 404, "not_found");
+    refused(await call(domains, { ...editor, path: "domains", method: "POST", body: {} }), 403, "forbidden");
+    data(await call(people, admin));
+  }
+  refused(await call(people, { workspace: "cedar-house", token: sofia }), 403, "forbidden");
+});
+
+test("a registry outage fails safely without returning stale permissions", async (t) => {
+  await useAgency(t);
+  class Unavailable extends MemoryAgencyStore {
+    override async read(): Promise<never> { throw new Error("private database details"); }
+  }
+  setAgencyStoreForTests(new Unavailable());
+  refused(await call(collections, { workspace: "cedar-house", token: hannah }), 503, "agency_unavailable");
 });

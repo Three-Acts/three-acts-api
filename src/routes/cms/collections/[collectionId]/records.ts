@@ -1,6 +1,6 @@
 import type { CreateRecordBody, ListRecordsOptions } from "../../../../domains/cms-schema/index.js";
 import { ApiError, ok, readJsonBody, withApi } from "../../../../services/http.js";
-import { requireAuth } from "../../../../services/auth.js";
+import { requireCollectionAccess } from "../../../../services/auth/operations.js";
 import { createRecord, listRecords } from "../../../../services/cms/service.js";
 
 const readStringParam = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
@@ -23,7 +23,7 @@ const readIntParam = (value: unknown, name: string): number | undefined => {
  * POST /api/cms/collections/:collectionId/records  body CreateRecordBody -> CmsRecord
  */
 export default withApi(["GET", "POST"], async (request, response) => {
-  requireAuth(request);
+  requireCollectionAccess(request);
 
   const collectionId = readStringParam(request.query.collectionId);
   if (!collectionId) {

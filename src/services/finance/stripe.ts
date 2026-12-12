@@ -1,12 +1,32 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { ApiError } from "../http.js";
-import type { HostedPaymentProvider, HostedSession, HostedSessionRequest } from "./provider.js";
+import type { HostedPaymentProvider, HostedProviderRegistration, HostedSession, HostedSessionRequest } from "./provider.js";
 
 type StripeOptions = {
   secretKey: string;
   webhookSecret?: string;
   fetcher?: typeof fetch;
   now?: () => number;
+};
+
+const minimumMinorAmounts = new Map([["usd", 50], ["eur", 50], ["gbp", 30], ["zar", 50]]);
+
+function acceptsAmount(currency: string, amountMinor: number): boolean {
+  const minimum = minimumMinorAmounts.get(currency);
+  return minimum !== undefined && Number.isSafeInteger(amountMinor) && amountMinor >= minimum && amountMinor <= 99_999_999;
+}
+
+export const stripeRegistration: HostedProviderRegistration = {
+  id: "stripe",
+  credentialKeys: ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"],
+  create(read) {
+    const secretKey = read("STRIPE_SECRET_KEY");
+    const webhookSecret = read("STRIPE_WEBHOOK_SECRET");
+    if (!secretKey || !webhookSecret?.startsWith("whsec_") || webhookSecret.length < 10) {
+      throw new ApiError(503, "payment_provider_unconfigured", "Stripe payment is not configured for this site.");
+    }
+    return createStripeProvider({ secretKey, webhookSecret });
+  }
 };
 
 const stripeSessions = "https://api.stripe.com/v1/checkout/sessions";
@@ -142,7 +162,7 @@ function verifyStripeSignature(raw: Buffer, signature: string, secret: string, n
   if (!matches) throw webhookError();
 }
 
-export function createStripeProvider({ secretKey, webhookSecret, fetcher = fetch, now = Date.now }: StripeOptions): HostedPaymentProvider {
+export function createStripeProvider({ secretKey, webhookSecret, fetcher = fetch, now = Date.now }: StripeOptions) {
   const mode = /^(?:sk|rk)_(test|live)_[a-zA-Z0-9_]+$/.exec(secretKey)?.[1];
   if (!mode) throw new ApiError(503, "payment_provider_unconfigured", "Stripe payment is not configured for this site.");
   const live = mode === "live";
@@ -176,11 +196,16 @@ export function createStripeProvider({ secretKey, webhookSecret, fetcher = fetch
   }
 
   return {
+    id: "stripe",
+    mode: live ? "live" : "demo",
+    methods: ["card"],
+    acceptsAmount,
+    validReference: (reference) => sessionId.test(reference),
     credentialFingerprint: createHash("sha256").update("three-acts-stripe-key:").update(secretKey).digest("hex"),
 
     async start(input: HostedSessionRequest): Promise<HostedSession> {
       const currency = input.currency.toLowerCase();
-      if (!isAttemptId(input.attemptId) || !isSiteKey(input.siteKey) || !isAmount(input.amountMinor) ||
+      if (!isAttemptId(input.attemptId) || !isSiteKey(input.siteKey) || input.paymentMethod !== "card" || !acceptsAmount(currency, input.amountMinor) ||
           !isEpochSeconds(input.expiresAt) || !/^[a-z]{3}$/.test(currency) || !isAllowedReturnUrl(input.successUrl, live) ||
           !isAllowedReturnUrl(input.cancelUrl, live)) {
         throw new ApiError(503, "payment_provider_unconfigured", "Stripe Checkout parameters are not configured for this site.");
@@ -281,5 +306,5 @@ export function createStripeProvider({ secretKey, webhookSecret, fetcher = fetch
       if (metadata?.[attemptMetadata] === undefined && metadata?.[siteMetadata] === undefined) return null;
       return readSession(session, live, event.type);
     }
-  };
+  } satisfies HostedPaymentProvider;
 }

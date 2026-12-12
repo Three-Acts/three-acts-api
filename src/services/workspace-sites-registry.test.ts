@@ -138,3 +138,61 @@ test("site lists can start empty and enforce distinct hosted databases", (t) => 
   process.env.WORKSPACE_TEST_CLIENT__SITE_LANDING_SUPABASE_SERVICE_ROLE_KEY = "campaign-key";
   assert.equal(editorWorkspaces(EDITOR)[0].sites.length, 2);
 });
+
+test("hosted platform traffic cannot fall back to the developer workspace", async (t) => {
+  setEnv(t, {
+    CMS_WORKSPACES: undefined, AGENCY_STORE: undefined, AGENCY_SUPABASE_URL: undefined,
+    AGENCY_SUPABASE_SERVICE_ROLE_KEY: undefined, NODE_ENV: "production", CMS_AUTH_MODE: "open",
+    SHOP_OPEN_PASSWORDS: "true", AUTH_SECRET: "too-short"
+  });
+  const { shopOpenPasswords, getCmsAuthMode, getAuthSecret } = await import("./auth/config.js");
+  assert.equal(shopOpenPasswords(), false);
+  assert.equal(getCmsAuthMode(), "env");
+  assert.throws(getAuthSecret, { code: "auth_unconfigured" });
+  for (const required of [false, true]) {
+    assert.throws(() => withWorkspace(request(), required, () => assert.fail("legacy execution")), { code: "workspaces_unconfigured" });
+  }
+});
+
+test("a missing database disables its site while a sibling and the directory stay available", (t) => {
+  const registry = [{ slug: "alpha", name: "Alpha", members: [EDITOR], sites: [{ slug: "main", name: "Shop" }, { slug: "incomplete", name: "Landing" }] }];
+  setEnv(t, {
+    CMS_WORKSPACES: JSON.stringify(registry), NODE_ENV: "production",
+    WORKSPACE_ALPHA_SUPABASE_URL: "https://fixture-alpha.example.test", WORKSPACE_ALPHA_SUPABASE_SERVICE_ROLE_KEY: "alpha-key"
+  });
+  assert.equal(editorWorkspaces(EDITOR)[0].sites.length, 2);
+  assert.equal(withWorkspace(request("alpha"), true, siteKey), "alpha/main");
+  assert.throws(() => withWorkspace(request("alpha", "incomplete"), true, siteKey), { code: "workspaces_unconfigured" });
+});
+
+test("rate budgets are scoped, address-first, shared across calls, and hide caller data", async (t) => {
+  const { limitRequest, checkEditorLimits } = await import("./request-limit.js");
+  setEnv(t, {
+    VERCEL: "1", NODE_ENV: "production", AUTH_SECRET: "shared-rate-budget-test-secret-long-enough",
+    CMS_WORKSPACES: JSON.stringify(["left", "right"].map((slug) => ({ slug, name: slug, members: [] }))),
+    WORKSPACE_LEFT_SUPABASE_URL: "https://left.example.test", WORKSPACE_LEFT_SUPABASE_SERVICE_ROLE_KEY: "left",
+    WORKSPACE_RIGHT_SUPABASE_URL: "https://right.example.test", WORKSPACE_RIGHT_SUPABASE_SERVICE_ROLE_KEY: "right",
+    CMS_LIMITS_SUPABASE_URL: undefined, CMS_LIMITS_SUPABASE_SERVICE_ROLE_KEY: undefined
+  });
+  await assert.rejects(checkEditorLimits(), { status: 503, code: "limits_unavailable" });
+  const calls: { bucket_key: string; maximum: number }[] = [];
+  let allowed = true;
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const body = String(init.body);
+    assert.doesNotMatch(body, /address|example\.test|192\.0\.2/);
+    calls.push(JSON.parse(body));
+    return Response.json(allowed);
+  });
+  const consume = (slug: string) => withWorkspace(request(slug), true, () => limitRequest(
+    { headers: { "x-vercel-forwarded-for": "192.0.2.3" } } as unknown as import("@vercel/node").VercelRequest, "review", "visitor@example.test", 5
+  ));
+  await consume("left");
+  await consume("right");
+  await consume("left");
+  assert.deepEqual(calls.slice(0, 3).map(({ maximum }) => maximum), [80, 5, 1000]);
+  assert.deepEqual(calls.slice(0, 3), calls.slice(6));
+  assert.equal(new Set(calls.map(({ bucket_key }) => bucket_key)).size, 6);
+  allowed = false;
+  await assert.rejects(async () => consume("left"), { status: 429 });
+  assert.equal(calls.length, 10);
+});

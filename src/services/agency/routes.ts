@@ -42,6 +42,7 @@ import {
 } from "../../domains/agency/index.js";
 import { ApiError, ok, readJsonBody } from "../http.js";
 import { getBlobStore } from "../cms/resolve-store.js";
+import { requireUnboundContentSite } from "../cms/project-content.js";
 import { inheritedSiteFeatures } from "../features.js";
 import { requireFinanceUnconfiguredForRetirement } from "../finance/lifecycle.js";
 import { shopBindingForSite, shopFeatureConflict } from "../shop/project-binding.js";
@@ -113,6 +114,7 @@ const route = (method: string, path: string, handler: Handler) => routes.push({ 
 
 function validateSiteRetirement(workspace: Workspace, site: Site): void {
   requireUnboundShopSite(workspace, site);
+  requireUnboundContentSite(workspace, site);
   requireFinanceUnconfiguredForRetirement(workspace.key, site.slug);
 }
 

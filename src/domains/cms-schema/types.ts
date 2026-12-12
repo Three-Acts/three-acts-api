@@ -386,7 +386,7 @@ export type CmsDataAdapter = {
    * collection) to `published`. The deploy/rebuild is step 2 and lives outside
    * the data adapter.
    */
-  publishQueued: (collectionId?: string) => Promise<{ published: number }>;
+  publishQueued: (collectionId?: string, reviewed?: ReviewedRecord[]) => Promise<{ published: number; revision?: string }>;
   /**
    * Bulk status override for the selection toolbar ("Update items"). Only
    * `queued_to_publish` and `not_published` are valid targets: `published` is
@@ -460,7 +460,10 @@ export type CmsPeopleAdapter = {
 export type SiteDeployState = "QUEUED" | "INITIALIZING" | "BUILDING" | "READY" | "ERROR" | "CANCELED" | "pending" | "unconfigured" | "unknown";
 
 /** `POST /api/deploy`: the rebuild that was requested, and what to poll for. */
+export type ReviewedRecord = { collectionId: string; id: string; modifiedAt: string };
+
 export type SiteDeployTrigger = {
+  revision?: string;
   triggered: boolean;
   state: SiteDeployState;
   jobId?: string;
@@ -473,7 +476,7 @@ export type SiteDeployTrigger = {
 export type SiteDeployStatus = { state: SiteDeployState; id?: string; url?: string; readyAt?: string; createdAt?: string; message?: string };
 
 /** Poll one deployment by `id`, or the first one `after` a baseline and `since` a time. */
-export type SiteDeployStatusQuery = { id?: string; after?: string; since?: string };
+export type SiteDeployStatusQuery = { revision?: string; id?: string; after?: string; since?: string };
 
 /** `valid`: serving the site. `pending`: added recently, DNS may still be updating. `invalid`: DNS still doesn't point to Vercel. */
 export type SiteDomainStatus = "valid" | "pending" | "invalid";
@@ -498,6 +501,7 @@ export type SiteStagingStatus = "live" | "building" | "failed" | "none";
 
 /** Where the site is published: the Vercel project behind it. */
 export type SitePublishing = {
+  managesDomains?: boolean;
   /** False until a Vercel project is connected (token and project id). Domains need it. */
   connected: boolean;
   /** False when no deploy hook is set: publishing saves content but can't rebuild the site. */
@@ -521,7 +525,7 @@ export type CmsPublishingAdapter = {
   domainAction: (name: string, action: SiteDomainAction) => Promise<SitePublishing>;
   removeDomain: (name: string) => Promise<SitePublishing>;
   /** Starts a rebuild of the site with the content already published. */
-  deploy: () => Promise<SiteDeployTrigger>;
+  deploy: (revision?: string) => Promise<SiteDeployTrigger>;
   deployStatus: (query: SiteDeployStatusQuery) => Promise<SiteDeployStatus>;
 };
 

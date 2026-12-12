@@ -72,7 +72,11 @@ export function setAgencyStoreForTests(next: AgencyStore | undefined): void {
 export async function loadAgency(options: { fresh?: boolean } = {}): Promise<StoredAgency> {
   if (!options.fresh && cache && Date.now() - cache.at < CACHE_MS) return cache.stored;
   const target = agencyStore();
-  let stored = await target.read();
+  const started = Date.now();
+  let stored = await target.read().catch(() => {
+    throw new ApiError(503, "agency_unavailable", "The workspace directory is temporarily unavailable.");
+  });
+  if (Date.now() - started >= 1000) console.warn("[agency] slow directory read", { elapsedMs: Date.now() - started });
   if (!stored) {
     // A shared Supabase store may be reached from a laptop too, so it never guesses the owner.
     const doc = await importAgencyFromEnvironment(new Date().toISOString(), { requireOwnerEmail: target.kind === "supabase" });
@@ -128,11 +132,11 @@ export async function mutateAgency<TInput, TResult>(
  * against the agency document. A miss re-reads once before failing, so a
  * workspace or site created on another instance a moment ago still opens.
  */
-export async function resolveAgencyScope(workspaceKey: string, siteSlug: string): Promise<Scope> {
-  let { doc } = await loadAgency();
+export async function resolveAgencyScope(workspaceKey: string, siteSlug: string, fresh = false): Promise<Scope> {
+  let { doc } = await loadAgency({ fresh });
   let workspace = doc.workspaces.find(({ key }) => key === workspaceKey);
   let site = workspace?.sites.find(({ slug }) => slug === siteSlug);
-  if (!site) {
+  if (!site && !fresh) {
     ({ doc } = await loadAgency({ fresh: true }));
     workspace = doc.workspaces.find(({ key }) => key === workspaceKey);
     site = workspace?.sites.find(({ slug }) => slug === siteSlug);
@@ -182,7 +186,7 @@ function assertSiteConfigured(doc: AgencyDocument, workspaceKey: string, siteSlu
 export async function requireAgencyPerson(request: VercelRequest): Promise<{ doc: AgencyDocument; person: Person }> {
   const user = authenticate(request);
   if (user?.scope !== "cms") throw new ApiError(401, "unauthorized", "Sign in required.");
-  const { doc } = await loadAgency();
+  const { doc } = await loadAgency({ fresh: true });
   const person = cmsPerson(doc, user);
   if (!person) throw new ApiError(401, "unauthorized", "Sign in again to continue.");
   return { doc, person };
