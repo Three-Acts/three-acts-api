@@ -47,11 +47,15 @@ export function markPublished(entries: QueuedFileDeletion[], publishedAt: string
 }
 
 /** A row to insert. `createdAt` defaults to now. */
-export type NewRecordRow = { publishStatus: PublishStatus; values: Record<string, CmsRecordValue>; createdAt?: string };
+export type NewRecordRow = { id?: string; publishStatus: PublishStatus; values: Record<string, CmsRecordValue>; createdAt?: string };
+
+/** Table names come from the site registry. Include empty queues to catch newly queued rows. */
+export type PublicationQueues = Record<string, { id: string; modifiedAt: string }[]>;
 
 export interface CmsDataStore {
   readonly name: string;
 
+  listShopperOrders?(collection: CmsCollection, customerId: string | undefined, legacyEmail?: string, number?: string): Promise<CmsRecord[]>;
   listRecords(collection: CmsCollection, options: ListRecordsOptions): Promise<ListRecordsResult>;
 
   /**
@@ -89,6 +93,9 @@ export interface CmsDataStore {
 
   /** Returns whether a row was actually deleted. */
   deleteRecord(collection: CmsCollection, recordId: string): Promise<boolean>;
+
+  /** Persistent stores promote the exact preflight snapshots and advance one site revision atomically. */
+  publishReviewed?(queues: PublicationQueues): Promise<{ published: number; revision: string }>;
 
   /** Flips every `queued_to_publish` record in this collection to `published`; returns the count changed. */
   publishQueued(collection: CmsCollection): Promise<number>;

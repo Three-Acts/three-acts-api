@@ -1,13 +1,13 @@
 import { availabilityLabel as describeAvailability } from "../../contracts/commerce/index.js";
-import { shopConfig } from "./config.js";
+import { shopConfig, type ShopPricing } from "./config.js";
 import type { Discount, PriceBreakdown, Product, ShippingMethod } from "./models.js";
 
-/** Rounds a raw money value to the cent. Every field on `PriceBreakdown` goes through this exactly once, at the end of its own computation. */
+/** Rounds a raw money value to the cent. */
 export function money(amount: number): number {
   return Math.round(amount * 100) / 100;
 }
 
-function discountApplies(subtotal: number, discount: Discount | undefined): discount is Discount {
+export function discountApplies(subtotal: number, discount: Discount | undefined): discount is Discount {
   return discount !== undefined && subtotal >= discount.minimumSubtotal;
 }
 
@@ -42,67 +42,60 @@ export function shippingFor(options: {
   /** (subtotal − discount) × (1 + vatRate) — the merchandise total the customer actually pays VAT on. */
   discountedMerchandiseInclVat: number;
   freeShippingDiscount: boolean;
-}): number {
+}, shipping: ShopPricing["shipping"] = shopConfig.shipping): number {
   const { shippingMethod, discountedMerchandiseInclVat, freeShippingDiscount } = options;
   if (shippingMethod === "collection") {
-    return shopConfig.shipping.collection;
+    return shipping.collection;
   }
-  if (freeShippingDiscount || discountedMerchandiseInclVat >= shopConfig.shipping.freeOverInclVat) {
+  if (freeShippingDiscount || discountedMerchandiseInclVat >= shipping.freeOverInclVat) {
     return 0;
   }
-  return shippingMethod === "domestic" ? shopConfig.shipping.domestic : shopConfig.shipping.international;
+  return shippingMethod === "domestic" ? shipping.domestic : shipping.international;
 }
 
 /**
- * Prices a cart of resolved product lines. Pure and side-effect free —
- * mirrors the seed's money model in `@three-acts/cms-schema/seed` exactly:
- * merchandise is VAT-inclusive, `subtotal` is ex VAT, discount comes off the
- * subtotal, tax is 15% VAT on the discounted subtotal for domestic orders
- * only (exports are zero-rated), and shipping is free at/above the
- * threshold, for a `free_shipping` discount, or for roastery collection.
- *
- * Every intermediate value is kept unrounded until it's assigned to its own
- * field on the returned `PriceBreakdown`, each rounded independently via
- * `money()` — rounding the subtotal before computing tax from it would lose
- * a cent versus the original VAT-inclusive price on many carts.
+ * Compare minimums against the exact subtotal shown on the quote. Account
+ * for discounts in cents before calculating tax, so a half-cent saving
+ * cannot round up on the discount line and disappear from the payment.
  */
 export function priceCart(
   lines: Array<{ product: Product; quantity: number }>,
-  options: { discount?: Discount; shippingMethod: ShippingMethod; country: string }
+  options: { discount?: Discount; shippingMethod: ShippingMethod; country: string; pricing?: ShopPricing }
 ): PriceBreakdown {
-  const currency = lines[0]?.product.currency ?? shopConfig.currency;
+  const pricing = options.pricing ?? shopConfig;
+  const currency = lines[0]?.product.currency ?? pricing.currency;
   const itemCount = lines.reduce((sum, line) => sum + line.quantity, 0);
-  const merchandiseInclVatRaw = lines.reduce((sum, line) => sum + line.product.price * line.quantity, 0);
-
-  const vat = shopConfig.vatRate;
-  const subtotalRaw = shopConfig.pricesIncludeVat ? merchandiseInclVatRaw / (1 + vat) : merchandiseInclVatRaw;
-
-  const discountRaw = applyDiscount(subtotalRaw, options.discount);
-  const taxableRaw = subtotalRaw - discountRaw;
-
-  const isDomestic = options.country === shopConfig.shipping.domesticCountry;
-  const taxRaw = isDomestic ? vat * taxableRaw : 0;
-
-  const discountedMerchandiseInclVatRaw = taxableRaw * (1 + vat);
-  const freeShippingDiscount = discountApplies(subtotalRaw, options.discount) && options.discount.kind === "free_shipping";
-  const shippingRaw = shippingFor({
+  const merchandiseMinor = lines.reduce((sum, line) => sum + Math.round(line.product.price * 100) * line.quantity, 0);
+  const vatBasisPoints = Math.round(pricing.vatRate * 10_000);
+  const subtotalMinor = pricing.pricesIncludeVat ? Math.round(merchandiseMinor * 10_000 / (10_000 + vatBasisPoints)) : merchandiseMinor;
+  const subtotal = subtotalMinor / 100;
+  const discount = discountApplies(subtotal, options.discount) ? options.discount : undefined;
+  const discountMinor = discount?.kind === "percentage"
+    ? Math.round(subtotalMinor * Math.round(discount.amount * 100) / 10_000)
+    : Math.round(applyDiscount(subtotal, discount) * 100);
+  const taxableMinor = subtotalMinor - discountMinor;
+  // An inclusive price stays intact when undiscounted. Reconstructing it
+  // from the rounded ex-VAT subtotal could otherwise change it by a cent.
+  const vatMinor = pricing.pricesIncludeVat && discountMinor === 0
+    ? merchandiseMinor - subtotalMinor : Math.round(vatBasisPoints * taxableMinor / 10_000);
+  const taxMinor = options.country === pricing.shipping.domesticCountry ? vatMinor : 0;
+  const freeShippingDiscount = discount?.kind === "free_shipping";
+  const shippingTotal = shippingFor({
     shippingMethod: options.shippingMethod,
-    discountedMerchandiseInclVat: discountedMerchandiseInclVatRaw,
+    discountedMerchandiseInclVat: (taxableMinor + vatMinor) / 100,
     freeShippingDiscount
-  });
-
-  const totalRaw = taxableRaw + taxRaw + shippingRaw;
+  }, pricing.shipping);
 
   return {
     currency,
     itemCount,
-    merchandiseInclVat: money(merchandiseInclVatRaw),
-    subtotal: money(subtotalRaw),
-    discountTotal: money(discountRaw),
-    taxTotal: money(taxRaw),
-    shippingTotal: money(shippingRaw),
-    total: money(totalRaw),
-    freeShipping: shippingRaw === 0
+    merchandiseInclVat: merchandiseMinor / 100,
+    subtotal,
+    discountTotal: discountMinor / 100,
+    taxTotal: taxMinor / 100,
+    shippingTotal,
+    total: (taxableMinor + taxMinor + Math.round(shippingTotal * 100)) / 100,
+    freeShipping: shippingTotal === 0
   };
 }
 

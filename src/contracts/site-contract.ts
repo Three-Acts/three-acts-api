@@ -6,13 +6,28 @@ export const LEGACY_SITE_FEATURES = ["auth", "commerce", "forms", "order-history
 
 export type SiteFeaturesResponse = {
   features: SiteFeature[];
+  operations?: boolean;
   managesShopAccounts?: boolean;
   managesAnalytics?: boolean;
 };
 export type SiteFeatureSettings = { features: SiteFeature[]; override: SiteFeature[] | null };
 export type UpdateSiteFeaturesRequest = { features: SiteFeature[] | null };
 
+/** Administrator-only, intentionally excludes customer, request and provider session data. */
+export type RecoveryAttempt = {
+  id: string;
+  provider: string;
+  status: "reserved" | "pending";
+  createdAt: string;
+  overdue: boolean;
+  checks: number;
+  nextCheck: string | null;
+  issue: "credentials" | "mismatch" | "unavailable" | null;
+};
+export type RecoveryQueueResponse = { available: false } | { available: true; attempts: RecoveryAttempt[]; more: boolean };
+
 export const siteApiPaths = {
+  recovery: () => "/finance/recovery" as const,
   features: () => "/site/features" as const,
   agencyFeatures: (workspaceKey: string, siteSlug: string) =>
     `/cms/agency/workspaces/${encodeURIComponent(workspaceKey)}/sites/${encodeURIComponent(siteSlug)}/features` as const

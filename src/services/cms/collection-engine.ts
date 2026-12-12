@@ -116,7 +116,7 @@ export class RecordCollectionEngine {
     const now = new Date().toISOString();
     const inserted = rows.map(
       (row): CmsRecord => ({
-        id: randomUUID(),
+        id: row.id ?? randomUUID(),
         publishStatus: row.publishStatus,
         createdAt: row.createdAt ?? now,
         modifiedAt: now,
@@ -125,6 +125,7 @@ export class RecordCollectionEngine {
       })
     );
 
+    if (rows.some((row) => row.id && this.records.some(({ id }) => id === row.id))) throw new Error("Duplicate record ID.");
     validateUniqueFieldValues(this.collection, inserted, this.records);
     this.records.unshift(...inserted);
     this.onChange?.();

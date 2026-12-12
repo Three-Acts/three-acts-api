@@ -108,6 +108,8 @@ test("quote uses checkout's live prices and stock rules without contacting the p
   });
 
   const input = { lines: [{ slug: product.slug, quantity: 2 }], discountCode: " welcome10 ", country: "za", shippingMethod: "domestic" };
+  await assert.rejects(quote(input), { code: "payment_unconfigured" });
+  process.env.PAYMENT_PROVIDER = "mock";
   const actual = await quote(input);
   assert.deepEqual(actual, {
     currency: product.currency,

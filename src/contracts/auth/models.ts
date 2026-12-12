@@ -12,6 +12,8 @@ export type AuthUser = {
   scope: AuthScope;
   /** Set only for `scope: "shop"` users: the linked `customers` record id. */
   customerId?: string;
+  /** Opaque shopper session generation. */
+  sessionVersion?: string;
   /** The client workspace that issued a storefront session. */
   workspace?: string;
   /** The site within that workspace. Older sessions belong to main. */

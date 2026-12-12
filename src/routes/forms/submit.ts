@@ -1,8 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { getAuthSecret } from "../../services/auth/config.js";
+import { limitRequest } from "../../services/request-limit.js";
+import { isHosted } from "../../services/workspaces.js";
+import { createHmac, randomUUID } from "node:crypto";
 import { isCustomFormId } from "../../contracts/forms/index.js";
 import { isHoneypotTripped, leadScore, validateSubmission, type FormSubmission } from "../../domains/forms/index.js";
 import { ApiError, json, ok, readJsonBody, withApi } from "../../services/http.js";
-import { createSystemRecord, updateSystemRecord } from "../../services/cms/service.js";
+import { createSystemRecord, getRecord } from "../../services/cms/service.js";
 import { validateCustomSubmission } from "../../services/forms/answers.js";
 import { isObject } from "../../services/forms/definitions.js";
 import { siteKey } from "../../services/workspaces.js";
@@ -49,13 +52,14 @@ function isRateLimited(email: string): boolean {
 async function storeSubmission<T>(write: () => Promise<T>): Promise<T> {
   try {
     return await write();
-  } catch {
+  } catch (error) {
+    if (error instanceof ApiError && error.code === "submission_conflict") throw error;
     throw new ApiError(503, "forms_unavailable", "The submission could not be saved. Try again in a few minutes.");
   }
 }
 
 function assertRateLimit(email: string): void {
-  if (isRateLimited(email)) {
+  if (!isHosted() && isRateLimited(email)) {
     throw new ApiError(429, "rate_limited", "Too many submissions from this email address. Try again in a few minutes.");
   }
 }
@@ -73,35 +77,49 @@ function assertRateLimit(email: string): void {
  *   map from `validateSubmission` for a client to show inline.
  * - Rate limit: more than 5 submissions from the same email within a rolling
  *   10-minute window -> 429 `rate_limited`.
- * - Success: writes `form-submissions` through the system write path
- *   (`createSystemRecord`/`updateSystemRecord`), which bypasses the
- *   collection's `readonly`-mode editor gating — this route is the site's own
- *   write path, not an editor. `submissionId` is `sub_<record id>`, stamped
- *   in a follow-up update since the id doesn't exist until the record is
- *   created.
+ * - A client-generated UUID identifies one submission. The database primary
+ *   key arbitrates concurrent retries. The receipt binds the original body.
  */
 export default withApi(["POST"], async (request, response) => {
   const body = readJsonBody<unknown>(request);
-
   if (isObject(body) && isHoneypotTripped(body as Partial<FormSubmission>)) {
     ok(response, { received: true, submissionId: "" });
     return;
   }
+  const supplied = request.headers?.["idempotency-key"];
+  if (supplied !== undefined && (typeof supplied !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(supplied))) {
+    throw new ApiError(400, "invalid_key", "Use a UUID v4 for the submission key.");
+  }
+  const id = supplied?.toLowerCase() ?? randomUUID();
+  const submissionId = supplied ? "sub_" + createHmac("sha256", getAuthSecret())
+    .update(JSON.stringify([siteKey(), id, body])).digest("hex").slice(0, 32) : `sub_${id}`;
+
+  async function save(email: string, values: Parameters<typeof createSystemRecord>[1]) {
+    await limitRequest(request, "forms", email, 5);
+    assertRateLimit(email);
+    await storeSubmission(async () => {
+      try {
+        await createSystemRecord("form-submissions", { ...values, submissionId }, "not_published", id);
+      } catch (error) {
+        if (!supplied) throw error;
+        const previous = await getRecord("form-submissions", id);
+        if (previous.values.submissionId !== submissionId) {
+          throw new ApiError(409, "submission_conflict", "Use a new submission key for changed answers.");
+        }
+      }
+    });
+    json(response, 201, { ok: true, data: { received: true, submissionId } });
+  }
 
   if (isObject(body) && isCustomFormId(body.form)) {
     const submission = validateCustomSubmission(body);
-    assertRateLimit(submission.email);
-    // Set the public receipt before storage so the accepted record is written once.
-    const submissionId = `sub_${randomUUID()}`;
-    await storeSubmission(() => createSystemRecord("form-submissions", {
+    await save(submission.email, {
       form: submission.id,
       submittedBy: submission.name || "Form respondent",
       email: submission.email,
       customFields: submission.snapshot,
-      submittedAt: new Date().toISOString(),
-      submissionId
-    }));
-    json(response, 201, { ok: true, data: { received: true, submissionId } });
+      submittedAt: new Date().toISOString()
+    });
     return;
   }
 
@@ -113,10 +131,7 @@ export default withApi(["POST"], async (request, response) => {
 
   const { value } = result;
 
-  assertRateLimit(value.email);
-
-  const submittedAt = new Date().toISOString();
-  const created = await storeSubmission(() => createSystemRecord("form-submissions", {
+  await save(value.email, {
     submittedBy: value.name || "Newsletter subscriber",
     email: value.email,
     message: value.message ?? "",
@@ -126,12 +141,6 @@ export default withApi(["POST"], async (request, response) => {
     score: leadScore(value),
     consent: Boolean(value.consent),
     attachment: "",
-    submittedAt,
-    submissionId: ""
-  }));
-
-  const submissionId = `sub_${created.id}`;
-  await storeSubmission(() => updateSystemRecord("form-submissions", created.id, { submissionId }));
-
-  json(response, 201, { ok: true, data: { received: true, submissionId } });
+    submittedAt: new Date().toISOString()
+  });
 }, "required", "forms");

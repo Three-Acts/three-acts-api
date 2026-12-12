@@ -42,7 +42,9 @@ export type QuoteRequest = {
 export type QuoteResponse = {
   breakdown: PriceBreakdown;
   currency: string;
-  payment?: { mode: "hosted"; methods: PaymentMethod[] };
+  /** The site selects the provider. Pass one offered method back to checkout.
+   * Older deployments may omit the public provider identifier. */
+  payment?: { mode: "hosted"; provider?: string; methods: PaymentMethod[] };
 };
 
 export type CheckoutResponse = { order: Order };

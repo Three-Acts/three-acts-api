@@ -168,7 +168,21 @@ async function startApi(env) {
     const origin = "http://" + loopback + ":" + port;
     const health = await fetch(origin + "/api/platform-health", { signal: AbortSignal.timeout(5_000) });
     if (!health.ok || (await health.json()).ok !== true) throw new Error("Fixture API health check failed");
-    return { origin, stop };
+    return {
+      origin,
+      stop,
+      async resetLink(email) {
+        // Local development delivery writes the link to the fixture process's
+        // log, separately from the operator-facing response.
+        const marker = "[people] password-reset link for " + email + ": ";
+        for (let i = 0; i < 40; i++) {
+          const line = logs.split("\n").findLast((value) => value.startsWith(marker));
+          if (line?.includes("#token=")) return line.slice(marker.length).trim();
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        throw new Error("The fixture did not deliver an account link.");
+      }
+    };
   } catch (error) {
     await stop();
     throw new Error(`${error.message}\n${logs}`, { cause: error });
@@ -294,6 +308,17 @@ export async function startFixture({ allowedOrigins = [] } = {}) {
       stopApi: api.stop,
       close,
       getEditorToken: () => getToken(),
+      async requestPasswordReset(site, email) {
+        const request = scopedFetch(site, await getToken());
+        const people = await request("/cms/people");
+        const person = people.find((entry) => entry.email === email);
+        if (!person) throw new Error("The fixture account was not registered.");
+        const response = await request("/cms/people/" + person.id + "/password-reset", jsonPost({}));
+        if (response.delivery !== "none" || JSON.stringify(response).includes("#token=")) {
+          throw new Error("Unexpected hosted mail delivery or operator link exposure.");
+        }
+        return api.resetLink(email);
+      },
       getAlphaEditorToken: () => getToken(alphaEmail),
       async seedArticle(site, article) {
         const create = publishWith(scopedFetch(site, await getToken()));

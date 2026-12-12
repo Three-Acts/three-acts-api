@@ -16,6 +16,7 @@ import records from "../routes/cms/collections/[collectionId]/records.js";
 import record from "../routes/cms/collections/[collectionId]/records/[recordId].js";
 import status from "../routes/cms/collections/[collectionId]/status.js";
 import publish from "../routes/cms/publish.js";
+import { withWorkspace } from "./workspaces.js";
 import workspaces from "../routes/cms/workspaces.js";
 import publicRecords from "../routes/content/collections/[collectionId]/records.js";
 import deploy from "../routes/deploy.js";
@@ -144,7 +145,7 @@ test("client workspaces isolate the CMS, published content and storefront API", 
     CMS_WORKSPACES: JSON.stringify(WORKSPACE_DIRECTORY),
     CMS_DATA_BACKEND: "file",
     CMS_DATA_DIR: dataDir,
-    AUTH_SECRET: "fixture-auth-secret",
+    AUTH_SECRET: "fixture-auth-secret-with-32-characters",
     CMS_AUTH_MODE: "env",
     CMS_EDITORS: `${ALPHA_EDITOR}:editor-password,${BOTH_EDITOR}:editor-password,unassigned@example.com:editor-password`,
     PUBLISH_TOKEN: SECRET,
@@ -350,7 +351,7 @@ test("client workspaces isolate the CMS, published content and storefront API", 
     const { token: legacyToken } = signSessionToken({
       sub: signedUp.user.id, email, name: signedUp.user.name, scope: "shop",
       workspace: ALPHA, customerId: signedUp.user.customerId
-    }, "fixture-auth-secret");
+    }, "fixture-auth-secret-with-32-characters");
     successful(await request(account, { slug: ALPHA, token: legacyToken }));
     denied(await request(account, { slug: ALPHA, site: LANDING, token: legacyToken }), 401, "unauthorized");
 
@@ -467,7 +468,8 @@ test("deployed workspace configuration must provide distinct database projects",
     throw new Error("Unexpected database request");
   });
   const readAlpha = () => request(publicRecords, { slug: hosted[0].slug, query: CONTENT });
-  denied(await readAlpha(), 503, "workspaces_unconfigured");
+  assert.equal(withWorkspace({ headers: { "x-workspace": hosted[0].slug } }, true, () => "available"), "available");
+  denied(await request(publicRecords, { slug: hosted[1].slug, query: CONTENT }), 503, "workspaces_unconfigured");
 
   process.env.WORKSPACE_HOSTED_TEST_BETA_SUPABASE_URL = databaseOrigin;
   process.env.WORKSPACE_HOSTED_TEST_BETA_SUPABASE_SERVICE_ROLE_KEY = "fixture-beta-key";

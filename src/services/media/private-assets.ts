@@ -7,7 +7,8 @@ import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { PRIVATE_MEDIA_MAX_BYTES, type PrivateAsset, type PrivateAssetDownload, type PrivateAssetPage } from "../../contracts/cms/private-media.js";
 import { getCmsAuthMode, getCmsEditors } from "../auth/config.js";
-import { authenticate, requireCmsAuth } from "../auth/sessions.js";
+import { requireOperator } from "../auth/operations.js";
+import { authenticate } from "../auth/sessions.js";
 import { resolveDataDir } from "../cms/file-store.js";
 import { ApiError } from "../http.js";
 import { agencyEnabled, isHosted, siteKey, workspaceEnv, workspacesEnabled } from "../workspaces.js";
@@ -216,7 +217,7 @@ export function privateAssetsForEditor(request: VercelRequest): PrivateAssetsSto
   if (authenticate(request)?.scope !== "cms") {
     throw new ApiError(401, "unauthorized", "Sign in as an editor to access private files.");
   }
-  const editor = requireCmsAuth(request);
+  const editor = requireOperator(request, "private-media");
   const scope = siteKey();
   if (!isHosted() && process.env.PRIVATE_MEDIA_LOCAL === "1") {
     return new LocalPrivateAssets(path.join(resolveDataDir(), "private-media", scope));

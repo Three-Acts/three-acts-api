@@ -138,3 +138,18 @@ test("site lists can start empty and enforce distinct hosted databases", (t) => 
   process.env.WORKSPACE_TEST_CLIENT__SITE_LANDING_SUPABASE_SERVICE_ROLE_KEY = "campaign-key";
   assert.equal(editorWorkspaces(EDITOR)[0].sites.length, 2);
 });
+
+test("hosted platform traffic cannot fall back to the developer workspace", async (t) => {
+  setEnv(t, {
+    CMS_WORKSPACES: undefined, AGENCY_STORE: undefined, AGENCY_SUPABASE_URL: undefined,
+    AGENCY_SUPABASE_SERVICE_ROLE_KEY: undefined, NODE_ENV: "production", CMS_AUTH_MODE: "open",
+    SHOP_OPEN_PASSWORDS: "true", AUTH_SECRET: "too-short"
+  });
+  const { shopOpenPasswords, getCmsAuthMode, getAuthSecret } = await import("./auth/config.js");
+  assert.equal(shopOpenPasswords(), false);
+  assert.equal(getCmsAuthMode(), "env");
+  assert.throws(getAuthSecret, { code: "auth_unconfigured" });
+  for (const required of [false, true]) {
+    assert.throws(() => withWorkspace(request(), required, () => assert.fail("legacy execution")), { code: "workspaces_unconfigured" });
+  }
+});

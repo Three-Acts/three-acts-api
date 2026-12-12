@@ -44,7 +44,7 @@ export class MockPaymentProvider implements PaymentProvider {
 /** Local checkout defaults to simulation; hosted demo sites opt in explicitly. */
 export function getPaymentProvider(): PaymentProvider {
   const configured = workspaceEnv("PAYMENT_PROVIDER") ?? (isHosted() ? undefined : "mock");
-  if (configured !== "mock") {
+  if (configured !== "mock" || (isHosted() && !(process.env.VERCEL_ENV === "preview" && workspaceEnv("PAYMENT_MODE") === "demo")) || workspaceEnv("PAYMENT_MODE") === "live") {
     throw new ApiError(503, "payment_unconfigured", "The legacy checkout payment provider is not configured for this site.");
   }
   return new MockPaymentProvider();

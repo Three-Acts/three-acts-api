@@ -221,3 +221,6 @@ printf 'Verified that a second site can publish the same collection ID and slug 
 
 # Finance shares this temporary site database and its service-role grants.
 db fixture_courses --file=integration/finance-postgres.sql
+db fixture_courses --file=integration/atomic-publish.sql
+db fixture_courses --file=src/services/finance/recovery.test.sql
+db fixture_courses --file=integration/platform-safeguards.sql

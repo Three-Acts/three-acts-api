@@ -435,6 +435,7 @@ export const updateWorkspace: Command<UpdateWorkspaceInput, Workspace> = (doc, c
     const slug = requireSlug("slug", input.slug);
     if (slug !== workspace.slug) {
       assertWorkspaceAddressFree(doc, slug, workspace);
+      if (workspace.slug !== workspace.key) doc.retiredWorkspaceKeys.push(workspace.slug);
       workspace.slug = slug;
     }
   }
@@ -452,6 +453,7 @@ export const deleteWorkspace: Command<{ key: unknown; validateRemoval?: (workspa
   input.validateRemoval?.(workspace);
   doc.workspaces = doc.workspaces.filter((candidate) => candidate !== workspace);
   doc.retiredWorkspaceKeys.push(workspace.key);
+  if (workspace.slug !== workspace.key) doc.retiredWorkspaceKeys.push(workspace.slug);
   doc.invitations = doc.invitations.flatMap((invitation) => {
     if (invitation.target.kind === "workspace") return invitation.target.workspaceKey === workspace.key ? [] : [invitation];
     const workspaceKeys = invitation.target.workspaceKeys.filter((key) => key !== workspace.key);
@@ -512,7 +514,7 @@ export const createSite: Command<CreateSiteInput, Site> = (doc, context, input) 
     throw conflict("address_taken", "A project already uses this address. Choose the project or another address.", "slug");
   }
   const siteUrl = requireWebsiteOrigin("siteUrl", input.siteUrl, Boolean(context.allowLocalHttp));
-  const site: Site = { slug, name, ...(siteUrl ? { siteUrl } : {}), ...(project ? { projectKey: project.key } : {}), createdAt: context.now };
+  const site: Site = { slug, name, features: [], ...(siteUrl ? { siteUrl } : {}), ...(project ? { projectKey: project.key } : {}), createdAt: context.now };
   workspace.sites.push(site);
   recordActivity(doc, context, { kind: "site_added", workspaceKey: workspace.key, siteSlug: slug });
   return site;

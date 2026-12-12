@@ -14,7 +14,7 @@ import {
   type PublishStatus
 } from "../../domains/cms-schema/index.js";
 import { getServiceClient } from "../supabase.js";
-import { cmsBuckets, type CmsBlobStore, type CmsDataStore, type FileDeletionQuery, type NewRecordRow, type QueuedFileDeletion, type StoredBlob, type UpdateRecordOptions } from "./store.js";
+import { cmsBuckets, type CmsBlobStore, type CmsDataStore, type FileDeletionQuery, type NewRecordRow, type PublicationQueues, type QueuedFileDeletion, type StoredBlob, type UpdateRecordOptions } from "./store.js";
 
 /** Field types whose backing column is free text and safe to `ilike` search over. */
 const SEARCHABLE_FIELD_TYPES = new Set<CmsField["type"]>(["text", "textarea", "slug"]);
@@ -184,6 +184,15 @@ export class SupabaseDataStore implements CmsDataStore {
     return { rows, total };
   }
 
+  async listShopperOrders(collection: CmsCollection, customerId: string | undefined, legacyEmail?: string, number?: string): Promise<CmsRecord[]> {
+    const { data, error } = await this.getClient().rpc("shopper_orders", {
+      owner_id: customerId ?? null, legacy_email: legacyEmail ?? null, requested_number: number ?? null
+    });
+    if (error) throw new CmsError("unavailable", "Order history is temporarily unavailable.");
+    // RPC returns a single JSON array so a PostgREST row cap cannot truncate history.
+    return (data ?? []).map((row: Record<string, unknown>) => mapRowToRecord(collection, row));
+  }
+
   async listRecords(collection: CmsCollection, options: ListRecordsOptions): Promise<ListRecordsResult> {
     const { rows, total } = await this.queryRows(collection, options, false);
     return { records: rows.map((row) => mapRowToRecord(collection, row)), total };
@@ -236,6 +245,7 @@ export class SupabaseDataStore implements CmsDataStore {
 
     const payload = rows.map((row) => ({
       ...mapRecordToRow(collection, row.values),
+      ...(row.id ? { [sys.id]: row.id } : {}),
       [sys.publishStatus]: row.publishStatus,
       ...(hasPublishWorkflow(collection) ? { [sys.liveValues]: row.publishStatus === "published" ? row.values : null } : {}),
       [sys.createdAt]: row.createdAt ?? now,
@@ -284,6 +294,15 @@ export class SupabaseDataStore implements CmsDataStore {
     if (error?.code === "PT409" && collection.id === "orders") throw new CmsError("conflict", error.message);
     if (error) throw error;
     return (data?.length ?? 0) > 0;
+  }
+
+  async publishReviewed(queues: PublicationQueues): Promise<{ published: number; revision: string }> {
+    const { data, error } = await this.getClient().rpc("cms_publish_reviewed", { queues });
+    if (error?.code === "PT409") throw new CmsError("conflict", "The queue changed. Review the current items before publishing.");
+    if (error || !Number.isSafeInteger(data?.published) || data.published < 0 || typeof data.revision !== "string") {
+      throw new CmsError("unavailable", "Could not confirm publication. Refresh the queue and check the site database.");
+    }
+    return { published: data.published, revision: data.revision };
   }
 
   async publishQueued(collection: CmsCollection): Promise<number> {

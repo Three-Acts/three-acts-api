@@ -38,6 +38,7 @@ export function issueSession(user: AuthUser): Session {
       name: user.name,
       scope: user.scope,
       customerId: user.customerId,
+      sessionVersion: user.sessionVersion,
       role: user.role,
       workspace: user.workspace,
       site: user.site,
@@ -134,7 +135,7 @@ export function requireShopAuth(request: VercelRequest): AuthUser {
 
 async function isActive(user: AuthUser): Promise<boolean> {
   const identity = await getIdentityStore().findByEmail(user.email);
-  return Boolean(identity && !identity.disabledAt && identity.customerId === user.customerId);
+  return Boolean(identity && !identity.disabledAt && identity.customerId === user.customerId && identity.sessionVersion === user.sessionVersion);
 }
 
 /** Returns a verified shopper whose account still exists and is enabled. */

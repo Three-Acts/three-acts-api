@@ -206,7 +206,7 @@ const ACCOUNT_PASSWORD_PATH = "/account/password";
 async function sendAccountEmail(identity: Identity, name: string, purpose: AccountLinkPurpose): Promise<"email" | "none"> {
   const { token } = signAccountLink(identity, purpose, siteKey(), getAuthSecret());
   const origin = currentSite()?.siteUrl;
-  const path = `${ACCOUNT_PASSWORD_PATH}?token=${encodeURIComponent(token)}`;
+  const path = `${ACCOUNT_PASSWORD_PATH}#token=${encodeURIComponent(token)}`;
 
   if (!process.env.EMAIL_PROVIDER?.trim()) {
     // Nothing is sent; the link is never handed to the editor.
@@ -233,7 +233,7 @@ export async function setPasswordFromLink(token: unknown, password: unknown): Pr
   const link = readAccountLink(token, siteKey(), getAuthSecret());
   if (!link) throw invalid();
   const identity = await getIdentityStore().findById(link.identityId);
-  if (!identity || identity.disabledAt || !linkMatchesPassword(link.fingerprint, identity.passwordHash)) throw invalid();
+  if (!identity || identity.disabledAt || !linkMatchesPassword(link.fingerprint, identity.passwordHash, identity.sessionVersion)) throw invalid();
 
-  await getIdentityStore().setPassword(identity.email, await hashPassword(password));
+  if (!await getIdentityStore().replacePassword(identity, await hashPassword(password))) throw invalid();
 }

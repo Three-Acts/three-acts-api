@@ -6,6 +6,7 @@ import type { Customer } from "../commerce/models.js";
  * The same path builders describe the shared HTTP contract.
  */
 export const authApiPaths = {
+  resetPassword: (): `/${string}` => "/auth/password-reset",
   signUp: (): `/${string}` => "/auth/sign-up",
   signIn: (): `/${string}` => "/auth/sign-in",
   signOut: (): `/${string}` => "/auth/sign-out",

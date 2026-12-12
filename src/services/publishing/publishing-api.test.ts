@@ -152,6 +152,21 @@ test("publishing reads the staging address, domains and the live build from Verc
   );
 });
 
+test("publishing settings withhold a live timestamp when publication cannot be verified", async (t) => {
+  const token = await setup(t);
+  fakeVercel(t);
+  const previous = process.env.PUBLISH_VERIFY_ORIGIN;
+  process.env.PUBLISH_VERIFY_ORIGIN = "https://example.com";
+  t.after(() => {
+    if (previous === undefined) delete process.env.PUBLISH_VERIFY_ORIGIN;
+    else process.env.PUBLISH_VERIFY_ORIGIN = previous;
+  });
+  const result = data<SitePublishing>(await call(publishing, { token }));
+  assert.equal(result.status, "failed");
+  assert.equal(result.lastPublish, null);
+  assert.equal(result.domains.length, 2);
+});
+
 test("a site without a Vercel project reads as not connected and can't add domains", async (t) => {
   const token = await setup(t, { connected: false });
   const result = data<SitePublishing>(await call(publishing, { token }));

@@ -243,7 +243,7 @@ async function fetchDeploymentAfter(
   const deployments = payload.deployments ?? [];
   const sinceMs = since !== undefined ? Date.parse(since) : undefined;
 
-  const match = deployments.find((deployment) => {
+  const matches = deployments.filter((deployment) => {
     if (!deployment.uid || deployment.uid === after) {
       return false;
     }
@@ -253,6 +253,8 @@ async function fetchDeploymentAfter(
     return true;
   });
 
+  if (matches.length > 1) return { state: "unknown", message: "Overlapping deployments need live verification." };
+  const [match] = matches;
   if (!match) {
     return { state: "pending", message: "Waiting for the new deployment to register." };
   }
@@ -287,13 +289,14 @@ const MAX_LIVE_DOMAINS = 10;
  * Rollback, or with automatic domain assignment off, a newer build can be
  * READY while an older one is live. Never throws.
  */
-export async function getLiveDeploymentCreatedAt(): Promise<string | undefined> {
+export async function getLiveDeploymentCreatedAt(expected?: { id: string; host: string }): Promise<string | undefined> {
   const token = workspaceEnv("VERCEL_TOKEN");
   const projectId = workspaceEnv("VERCEL_PROJECT_ID");
   if (!token || !projectId) return undefined;
   try {
+    const signal = AbortSignal.timeout(4000);
     const get = async <T>(path: string, params: Record<string, string | undefined> = {}): Promise<T | undefined> => {
-      const response = await fetch(buildUrl(path, params), { headers: authHeaders() });
+      const response = await fetch(buildUrl(path, params), { headers: authHeaders(), signal });
       return response.ok ? ((await response.json()) as T) : undefined;
     };
     const listed = await get<{ domains?: Array<{ name?: string; redirect?: string | null; gitBranch?: string | null; customEnvironmentId?: string | null; verified?: boolean }> }>(
@@ -305,11 +308,12 @@ export async function getLiveDeploymentCreatedAt(): Promise<string | undefined> 
     const hosts = (listed?.domains ?? [])
       .filter(({ name, redirect, gitBranch, customEnvironmentId, verified }) => name && !name.startsWith("*.") && verified !== false && !redirect && !gitBranch && !customEnvironmentId)
       .map(({ name }) => name as string);
-    if (!hosts.length || hosts.length > MAX_LIVE_DOMAINS) return undefined;
+    if (!hosts.length || hosts.length > MAX_LIVE_DOMAINS || (listed?.domains?.length ?? 0) >= 100) return undefined;
+    if (expected && !hosts.includes(expected.host)) return undefined;
 
     const created = await Promise.all(hosts.map(async (host) => {
       const alias = await get<{ deploymentId?: string | null }>(`/v4/aliases/${encodeURIComponent(host)}`);
-      if (!alias?.deploymentId) return undefined;
+      if (!alias?.deploymentId || (expected && alias.deploymentId !== expected.id)) return undefined;
       const deployment = await get<{ projectId?: string; readyState?: string; status?: string; createdAt?: number }>(`/v13/deployments/${encodeURIComponent(alias.deploymentId)}`);
       // Like a lookup by id: in workspaces the deployment must be this site's.
       if (!deployment?.createdAt || (workspacesEnabled() && deployment.projectId !== projectId)) return undefined;

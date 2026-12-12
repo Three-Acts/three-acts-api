@@ -120,6 +120,7 @@ test("a disabled account can't sign in or keep using its session, and enabling r
 
   const enabled = data<SitePersonActionResult>(await call(person, { method: "POST", path: `${identity.id}/enable`, token: editor }));
   assert.equal(enabled.person.status, "active");
+  refused(await call(account, { token: session.token }), 401, "unauthorized");
   const again = await signIn({ email: "nia@example.com", password: PASSWORD });
   assert.ok(again.token);
   const after = data<SitePerson>(await call(person, { path: identity.id, token: editor }));
@@ -137,7 +138,11 @@ test("a reset email is never handed to the editor, and its link sets a password 
   refused(await call(person, { method: "POST", path: `${identity.id}/invite`, token: editor }), 400, "validation");
 
   const { token } = signAccountLink(identity, "password-reset", siteKey(), SECRET);
-  data(await call(passwordReset, { method: "POST", body: { token, password: "a-new-password" } }));
+  const previous = await signIn({ email: identity.email, password: PASSWORD });
+  const complete = () => call(passwordReset, { method: "POST", body: { token, password: "a-new-password" } });
+  const results = await Promise.all([complete(), complete()]);
+  assert.deepEqual(results.map((value) => value.status).sort(), [200, 400]);
+  refused(await call(account, { token: previous.token }), 401, "unauthorized");
   assert.ok(await signIn({ email: "nia@example.com", password: "a-new-password" }));
   await assert.rejects(signIn({ email: "nia@example.com", password: PASSWORD }), { code: "unauthorized" });
   refused(await call(passwordReset, { method: "POST", body: { token, password: "another-password" } }), 400, "invalid_link");

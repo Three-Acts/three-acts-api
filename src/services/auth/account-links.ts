@@ -28,8 +28,8 @@ export const ACCOUNT_LINK_TTL_SECONDS: Record<AccountLinkPurpose, number> = {
   invite: 7 * 24 * 60 * 60
 };
 
-function passwordFingerprint(passwordHash: string | null): string {
-  return createHash("sha256").update(passwordHash ?? "no-password").digest("base64url").slice(0, 16);
+function passwordFingerprint(passwordHash: string | null, version?: string): string {
+  return createHash("sha256").update(passwordHash ?? "no-password").update(version ?? "").digest("base64url").slice(0, 16);
 }
 
 function sign(input: string, secret: string): string {
@@ -38,14 +38,14 @@ function sign(input: string, secret: string): string {
 }
 
 export function signAccountLink(
-  identity: Pick<Identity, "id" | "passwordHash">,
+  identity: Pick<Identity, "id" | "passwordHash" | "sessionVersion">,
   purpose: AccountLinkPurpose,
   site: string,
   secret: string,
   now = Date.now()
 ): { token: string; expiresAt: string } {
   const exp = Math.floor(now / 1000) + ACCOUNT_LINK_TTL_SECONDS[purpose];
-  const payload: AccountLinkPayload = { purpose, sub: identity.id, site, pw: passwordFingerprint(identity.passwordHash), exp };
+  const payload: AccountLinkPayload = { purpose, sub: identity.id, site, pw: passwordFingerprint(identity.passwordHash, identity.sessionVersion), exp };
   const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
   return { token: `${body}.${sign(body, secret)}`, expiresAt: new Date(exp * 1000).toISOString() };
 }
@@ -71,6 +71,6 @@ export function readAccountLink(token: string, site: string, secret: string, now
 }
 
 /** Whether a link was issued against the account's current password (so hasn't been used). */
-export function linkMatchesPassword(fingerprint: string, passwordHash: string | null): boolean {
-  return fingerprint === passwordFingerprint(passwordHash);
+export function linkMatchesPassword(fingerprint: string, passwordHash: string | null, version?: string): boolean {
+  return fingerprint === passwordFingerprint(passwordHash, version);
 }

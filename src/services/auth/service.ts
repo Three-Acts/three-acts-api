@@ -77,7 +77,7 @@ async function registerShopper({ name, email, password, marketingOptIn }: Valida
 
   const matchingCustomers = await findRecords("customers", (record) => normalizeEmail(record.values.email) === email);
   const existingCustomer = matchingCustomers[0];
-  if (shared && (existingCustomer || (await findRecords("orders", (record) => normalizeEmail(record.values.customerEmail) === email)).length)) {
+  if (shared && (existingCustomer || (await findRecords("orders", (record) => !record.values.shopOwnershipRequired && normalizeEmail(record.values.customerEmail) === email)).length)) {
     throw new CmsError("conflict", "This email already has an account or customer activity.");
   }
   const passwordHash = await hashPassword(password);
@@ -108,7 +108,7 @@ function timingSafeStringEqual(expectedValue: string, actualValue: string): bool
  * only on a local file or memory store in open mode.
  */
 async function signInAgency(email: string, password: string): Promise<Session> {
-  const { doc } = await loadAgency();
+  const { doc } = await loadAgency({ fresh: true });
   const person = findPersonByEmail(doc, email);
   if (!person || !canSignIn(doc, person.id)) throw unauthorized();
   if (person.passwordHash) {
@@ -162,9 +162,10 @@ async function verifyShopper(email: string, password: string, allowOpenPasswords
   }
 
   if (!identity) {
+    if (!allowOpenPasswords) throw unauthorized();
     const matchingCustomers = await findRecords("customers", (record) => normalizeEmail(record.values.email) === email);
     const customer = matchingCustomers[0];
-    if (!customer || !allowOpenPasswords) {
+    if (!customer) {
       throw unauthorized();
     }
 
@@ -184,8 +185,8 @@ async function verifyShopper(email: string, password: string, allowOpenPasswords
       throw unauthorized();
     }
     const passwordHash = await hashPassword(password);
-    await identityStore.setPassword(email, passwordHash);
-    identity = { ...identity, passwordHash };
+    identity = await identityStore.replacePassword(identity, passwordHash);
+    if (!identity) throw unauthorized();
   }
 
   const customerRecord = await getRecord("customers", identity.customerId);
@@ -196,7 +197,7 @@ async function verifyShopper(email: string, password: string, allowOpenPasswords
     console.warn(`[auth] couldn't record the sign-in for ${identity?.id}: ${(error as Error).message}`);
   });
 
-  return { id: `customer:${identity.customerId}`, email, name: customer.name || email, scope: "shop", customerId: identity.customerId };
+  return { id: `customer:${identity.customerId}`, email, name: customer.name || email, scope: "shop", customerId: identity.customerId, ...(identity.sessionVersion ? { sessionVersion: identity.sessionVersion } : {}) };
 }
 
 /** `signIn({ email, password, scope })` -> `Session`. `scope` defaults to `"shop"`. */

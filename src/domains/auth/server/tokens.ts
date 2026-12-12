@@ -12,6 +12,7 @@ export type SignSessionTokenPayload = {
   name: string;
   scope: AuthScope;
   customerId?: string;
+  sessionVersion?: string;
   workspace?: string;
   site?: string;
   role?: "admin" | "editor";
@@ -25,6 +26,7 @@ type SessionTokenClaims = {
   name: string;
   scope: AuthScope;
   customerId?: string;
+  sessionVersion?: string;
   workspace?: string;
   site?: string;
   role?: "admin" | "editor";
@@ -65,6 +67,7 @@ export function signSessionToken(payload: SignSessionTokenPayload, secret: strin
     email: payload.email,
     name: payload.name,
     scope: payload.scope,
+    ...(payload.sessionVersion ? { sessionVersion: payload.sessionVersion } : {}),
     ...(payload.customerId !== undefined ? { customerId: payload.customerId } : {}),
     ...(payload.workspace !== undefined ? { workspace: payload.workspace } : {}),
     ...(payload.site !== undefined ? { site: payload.site } : {}),
@@ -141,6 +144,7 @@ export function verifySessionToken(token: string, secret: string): AuthUser | nu
       scope: claims.scope
     };
 
+    if (typeof claims.sessionVersion === "string") user.sessionVersion = claims.sessionVersion;
     if (typeof claims.customerId === "string") user.customerId = claims.customerId;
     if (typeof claims.workspace === "string") user.workspace = claims.workspace;
     if (typeof claims.site === "string") user.site = claims.site;

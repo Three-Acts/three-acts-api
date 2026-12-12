@@ -128,8 +128,8 @@ export async function mutateAgency<TInput, TResult>(
  * against the agency document. A miss re-reads once before failing, so a
  * workspace or site created on another instance a moment ago still opens.
  */
-export async function resolveAgencyScope(workspaceKey: string, siteSlug: string): Promise<Scope> {
-  let { doc } = await loadAgency();
+export async function resolveAgencyScope(workspaceKey: string, siteSlug: string, fresh = false): Promise<Scope> {
+  let { doc } = await loadAgency({ fresh });
   let workspace = doc.workspaces.find(({ key }) => key === workspaceKey);
   let site = workspace?.sites.find(({ slug }) => slug === siteSlug);
   if (!site) {
@@ -182,7 +182,7 @@ function assertSiteConfigured(doc: AgencyDocument, workspaceKey: string, siteSlu
 export async function requireAgencyPerson(request: VercelRequest): Promise<{ doc: AgencyDocument; person: Person }> {
   const user = authenticate(request);
   if (user?.scope !== "cms") throw new ApiError(401, "unauthorized", "Sign in required.");
-  const { doc } = await loadAgency();
+  const { doc } = await loadAgency({ fresh: true });
   const person = cmsPerson(doc, user);
   if (!person) throw new ApiError(401, "unauthorized", "Sign in again to continue.");
   return { doc, person };

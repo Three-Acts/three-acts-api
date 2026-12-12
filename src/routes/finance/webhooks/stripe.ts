@@ -14,7 +14,7 @@ export default withApi(["POST"], async (request, response) => {
   // Only the configured callback path selects credentials. Neither caller
   // scope headers nor unverified event metadata select a tenant.
   await withWorkspace({ headers: { "x-workspace": workspace, "x-site": site } }, true, async () => {
-    await hostedCheckout().verify(request.body as Buffer, signature);
+    await hostedCheckout("stripe").verify(request.body as Buffer, signature);
     ok(response, { received: true });
   });
 });

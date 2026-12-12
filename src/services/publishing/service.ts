@@ -12,6 +12,7 @@ import {
   type SiteDomainAction,
   type SitePublishing
 } from "../../domains/cms-schema/index.js";
+import { currentPublicationLive } from "./revision.js";
 import { countPublishedContent } from "../cms/service.js";
 import { deployHookConfigured, vercelProject, vercelRequest, type VercelFailure } from "../vercel.js";
 
@@ -39,7 +40,7 @@ type VercelDomainConfig = {
   recommendedCNAME?: Array<{ rank: number; value: string }>;
 };
 
-type VercelDeployment = { state?: string; readyState?: string; ready?: number; createdAt?: number };
+type VercelDeployment = { uid?: string; state?: string; readyState?: string; ready?: number; createdAt?: number };
 
 const isVercelAddress = (name: string) => name.endsWith(".vercel.app");
 
@@ -121,13 +122,15 @@ export async function getPublishing(now = Date.now()): Promise<SitePublishing> {
   const custom = all.filter(({ name }) => !isVercelAddress(name)).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
   const primary = primaryDomain(links(custom, now));
   const builds = (deployments.deployments ?? []).map((deployment) => ({ ...deployment, state: (deployment.readyState ?? deployment.state ?? "unknown").toUpperCase() as SiteDeployState }));
-  const live = builds.find(({ state, ready }) => state === "READY" && ready);
+  const candidate = builds.find(({ state, ready }) => state === "READY" && ready);
+  const live = candidate && await currentPublicationLive(candidate.uid) ? candidate : undefined;
+  const status = stagingStatus(builds);
 
   return {
     connected: true,
     rebuild,
     stagingUrl: staging ? `https://${staging.name}` : null,
-    status: stagingStatus(builds),
+    status: status === "live" && !live ? "none" : status,
     lastPublish: live?.ready ? { at: new Date(live.ready).toISOString(), ...content } : null,
     domains: await Promise.all(custom.map((domain) => toSiteDomain(domain, project.projectId, primary, now)))
   };
