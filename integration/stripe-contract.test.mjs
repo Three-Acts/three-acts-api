@@ -73,9 +73,14 @@ async function listen(t, handler) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-function restrictFetch(origins, nativeFetch) {
+const refundSession = { ...JSON.parse(paymentEvent().toString()).data.object, payment_intent: "pi_http_fixture" };
+
+function restrictFetch(origins, nativeFetch, session) {
   return (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
+    if (url.href === "https://api.stripe.com/v1/checkout/sessions?payment_intent=pi_http_fixture&limit=2" && init?.method === "GET") {
+      return Promise.resolve(Response.json({ object: "list", has_more: false, data: [session] }));
+    }
     if (!origins.includes(url.origin)) throw new Error(`Unexpected network request to ${url.origin}`);
     return nativeFetch(input, init);
   };
@@ -87,7 +92,7 @@ async function listenVercel(t, databaseOrigins) {
   // The real Node helper buffers and replays request bodies. Keep its
   // application fetches on the fixture database loopback origins.
   const preload = `data:text/javascript,${encodeURIComponent(
-    `globalThis.fetch = (${restrictFetch.toString()})(${JSON.stringify(databaseOrigins)}, globalThis.fetch)`
+    `globalThis.fetch = (${restrictFetch.toString()})(${JSON.stringify(databaseOrigins)}, globalThis.fetch, ${JSON.stringify(refundSession)})`
   )}`;
   const child = fork(fileURLToPath(bridge), [], {
     cwd: fileURLToPath(root),
@@ -124,6 +129,8 @@ async function postgrestFixture(t, row = null) {
   // suite verifies transactional settlement, retry behaviour and grants.
   let result = row;
   let failSettlement = false;
+  let order;
+  const orderReads = [];
   const reads = [];
   const writes = [];
   const origin = await listen(t, async (request, response) => {
@@ -143,6 +150,20 @@ async function postgrestFixture(t, row = null) {
       const matches = result && query.site === "eq." + result.site_key && query.id === "eq." + result.id;
       reply(200, matches ? [result] : []);
       return;
+    }
+
+    if (request.method === "GET" && url.pathname === "/rest/v1/orders") {
+      orderReads.push(Object.fromEntries(url.searchParams));
+      return reply(200, order ? [order] : []);
+    }
+
+    if (request.method === "POST" && url.pathname === "/rest/v1/rpc/finance_record_refund") {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const facts = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      writes.push(facts);
+      result = { ...result, refunded_minor: facts.p_refund_minor };
+      return reply(200, result);
     }
 
     if (request.method === "POST" && url.pathname === "/rest/v1/rpc/finance_settle_checkout") {
@@ -169,6 +190,8 @@ async function postgrestFixture(t, row = null) {
     origin,
     reads,
     writes,
+    orderReads,
+    addOrder(value) { order = value; },
     rejectSettlements(reject) {
       failSettlement = reject;
     },
@@ -196,6 +219,8 @@ test("the shared HTTP API authenticates raw Stripe events and routes only a matc
     WORKSPACE_PAYMENTS_FIXTURE_SUPABASE_SERVICE_ROLE_KEY: "fixture-main-service-role-key",
     WORKSPACE_PAYMENTS_FIXTURE_STRIPE_SECRET_KEY: stripeKey,
     WORKSPACE_PAYMENTS_FIXTURE_STRIPE_WEBHOOK_SECRET: webhookSecret,
+    WORKSPACE_PAYMENTS_FIXTURE_PAYMENT_REFUNDS: "true",
+    WORKSPACE_PAYMENTS_FIXTURE_PAYMENT_GUEST_RECEIPT: "true",
     WORKSPACE_PAYMENTS_FIXTURE__SITE_SIBLING_SUPABASE_URL: sibling.origin,
     WORKSPACE_PAYMENTS_FIXTURE__SITE_SIBLING_SUPABASE_SERVICE_ROLE_KEY: "fixture-sibling-service-role-key",
     WORKSPACE_PAYMENTS_FIXTURE__SITE_SIBLING_STRIPE_SECRET_KEY: stripeKey,
@@ -204,7 +229,7 @@ test("the shared HTTP API authenticates raw Stripe events and routes only a matc
   t.after(() => { process.env = originalEnv; });
   const databaseOrigins = [main.origin, sibling.origin];
   const api = await (useVercel ? listenVercel(t, databaseOrigins) : listen(t, dispatch));
-  t.mock.method(globalThis, "fetch", restrictFetch([api, ...databaseOrigins], globalThis.fetch));
+  t.mock.method(globalThis, "fetch", restrictFetch([api, ...databaseOrigins], globalThis.fetch, refundSession));
 
   const mainPath = "/api/finance/webhooks/stripe/payments-fixture/main";
   const siblingPath = "/api/finance/webhooks/stripe/payments-fixture/sibling";
@@ -298,11 +323,47 @@ test("the shared HTTP API authenticates raw Stripe events and routes only a matc
     const status = await checkoutStatus(idempotencyKey);
     assert.equal(status.status, 200);
     assert.deepEqual(await status.json(), {
-      ok: true, data: { payment: { attemptId, status: "paid", orderNumber: attempt.order_number } }
+      ok: true, data: { payment: { attemptId, status: "paid", orderNumber: attempt.order_number, receipt: null } }
     });
     await expectError(await checkoutStatus("599694c6-7d66-4120-ac1c-162608ce8920"), 404, "checkout_not_found");
     await expectError(await checkoutStatus(idempotencyKey, "sibling"), 404, "checkout_not_found");
     main.replacePrincipal("shop:fixture-user:fixture-customer");
     await expectError(await checkoutStatus(idempotencyKey), 404, "checkout_not_found");
+  });
+
+  await t.test("an opted-in refund reaches only its payment RPC and the bound guest sees a minimal receipt", async () => {
+    assert.equal(main.orderReads.length, 1);
+    assert.equal(sibling.orderReads.length, 0);
+    main.replacePrincipal("guest");
+    main.addOrder({
+      items: JSON.stringify([{ title: "Service", quantity: 1, unitPrice: 45, lineTotal: 45, currency: "USD", slug: "private", sku: "private" }]),
+      currency: "USD", item_count: 1, subtotal: 45, tax_total: 0, shipping_total: 0, discount_total: 2.5, total: 42.5,
+      customer_email: "private@example.test", billing_address: "private"
+    });
+    const body = Buffer.from(JSON.stringify({
+      object: "event", livemode: false, type: "refund.created",
+      data: { object: { id: "re_fixture", object: "refund", payment_intent: "pi_http_fixture", amount: 2000, currency, status: "succeeded" } }
+    }));
+    const before = main.writes.length;
+    await expectError(await deliver(mainPath, body, sign(body, siblingSecret)), 400, "invalid_payment_webhook");
+    await expectReceived(await deliver(mainPath, body, sign(body)));
+    assert.deepEqual(main.writes.slice(before), [{
+      p_site_key: siteKey, p_id: attemptId, p_provider: "stripe", p_reference: reference, p_amount_minor: amountMinor,
+      p_currency: currency, p_refund_reference: "re_fixture", p_refund_minor: 2000, p_refund_status: "succeeded"
+    }]);
+    const status = await checkoutStatus(idempotencyKey);
+    assert.equal(status.headers.get("cache-control"), "no-store");
+    assert.deepEqual((await status.json()).data.payment, {
+      attemptId, status: "paid", orderNumber: attempt.order_number,
+      refund: { currency: "USD", total: 42.5, refundedTotal: 20 },
+      receipt: {
+        items: [{ title: "Service", quantity: 1, lineTotal: 45 }], currency: "USD",
+        subtotal: 45, taxTotal: 0, shippingTotal: 0, discountTotal: 2.5, total: 42.5
+      }
+    });
+    assert.deepEqual(main.orderReads.at(-1), {
+      select: "items,item_count,subtotal,discount_total,tax_total,shipping_total,total,currency",
+      payment_attempt_id: "eq." + attemptId, order_number: "eq." + attempt.order_number, shop_customer_id: "is.null"
+    });
   });
 });

@@ -112,6 +112,8 @@ export type PaymentMethod = "card" | "eft" | "paypal" | "apple_pay" | "gift_card
 export type Order = PriceBreakdown & {
   id: string;
   orderNumber: string;
+  /** Present only when the server confirms this was a simulated checkout. */
+  simulated?: true;
   /** Verified amount returned in the order currency. Total remains the original purchase. */
   refundedTotal?: number;
   customerEmail: string;

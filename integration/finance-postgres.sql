@@ -49,6 +49,10 @@ declare
     'order', jsonb_build_object(
       'order_number', 'FIN-EXPIRE', 'shop_customer_id', shopper_id, 'customer_email', 'finance-shopper@example.test',
       'customer_name', 'Finance identity', 'payment_method', 'card', 'currency', 'USD', 'total', 55,
+      'shipping_name', 'Recipient', 'shipping_address', '10 Delivery Road', 'shipping_city', 'Cape Town',
+      'shipping_postal_code', '8000', 'shipping_country', 'ZA',
+      'billing_name', 'Finance identity', 'billing_address', '6 Billing Lane', 'billing_city', 'Johannesburg',
+      'billing_postal_code', '2000', 'billing_country', 'ZA',
       'subtotal', 60, 'discount_total', 5, 'discount_code', 'FINANCE_FIXTURE', 'item_count', 3, 'items', '[]'
     ),
     'discount', jsonb_build_object('code', 'FINANCE_FIXTURE', 'kind', 'fixed_amount', 'amount', 5, 'minimumSubtotal', 0)
@@ -156,6 +160,19 @@ begin
     or (select lifetime_value from public.customers where id = shopper_id) <> 72
   then
     raise exception 'Paid transition must atomically settle one order and aggregate its shopper once';
+  end if;
+
+  if not exists (
+    select from public.orders where payment_attempt_id = paid_id
+      and shipping_name = 'Recipient' and shipping_address = '10 Delivery Road' and shipping_city = 'Cape Town'
+      and shipping_postal_code = '8000' and shipping_country = 'ZA'
+      and billing_name = 'Finance identity' and billing_address = '6 Billing Lane' and billing_city = 'Johannesburg'
+      and billing_postal_code = '2000' and billing_country = 'ZA'
+  ) or not exists (
+    select from public.customers where id = shopper_id and address = '6 Billing Lane'
+      and city = 'Johannesburg' and postal_code = '2000' and country = 'ZA'
+  ) then
+    raise exception 'Delivery must retain the shipping destination separately from the member billing address';
   end if;
 
   begin

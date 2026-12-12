@@ -1,20 +1,20 @@
 import { activeShopUser } from "../../services/auth/sessions.js";
-import { hostedCheckout, hostedPaymentOptions } from "../../services/finance/checkout.js";
+import { hostedCheckout, publicPaymentOptions } from "../../services/finance/checkout.js";
 import { ApiError, json, readJsonBody, withApi } from "../../services/http.js";
 import { checkout, prepareHostedCheckout, validateCheckout } from "../../services/shop/checkout.js";
-import { requireShopWriteOwner, sharedShopBinding } from "../../services/shop/project-shop.js";
+import { requireShopWriteOwner } from "../../services/shop/project-shop.js";
 
 export default withApi(["POST"], async (request, response) => {
   await requireShopWriteOwner();
   const input = validateCheckout(readJsonBody<unknown>(request));
-  const hosted = hostedPaymentOptions();
+  const hosted = publicPaymentOptions();
   const idempotencyKey = request.headers["idempotency-key"];
-  if (!hosted && idempotencyKey !== undefined) {
+  const simulation = typeof idempotencyKey === "string" && idempotencyKey.startsWith("simulated:");
+  if (idempotencyKey !== undefined && (hosted ? simulation : !simulation)) {
     throw new ApiError(409, "payment_mode_changed", "The site’s payment mode changed. Refresh checkout before trying again.");
   }
   const user = await activeShopUser(request);
-  const shared = Boolean(sharedShopBinding());
-  if (!user && request.headers.authorization && (shared || hosted)) {
+  if (!user && request.headers.authorization) {
     throw new ApiError(401, "unauthorized", "Sign in again to continue the checkout.");
   }
 
@@ -24,5 +24,5 @@ export default withApi(["POST"], async (request, response) => {
     json(response, 201, { ok: true, data: result });
     return;
   }
-  json(response, 201, { ok: true, data: await checkout(input, user, shared) });
+  json(response, 201, { ok: true, data: await checkout(input, user, idempotencyKey) });
 }, "required", "commerce");

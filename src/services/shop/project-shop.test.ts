@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -10,6 +10,7 @@ import type { AuthUser, Session } from "../../domains/auth/index.js";
 import type { Order } from "../../domains/ecommerce/index.js";
 import { SAMPLE_PEOPLE, sampleAgency } from "../../domains/agency/sample.js";
 import { signSessionToken } from "../../domains/auth/server/index.js";
+import { dispatch } from "../../http/dispatch.js";
 import account from "../../routes/auth/account.js";
 import session from "../../routes/auth/session.js";
 import signIn from "../../routes/auth/sign-in.js";
@@ -20,6 +21,7 @@ import orders from "../../routes/shop/orders.js";
 import order from "../../routes/shop/orders/[orderNumber].js";
 import { setAgencyStoreForTests } from "../agency/service.js";
 import { MemoryAgencyStore } from "../agency/store.js";
+import { trainingSite } from "../auth/training.js";
 import { getIdentityStore, setIdentityStoreForTests } from "../auth/identity-store.js";
 import { setDataStoreForTests } from "../cms/resolve-store.js";
 import { createSystemRecord, publishQueued } from "../cms/service.js";
@@ -46,6 +48,8 @@ async function setup(t: TestContext) {
     AGENCY_STORE: "memory", CMS_DATA_DIR: dir, CMS_DATA_BACKEND: "file", AUTH_SECRET: secret,
     NODE_ENV: "test", VERCEL: undefined, VERCEL_ENV: undefined, SHOP_OPEN_PASSWORDS: "true", PAYMENT_PROVIDER: "mock",
     [featureKey]: "auth,order-history", [bindingKey]: undefined,
+    WORKSPACE_CEDAR_HOUSE__SITE_PORTAL_TRAINING_PILOT_FILE: undefined,
+    WORKSPACE_CEDAR_HOUSE__SITE_SHOP_TRAINING_PILOT_FILE: undefined,
     WORKSPACE_CEDAR_HOUSE__SITE_PORTAL_SHOP_SESSION_VERSION: undefined,
     WORKSPACE_CEDAR_HOUSE__SITE_SHOP_SHOP_SESSION_VERSION: undefined,
     WORKSPACE_CEDAR_HOUSE__SITE_PORTAL_SUPABASE_URL: undefined,
@@ -156,6 +160,82 @@ test("portal accounts use one owner while each authentication remains site-bound
   delete process.env[bindingKey];
   process.env.WORKSPACE_CEDAR_HOUSE__SITE_PORTAL_SHOP_SESSION_VERSION = "isolated-release-three";
   assert.equal(await active(portal, portalLogin.token), null);
+});
+
+test("training uses the requesting site's current grants even for the same shared customer", async (t) => {
+  await setup(t);
+  enableSharing();
+  const shopSession = succeed(await signup(owner));
+  const portalSession = succeed(await login(portal));
+  const customer = portalSession.user.customerId;
+  assert.ok(customer);
+  assert.equal(shopSession.user.customerId, customer);
+
+  const server = createServer(dispatch).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const endpoint = `http://127.0.0.1:${address.port}/api/auth/training`;
+  async function read(resource: string, expected: number, token = portalSession.token, target = portal) {
+    const response = await fetch(`${endpoint}/${resource}`, {
+      headers: { "x-workspace": target.workspace, "x-site": target.site, authorization: token ? `Bearer ${token}` : "" }
+    });
+    assert.equal(response.status, expected);
+    assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+    const result = await response.json();
+    if (expected !== 200) assert.doesNotMatch(JSON.stringify(result), /Private|json|grants/);
+    return result;
+  }
+
+  await read("lesson", 404);
+  const file = join(process.env.CMS_DATA_DIR!, "portal.json");
+  const shopFile = join(process.env.CMS_DATA_DIR!, "shop.json");
+  process.env.WORKSPACE_CEDAR_HOUSE__SITE_PORTAL_TRAINING_PILOT_FILE = file;
+  process.env.WORKSPACE_CEDAR_HOUSE__SITE_SHOP_TRAINING_PILOT_FILE = shopFile;
+  const fixture = { site: "cedar-house/portal", lesson: "Private lesson", guide: "Private sheet", grants: {} };
+  const grant = (role?: string) => writeFile(file, JSON.stringify({ ...fixture, grants: role ? { [customer]: role } : {} }));
+  await writeFile(shopFile, JSON.stringify({ ...fixture, site: "cedar-house/shop" }));
+  await read("lesson", 401, "");
+  await read("lesson", 401, shopSession.token);
+  const editor = SAMPLE_PEOPLE.cameron;
+  await read("lesson", 401, signSessionToken({ sub: editor.id, email: editor.email, name: editor.name, scope: "cms" }, secret).token);
+  await read("unknown", 404);
+  await read("lesson", 503);
+  await grant();
+  await read("lesson", 403);
+  await grant("member");
+  assert.deepEqual(await read("lesson", 200), { ok: true, data: { resource: "lesson", text: fixture.lesson } });
+  assert.equal((await read("guide?resource=lesson", 403)).error.code, "training_mentor_required");
+  await grant("mentor");
+  await read("lesson", 200);
+  assert.deepEqual(await read("guide", 200), { ok: true, data: { resource: "guide", text: fixture.guide } });
+  await read("lesson", 403, shopSession.token, owner);
+  await read("guide", 403, shopSession.token, owner);
+  process.env.WORKSPACE_CEDAR_HOUSE__SITE_SHOP_TRAINING_PILOT_FILE = file;
+  await read("guide", 503, shopSession.token, owner);
+  await grant("member");
+  await read("guide", 403);
+  await read("lesson", 200);
+  await grant();
+  await read("lesson", 403);
+  assert.equal((await read("guide", 403)).error.code, "training_forbidden");
+  await grant("admin");
+  await read("lesson", 503);
+  await writeFile(file, "{");
+  await read("guide", 503);
+  await grant("mentor");
+  await inSite(owner, async () => {
+    const store = getIdentityStore();
+    const identity = await store.findByEmail(email);
+    assert.ok(identity);
+    await store.update(identity.id, { disabledAt: new Date().toISOString() });
+  });
+  await read("guide", 401);
+  await inSite(portal, () => {
+    process.env.NODE_ENV = "production";
+    assert.throws(trainingSite, { code: "feature_disabled" });
+  });
 });
 
 test("project sharing refuses an unrelated owner, commerce-enabled portal, or existing portal data", async (t) => {

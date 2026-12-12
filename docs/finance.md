@@ -16,9 +16,28 @@ See [Adding a payment adapter](payment-adapters.md) for provider selection, supp
 
 ## Start and read checkout
 
-- `POST /api/shop/quote` advertises `payment:{mode:"hosted",provider:"stripe",methods:["card"]}` for an opted-in site. Choose this flow from the server's quote. Use the legacy headerless SDK operation for existing mock sites.
+- `POST /api/shop/quote` advertises `payment:{mode:"hosted",provider:"stripe",methods:["card"]}` for an opted-in site. Choose this flow from the server's quote. A successful quote without payment options selects [simulated checkout](simulated-checkout.md).
 - Send a UUIDv4 `Idempotency-Key` to `POST /api/shop/checkout`. Keep the key for the same shopper and payload when retrying. The API returns an existing attempt for a matching retry and rejects conflicting data or a switch to mock. The site has a limit of three open attempts per authenticated shopper or guest email. Configure the normal edge traffic controls for public checkout before exposing a live payment endpoint.
-- The hosted response provides `payment.attemptId`, `payment.status`, a Stripe redirect URL while pending when available, or an order number after verified payment. Keep the ID and key for the return. `GET /api/shop/checkout/status?attempt=<id>` requires the same key, website and shopper context. Guest status exposes a state and a receipt reference. Order details require a verified order owner ID. The browser return URL carries no proof of payment.
+- The hosted response provides `payment.attemptId`, `payment.status`, a Stripe redirect URL while pending when available, or an order number after verified payment. Keep the ID and key for the return. `GET /api/shop/checkout/status?attempt=<id>` requires the same key, website and shopper context. Guest status exposes a state and a receipt reference by default. Account order details require a verified order owner ID. The browser return URL carries no proof of payment.
+
+## Recover a guest order number
+
+Site support owns guest reference recovery. Settlement schedules no application email. Provider email settings vary by site. Verify the support mailbox on the storefront’s Contact page before accepting payments.
+
+1. From any browser, the guest can open **Contact** and email support from the checkout address with the payment date, amount and currency. Never request card details, bank statements, passwords, payment keys or return links.
+2. An authorised operator checks the correct storefront in Source. Match the stored checkout email, local payment date, original amount and currency. A finance operator must verify one matching paid attempt with principal `guest`, its matching provider reference and one linked order. An empty customer ID alone is insufficient because a closed account can lose that link.
+3. If a payment is pending, investigate through [payment recovery](payment-recovery.md) and advise against paying twice. Never issue a paid reference for failed or expired attempts. If matches are absent, ambiguous or contradictory, escalate privately to the site’s finance operator. Never guess or confirm another order’s existence.
+4. Verify control with a fresh challenge sent to the **stored** checkout mailbox through the site’s support process. After verification send only the order number to that address. Never trust a supplied Reply-To, include order details, or grant account access. Reuse the same case for repeats and check its resolution before replying. Replayed settlement cannot generate another order or notification.
+
+### Optional guest receipt
+
+Set `PAYMENT_GUEST_RECEIPT=true` on the owner site to include `payment.receipt` on a bound paid guest status read. The projection contains only line titles, quantities, line totals, currency, subtotal, discount, tax, shipping and original total. The original tab can save a text copy. If the projection is unavailable the confirmation retains its reference. Refresh the original URL in the same tab to retry. For a lost binding use Contact. No address, account or product identifiers are added.
+
+## Email preferences at checkout
+
+Apply `20261212112800_checkout_preference.sql` before deploying the checkout form. For a signed-in buyer who edited the checkbox, send `marketingOptInChanged: true` and the chosen boolean `marketingOptIn`. Omit both for untouched or prefilled values. Guest checkout never changes a member’s preferences.
+
+The accepted reservation saves the choice once, even when payment later fails or expires. A rejected reservation changes nothing. A simulated order saves the choice on acceptance. A buyer can change it again in Profile. Retries and payment events leave later edits intact.
 
 ## Recover attempts
 
@@ -31,7 +50,15 @@ A stock and promotion reservation commits before the API calls Stripe. The API s
 - A workspace admin can call `POST /api/finance/reconcile` with `{attemptId}`. A server operator can use a dedicated `FINANCE_RECONCILE_TOKEN` of at least 32 bytes. Send its bearer and normal workspace and site headers. If Stripe reports a known Checkout Session, pass its ID as `providerReference` when the database has none. Reconciliation retrieves that reference from Stripe and validates it against the attempt before changing anything.
 - If no reference is known after an hour, call reconciliation with the attempt ID alone. The API uses the original Stripe credential to search a bounded creation window with exact attempt/site metadata. A discovered session is handled normally. A fully paginated search confirming absence permits an atomic expiry only while the row is still reserved and unbound. If credentials changed, the search cannot be completed or its results are ambiguous, investigate using Stripe's dashboard and reconcile with the verified Session reference when known. Keep unreconciled reservations protected from a blind release. [Stripe Checkout Session listing](https://docs.stripe.com/api/checkout/sessions/list)
 - To retire a site, first turn off new commerce traffic. Keep its registry entry and credentials while reconciling all reserved and pending rows, then remove its Finance environment values and retire the registry entry. Source blocks site and workspace retirement while any configured Stripe or reconciliation credentials remain.
-- Refunds, subscriptions and invoicing are separate financial operations outside this card Checkout adapter.
+- Issuing refunds, subscriptions and invoicing remain external operations.
+
+## Optional reconciliation of external card refunds
+
+Apply `20261212111400_verified_refunds.sql` before deploying. For an opted-in site set `PAYMENT_REFUNDS=true` and subscribe the existing signed Stripe destination to [refund.created, refund.updated and refund.failed](https://docs.stripe.com/api/events/types). Keep the original credentials and callback active for payments subject to refunds. Verify test-mode delivery before enabling a live environment.
+
+The adapter matches the signed [refund](https://docs.stripe.com/api/refunds/object) to its [Checkout Session by PaymentIntent](https://docs.stripe.com/api/checkout/sessions/list). Each provider refund ID counts once. Only `succeeded` counts toward returned money. A verified `failed` or `canceled` state for that ID takes precedence over a success, even when delivered first. Other statuses have no monetary effect. Investigate failed deliveries and mismatches. If a refund arrived before settlement, reconcile the original attempt and redeliver the signed refund event. A payment status lookup alone does not import refunds.
+
+The attempt remains paid. `payment.refund` reports original and returned amounts on subsequent confirmations, including when itemisation is disabled. A saved receipt reflects the status when saved. History retains original lines and total. A full refund closes fulfilment, and reversal restores its prior state. Refunds do not restock items, reopen discounts, or recalculate gross customer totals. Only `paid` orders verify new product reviews. Neither `partially_refunded` nor `refunded` qualifies because refunds lack item allocation. Existing moderation decisions remain unchanged.
 
 ## Verification
 

@@ -1,6 +1,10 @@
 import type { AuthUser } from "../../domains/auth/index.js";
-import { columnForField, collectionRegistry, type CmsRecord, type CmsRecordValue } from "../../domains/cms-schema/index.js";
-import type { QuoteResponse } from "../../contracts/commerce/api-contract.js";
+import { isSellingPrice } from "../../contracts/commerce/presentation.js";
+import { discountCodeKey } from "../../domains/cms-schema/discounts.js";
+import { MAX_CART_LINES, MAX_CART_QUANTITY } from "../../contracts/commerce/models.js";
+import { columnForField, collectionRegistry, type CmsRecord } from "../../domains/cms-schema/index.js";
+import type { QuoteChangeDetails, QuoteDestination, QuoteResponse } from "../../contracts/commerce/api-contract.js";
+import { quoteSnapshot, readAcceptedQuote } from "./quote-revision.js";
 import {
   isPurchasable,
   money,
@@ -8,32 +12,28 @@ import {
   priceCart,
   serializeOrderItems,
   shopConfig,
-  toOrder,
   type CartLine,
   type CheckoutRequest,
   type CheckoutResponse,
   type Discount,
   type OrderLineItem,
-  type OrderPaymentStatus,
   type PaymentMethod,
-  type PriceBreakdown,
   type Product,
-  type ProductAvailability,
   type ShopPricing,
   type ValidateDiscountResponse,
   type ShippingMethod
 } from "../../domains/ecommerce/index.js";
 import { ApiError } from "../http.js";
 import { workspaceEnv } from "../workspaces.js";
-import { hostedPaymentOptions, hostedReturnUrls } from "../finance/checkout.js";
+import { assertHostedTotal, hostedReturnUrls, PaymentBelowMinimum, publicPaymentOptions } from "../finance/checkout.js";
 import type { CheckoutPlan } from "../finance/store.js";
-import { createSystemRecord, findRecords, updateSystemRecord } from "../cms/service.js";
+import { simulatedCheckout } from "./simulated-checkout.js";
 import { findDiscount, listLiveProducts } from "./catalogue.js";
 import { getPaymentProvider } from "./payments.js";
+import { checkoutPreference } from "./checkout-preference.js";
 
 const paymentMethods: readonly PaymentMethod[] = ["card", "eft", "paypal", "apple_pay", "gift_card"];
 const shippingMethods: readonly ShippingMethod[] = ["domestic", "international", "collection"];
-const MAX_LINES = 50;
 
 function fail(message: string): never {
   throw new ApiError(400, "validation_error", message);
@@ -49,7 +49,7 @@ function isValidEmail(value: string): boolean {
 
 function validateLines(rawLines: unknown): CartLine[] {
   if (!Array.isArray(rawLines) || rawLines.length === 0) fail("At least one cart line is required.");
-  if (rawLines.length > MAX_LINES) fail(`A checkout can contain at most ${MAX_LINES} lines.`);
+  if (rawLines.length > MAX_CART_LINES) fail(`A checkout can contain at most ${MAX_CART_LINES} lines.`);
 
   const seenSlugs = new Set<string>();
   return rawLines.map((raw, index) => {
@@ -60,11 +60,32 @@ function validateLines(rawLines: unknown): CartLine[] {
     if (seenSlugs.has(slug)) fail(`Duplicate line for "${slug}".`);
     seenSlugs.add(slug);
     const quantity = Number(line.quantity);
-    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
-      fail(`"${slug}" quantity must be a whole number between 1 and 99.`);
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_CART_QUANTITY) {
+      fail(`"${slug}" quantity must be a whole number between 1 and ${MAX_CART_QUANTITY}.`);
+    }
+    if (line.sku !== undefined || line.productId !== undefined) {
+      if (!isNonEmptyString(line.sku) || !isNonEmptyString(line.productId)) {
+        fail(`The selection for "${slug}" is incomplete. Remove it and choose again.`);
+      }
+      return { slug, quantity, sku: line.sku, productId: line.productId };
     }
     return { slug, quantity };
   });
+}
+
+function readAddress(value: unknown, field: "shipping" | "billing"): NonNullable<CheckoutRequest["billing"]> {
+  if (!value || typeof value !== "object") fail(`${field} is required.`);
+  const input = value as Record<string, unknown>;
+  if (!isNonEmptyString(input.name)) fail(`${field}.name is required.`);
+  if (!isNonEmptyString(input.address)) fail(`${field}.address is required.`);
+  if (!isNonEmptyString(input.city)) fail(`${field}.city is required.`);
+  if (!isNonEmptyString(input.postalCode)) fail(`${field}.postalCode is required.`);
+  const country = isNonEmptyString(input.country) ? input.country.trim().toUpperCase() : "";
+  if (!/^[A-Z]{2}$/.test(country)) fail(`${field}.country must be a 2-letter ISO country code.`);
+  return {
+    name: input.name.trim(), address: input.address.trim(), city: input.city.trim(),
+    postalCode: input.postalCode.trim(), country
+  };
 }
 
 /**
@@ -89,27 +110,13 @@ export function validateCheckout(body: unknown): CheckoutRequest {
   const customer: CheckoutRequest["customer"] = { name: customerInput.name.trim(), email: customerInput.email.trim().toLowerCase() };
   if (isNonEmptyString(customerInput.phone)) customer.phone = customerInput.phone.trim();
 
-  if (!input.shipping || typeof input.shipping !== "object") fail("shipping is required.");
-  const shippingInput = input.shipping as Record<string, unknown>;
-  if (!isNonEmptyString(shippingInput.name)) fail("shipping.name is required.");
-  if (!isNonEmptyString(shippingInput.address)) fail("shipping.address is required.");
-  if (!isNonEmptyString(shippingInput.city)) fail("shipping.city is required.");
-  if (!isNonEmptyString(shippingInput.postalCode)) fail("shipping.postalCode is required.");
-  const country = isNonEmptyString(shippingInput.country) ? shippingInput.country.trim().toUpperCase() : "";
-  if (!/^[A-Z]{2}$/.test(country)) fail("shipping.country must be a 2-letter ISO country code.");
-  const methodRaw = shippingInput.method;
+  const address = readAddress(input.shipping, "shipping");
+  const methodRaw = (input.shipping as Record<string, unknown>).method;
   if (typeof methodRaw !== "string" || !shippingMethods.includes(methodRaw as ShippingMethod)) {
     fail(`shipping.method must be one of ${shippingMethods.join(", ")}.`);
   }
 
-  const shipping: CheckoutRequest["shipping"] = {
-    name: shippingInput.name.trim(),
-    address: shippingInput.address.trim(),
-    city: shippingInput.city.trim(),
-    postalCode: shippingInput.postalCode.trim(),
-    country,
-    method: methodRaw as ShippingMethod
-  };
+  const shipping = { ...address, method: methodRaw as ShippingMethod };
 
   const paymentMethodRaw = input.paymentMethod;
   if (typeof paymentMethodRaw !== "string" || !paymentMethods.includes(paymentMethodRaw as PaymentMethod)) {
@@ -120,31 +127,47 @@ export function validateCheckout(body: unknown): CheckoutRequest {
     lines,
     customer,
     shipping,
+    ...(input.billing === undefined ? {} : { billing: readAddress(input.billing, "billing") }),
     paymentMethod: paymentMethodRaw as PaymentMethod
   };
 
-  if (isNonEmptyString(input.discountCode)) request.discountCode = input.discountCode.trim().toUpperCase();
+  if (isNonEmptyString(input.discountCode)) request.discountCode = discountCodeKey(input.discountCode);
   if (typeof input.marketingOptIn === "boolean") request.marketingOptIn = input.marketingOptIn;
+  if ((input.marketingOptInChanged !== undefined && typeof input.marketingOptInChanged !== "boolean") ||
+      (input.marketingOptInChanged === true && request.marketingOptIn === undefined)) {
+    fail("Choose whether to receive marketing emails.");
+  }
+  if (input.marketingOptInChanged === true) request.marketingOptInChanged = true;
   if (isNonEmptyString(input.notes)) request.notes = String(input.notes).trim();
+  if (input.acceptedQuote !== undefined) request.acceptedQuote = readAcceptedQuote(input.acceptedQuote);
 
   return request;
 }
 
-type ResolvedLine = { product: Product; quantity: number };
+type ResolvedLine = { product: Product; quantity: number; selectedSku?: string };
 
 /** Loads every line's live product, rejecting unknown/unpurchasable slugs and quantities the stock can't cover (preorder lines skip the stock check). */
 async function resolveLines(lines: CartLine[]): Promise<ResolvedLine[]> {
-  const products = new Map((await listLiveProducts()).map((product) => [product.slug, product]));
+  const catalogue = await listLiveProducts();
+  const products = new Map(catalogue.map((product) => [product.slug, product]));
   const resolved: ResolvedLine[] = [];
   for (const line of lines) {
     const product = products.get(line.slug);
     if (!product) fail(`"${line.slug}" is no longer available.`);
-    if (!validMoney(product.price) || product.price > 999_999.99) fail("A product price is invalid.");
+    if (line.sku !== undefined || line.productId !== undefined) {
+      // Slugs and SKUs are both editable. Reject replacements and ambiguous
+      // published snapshots before pricing the selection or applying a code.
+      if (product.id !== line.productId || product.sku !== line.sku ||
+          catalogue.some((other) => other !== product && (other.slug === line.slug || other.sku === line.sku))) {
+        fail(`The selection for "${line.sku}" has changed. Remove it from your cart and choose again.`);
+      }
+    }
+    if (!isSellingPrice(product.price)) fail("A product price is invalid.");
     if (!isPurchasable(product)) fail(`"${product.title}" is not available for purchase.`);
     if (product.availability !== "preorder" && line.quantity > product.inventory) {
       fail(`Only ${product.inventory} left of "${product.title}".`);
     }
-    resolved.push({ product, quantity: line.quantity });
+    resolved.push({ product, quantity: line.quantity, selectedSku: line.sku });
   }
   return resolved;
 }
@@ -171,22 +194,29 @@ export async function quote(input: unknown): Promise<QuoteResponse> {
   const body = input as Record<string, unknown>;
   const lines = validateLines(body.lines);
   const { country, shippingMethod } = readQuoteDestination(body.country, body.shippingMethod);
-  const discountCode = isNonEmptyString(body.discountCode) ? body.discountCode.trim().toUpperCase() : undefined;
-  const { currency, breakdown } = await resolvePricedCart(lines, {
-    discountCode,
-    shippingMethod,
-    country
-  });
-  const payment = hostedPaymentOptions(currency, breakdown.total);
-  return { currency, breakdown, ...(payment ? { payment } : {}) };
+  const discountCode = isNonEmptyString(body.discountCode) ? discountCodeKey(body.discountCode) : undefined;
+  const priced = await resolvePricedCart(lines, { discountCode, shippingMethod, country });
+  return withPayment(quoteSnapshot(priced, { country, shippingMethod }));
+}
+
+function withPayment(snapshot: QuoteResponse): QuoteResponse {
+  const { currency, breakdown } = snapshot;
+  const payment = publicPaymentOptions(currency, breakdown.total);
+  return payment ? { ...snapshot, payment } : snapshot;
 }
 
 type ResolvedDiscount = { discount: Discount; record: CmsRecord };
 
+class DiscountRejected extends ApiError {
+  constructor(reason: string, details?: { destinationDependent: boolean }) {
+    super(400, "validation_error", reason, details);
+  }
+}
+
 async function resolveDiscount(code: string | undefined): Promise<ResolvedDiscount | undefined> {
   if (!code) return undefined;
   const result = await findDiscount(code);
-  if ("reason" in result) fail(result.reason);
+  if ("reason" in result) throw new DiscountRejected(result.reason);
   return result;
 }
 
@@ -205,15 +235,27 @@ export function sitePricing(): ShopPricing | undefined {
         typeof vatRate === "number" && vatRate >= 0 && vatRate <= 1 && Math.round(vatRate * 10_000) / 10_000 === vatRate &&
         typeof pricesIncludeVat === "boolean" &&
         typeof shipping.domesticCountry === "string" && /^[A-Z]{2}$/.test(shipping.domesticCountry) &&
+        (shipping.defaultCountry == null || (typeof shipping.defaultCountry === "string" && /^[A-Z]{2}$/.test(shipping.defaultCountry))) &&
+        (shipping.delivery === undefined || typeof shipping.delivery === "boolean") &&
         [shipping.domestic, shipping.international, shipping.freeOverInclVat].every(validMoney) &&
         (shipping.collection === undefined || shipping.collection === 0)) {
-      const { domesticCountry, domestic, international, freeOverInclVat } = shipping;
-      return { currency, vatRate, pricesIncludeVat, shipping: { domesticCountry, domestic, international, freeOverInclVat, collection: 0 } };
+      const { domesticCountry, defaultCountry, delivery, domestic, international, freeOverInclVat } = shipping;
+      return { currency, vatRate, pricesIncludeVat, shipping: {
+        domesticCountry, defaultCountry, delivery, domestic, international, freeOverInclVat, collection: 0
+      } };
     }
   } catch {
     // Malformed or incomplete settings must never fall back to default prices.
   }
   throw new ApiError(503, "pricing_unconfigured", "Check the pricing settings for this website.");
+}
+
+export function quoteDestination(): QuoteDestination {
+  const shipping = sitePricing()?.shipping;
+  const defaultCountry = shipping?.defaultCountry === undefined
+    ? shipping?.domesticCountry ?? shopConfig.shipping.domesticCountry
+    : shipping.defaultCountry;
+  return { defaultCountry, delivery: shipping?.delivery === true };
 }
 
 async function resolvePricedCart(
@@ -230,7 +272,7 @@ async function resolvePricedCart(
   let shippingMethod = options.shippingMethod;
   if (pricing) {
     if (shippingMethod === "collection") {
-      if (pricing.shipping.domestic || pricing.shipping.international) fail("Collection is unavailable for this website.");
+      if (pricing.shipping.delivery || pricing.shipping.domestic || pricing.shipping.international) fail("Collection is unavailable for this website.");
     } else {
       shippingMethod = options.country === pricing.shipping.domesticCountry ? "domestic" : "international";
     }
@@ -240,18 +282,18 @@ async function resolvePricedCart(
   if (discount) {
     const code = discount.discount;
     if (!validMoney(code.minimumSubtotal) || !validMoney(code.amount) || (code.kind === "percentage" && code.amount > 100)) {
-      fail("That discount code is unavailable.");
+      throw new DiscountRejected("That discount code is unavailable.");
     }
-    if (!discountApplies(breakdown.subtotal, code)) fail("The minimum subtotal for this code has not been reached.");
+    if (!discountApplies(breakdown.subtotal, code)) throw new DiscountRejected("The minimum subtotal for this code has not been reached.");
     if (breakdown.total >= priceCart(resolvedLines, destination).total) {
       const alternate = shippingMethod === "domestic" ? "international" : "domestic";
       if (code.kind === "free_shipping" && priceCart(resolvedLines, { ...destination, shippingMethod: alternate }).shippingTotal > 0) {
-        throw new ApiError(400, "validation_error", "Shipping is already free for this destination.", { destinationDependent: true });
+        throw new DiscountRejected("Shipping is already free for this destination.", { destinationDependent: true });
       }
-      fail("This code does not reduce the current order total.");
+      throw new DiscountRejected("This code does not reduce the current order total.");
     }
   }
-  return { resolvedLines, currency, discount, breakdown };
+  return { resolvedLines, currency, discount, breakdown, delivery: pricing?.shipping.delivery === true };
 }
 
 /** Preview uses the same stock, currency and eligibility checks as both checkout paths. */
@@ -264,31 +306,28 @@ export async function previewDiscount(
     country === undefined ? (pricing ?? shopConfig).shipping.domesticCountry : country, shippingMethod
   );
   try {
-    const { discount, breakdown } = await resolvePricedCart(cart, {
+    const { currency, discount, breakdown } = await resolvePricedCart(cart, {
       discountCode: code, ...destination
     }, pricing);
+    publicPaymentOptions(currency, breakdown.total);
     return { valid: true, discount: discount?.discount, breakdown };
   } catch (error) {
+    if (error instanceof PaymentBelowMinimum) {
+      const reason = error.amounts
+        ? `This code leaves ${error.amounts.total} to pay. The minimum payment is ${error.amounts.minimum}.`
+        : "This code leaves nothing to pay. Try another code or continue without one.";
+      return { valid: false, reason };
+    }
+    if (error instanceof ApiError && error.code === "invalid_payment_amount") {
+      return { valid: false, reason: error.message };
+    }
     if (error instanceof ApiError && error.code === "validation_error") {
+      if (!(error instanceof DiscountRejected)) return { valid: false, cartBlocked: true, reason: error.message };
       const destinationDependent = (error.details as { destinationDependent?: boolean } | undefined)?.destinationDependent;
       return { valid: false, reason: error.message, ...(destinationDependent ? { destinationDependent } : {}) };
     }
     throw error;
   }
-}
-
-/** Next order number: `prefix-(max existing numeric suffix + 1)`, falling back to `prefix-10001` when there are no existing orders yet. */
-async function nextOrderNumber(): Promise<string> {
-  const prefix = shopConfig.orderNumberPrefix;
-  const existing = await findRecords("orders", () => true);
-  let max = 10000;
-  for (const record of existing) {
-    const orderNumber = String(record.values.orderNumber ?? "");
-    if (!orderNumber.startsWith(`${prefix}-`)) continue;
-    const suffix = Number(orderNumber.slice(prefix.length + 1));
-    if (Number.isFinite(suffix) && suffix > max) max = suffix;
-  }
-  return `${prefix}-${max + 1}`;
 }
 
 function buildOrderLineItems(lines: ResolvedLine[]): OrderLineItem[] {
@@ -308,69 +347,6 @@ function buildOrderLineItems(lines: ResolvedLine[]): OrderLineItem[] {
   });
 }
 
-/**
- * Decrements each purchased product's inventory and recomputes its
- * `availability` from the new count. Preorder lines are skipped entirely —
- * `resolveLines` never checked their inventory against quantity, so an
- * inventory count doesn't track a preorder's stock the same way.
- */
-async function applyInventory(lines: ResolvedLine[]): Promise<void> {
-  for (const { product, quantity } of lines) {
-    if (product.availability === "preorder") continue;
-    const inventory = Math.max(0, product.inventory - quantity);
-    const availability: ProductAvailability = inventory === 0 ? "out_of_stock" : inventory <= shopConfig.lowStockThreshold ? "low_stock" : "in_stock";
-    await updateSystemRecord("products", product.id, { inventory, availability }, { live: true });
-  }
-}
-
-/** Creates the customer on first order, or updates their aggregates/blank contact fields on a repeat order. */
-async function upsertCustomer(request: CheckoutRequest, breakdown: PriceBreakdown, paymentStatus: OrderPaymentStatus, placedAt: string, customerId?: string): Promise<void> {
-  const email = request.customer.email;
-  const existing = (await findRecords("customers", (record) =>
-    customerId ? record.id === customerId : String(record.values.email ?? "").trim().toLowerCase() === email))[0];
-
-  if (!existing) {
-    await createSystemRecord("customers", {
-      name: request.customer.name,
-      email,
-      phone: request.customer.phone ?? "",
-      address: request.shipping.address,
-      city: request.shipping.city,
-      postalCode: request.shipping.postalCode,
-      country: request.shipping.country,
-      marketingOptIn: request.marketingOptIn ?? false,
-      totalOrders: 1,
-      lifetimeValue: paymentStatus === "paid" ? breakdown.total : 0,
-      firstOrderAt: placedAt,
-      lastOrderAt: placedAt
-    });
-    return;
-  }
-
-  const patch: Partial<Record<string, CmsRecordValue>> = {
-    totalOrders: Number(existing.values.totalOrders ?? 0) + 1,
-    lastOrderAt: placedAt
-  };
-  if (paymentStatus === "paid") {
-    patch.lifetimeValue = Number(existing.values.lifetimeValue ?? 0) + breakdown.total;
-  }
-  if (!String(existing.values.firstOrderAt ?? "").trim()) {
-    patch.firstOrderAt = placedAt;
-  }
-  if (!String(existing.values.phone ?? "").trim() && request.customer.phone) patch.phone = request.customer.phone;
-  if (!String(existing.values.address ?? "").trim() && request.shipping.address) patch.address = request.shipping.address;
-  if (!String(existing.values.city ?? "").trim() && request.shipping.city) patch.city = request.shipping.city;
-  if (!String(existing.values.postalCode ?? "").trim() && request.shipping.postalCode) patch.postalCode = request.shipping.postalCode;
-  if (!String(existing.values.country ?? "").trim() && request.shipping.country) patch.country = request.shipping.country;
-
-  await updateSystemRecord("customers", existing.id, patch);
-}
-
-async function incrementDiscountUsage(discount: ResolvedDiscount | undefined): Promise<void> {
-  if (!discount) return;
-  await updateSystemRecord("discount-codes", discount.record.id, { timesUsed: Number(discount.record.values.timesUsed ?? 0) + 1 });
-}
-
 function attributedCheckout(input: CheckoutRequest, user: AuthUser | null): CheckoutRequest {
   return user?.scope === "shop"
     ? { ...input, customer: { ...input.customer, email: user.email.trim().toLowerCase() } }
@@ -378,11 +354,34 @@ function attributedCheckout(input: CheckoutRequest, user: AuthUser | null): Chec
 }
 
 async function priceCheckout(request: CheckoutRequest) {
-  return resolvePricedCart(request.lines, {
-    discountCode: request.discountCode,
-    shippingMethod: request.shipping.method,
-    country: request.shipping.country
-  });
+  const { lines, discountCode, shipping, acceptedQuote } = request;
+  // Both checkout paths look up an exact replay before preparing a new order.
+  // Never reinterpret a historical billing address as a delivery instruction.
+  const pricing = sitePricing();
+  if ((pricing?.shipping.delivery === true) !== Boolean(request.billing)) {
+    throw new ApiError(409, "fulfillment_changed", "The store’s delivery settings changed. Confirm your address again.");
+  }
+  const destination = { shippingMethod: shipping.method, country: shipping.country };
+  let priced;
+  let discountRemoved = false;
+  try {
+    priced = await resolvePricedCart(lines, { discountCode, ...destination }, pricing);
+  } catch (error) {
+    if (!acceptedQuote || !discountCode || !(error instanceof DiscountRejected)) throw error;
+    // An expired promotion can be removed only after the buyer reviews a fresh quote.
+    priced = await resolvePricedCart(lines, destination, pricing);
+    discountRemoved = true;
+  }
+  if (acceptedQuote) {
+    const snapshot = quoteSnapshot(priced, destination);
+    if (discountRemoved || acceptedQuote.revision !== snapshot.revision || acceptedQuote.currency !== snapshot.currency ||
+        acceptedQuote.totalMinor !== Math.round(snapshot.breakdown.total * 100)) {
+      throw new ApiError(409, "quote_changed", "Review the updated prices before continuing.", {
+        quote: withPayment(snapshot), discountRemoved
+      } satisfies QuoteChangeDetails);
+    }
+  }
+  return priced;
 }
 
 type PricedCheckout = Awaited<ReturnType<typeof priceCheckout>>;
@@ -415,6 +414,13 @@ function orderValues(
     shippingCity: request.shipping.city,
     shippingPostalCode: request.shipping.postalCode,
     shippingCountry: request.shipping.country,
+    ...(request.billing ? {
+      billingName: request.billing.name,
+      billingAddress: request.billing.address,
+      billingCity: request.billing.city,
+      billingPostalCode: request.billing.postalCode,
+      billingCountry: request.billing.country
+    } : {}),
     customerPhone: request.customer.phone ?? "",
     trackingNumber: "",
     notes: request.notes ?? ""
@@ -443,10 +449,9 @@ export async function prepareHostedCheckout(
   const { resolvedLines, discount, breakdown } = priced;
   const currency = priced.currency.toLowerCase();
   const amountMinor = Math.round(breakdown.total * 100);
-  if (!Number.isSafeInteger(amountMinor) || amountMinor < 1) {
-    throw new ApiError(400, "invalid_payment_amount", "Hosted checkout requires a positive total in minor units.");
-  }
+  assertHostedTotal(amountMinor);
   const orderNumber = `${shopConfig.orderNumberPrefix}-${attemptId}`;
+  const preference = checkoutPreference(request, user);
   return {
     amountMinor,
     currency,
@@ -455,15 +460,17 @@ export async function prepareHostedCheckout(
       order: checkoutOrderRow(orderValues(orderNumber, request, priced, user)),
       customer: {
         updateProfile: Boolean(user?.scope === "shop" && user.customerId),
-        marketingOptIn: request.marketingOptIn ?? false
+        marketingOptIn: preference.marketingOptIn ?? false,
+        ...(preference.marketingOptIn !== undefined ? { marketingOptInChanged: true } : {})
       },
       provider: { ...urls, email: request.customer.email },
       ...(discount ? { discount: discount.discount } : {}),
       lowStockThreshold: shopConfig.lowStockThreshold
     },
-    products: resolvedLines.map(({ product, quantity }) => ({
+    products: resolvedLines.map(({ product, quantity, selectedSku }) => ({
       id: product.id,
       slug: product.slug,
+      ...(selectedSku ? { sku: selectedSku } : {}),
       quantity,
       unitAmountMinor: Math.round(product.price * 100),
       currency: product.currency.toLowerCase(),
@@ -473,34 +480,29 @@ export async function prepareHostedCheckout(
   };
 }
 
-/** Retains the existing mock checkout response and record effects. */
-export async function checkout(input: CheckoutRequest, user: AuthUser | null, shared = false): Promise<CheckoutResponse> {
+/** Standalone and project shops have the same guest ownership boundary. */
+export async function checkout(
+  input: CheckoutRequest, user: AuthUser | null, idempotencyKey?: unknown
+): Promise<CheckoutResponse> {
   const request = attributedCheckout(input, user);
-  const priced = await priceCheckout(request);
-  const { resolvedLines, currency, discount, breakdown } = priced;
-
-  const orderNumber = await nextOrderNumber();
-  const charge = await getPaymentProvider().charge({
-    amount: breakdown.total,
-    currency,
-    method: request.paymentMethod,
-    orderNumber,
-    customerEmail: request.customer.email
+  const provider = getPaymentProvider();
+  return simulatedCheckout(request, user, idempotencyKey, async (orderNumber) => {
+    const priced = await priceCheckout(request);
+    const { resolvedLines, currency, discount, breakdown } = priced;
+    const { paymentStatus } = await provider.charge({
+      amount: breakdown.total, currency, method: request.paymentMethod, orderNumber, customerEmail: request.customer.email
+    });
+    const values = {
+      ...orderValues(orderNumber, request, priced, user),
+      status: paymentStatus === "paid" ? "paid" : "pending", paymentStatus, placedAt: new Date().toISOString()
+    };
+    return {
+      values, row: checkoutOrderRow(values), discount, ...checkoutPreference(request, user),
+      lowStockThreshold: shopConfig.lowStockThreshold,
+      products: resolvedLines.map(({ product, quantity, selectedSku }) => ({
+        id: product.id, slug: product.slug, quantity, price: product.price, currency: product.currency,
+        preorder: product.availability === "preorder", ...(selectedSku ? { sku: selectedSku } : {})
+      }))
+    };
   });
-
-  const placedAt = new Date().toISOString();
-  const record = await createSystemRecord("orders", {
-    ...orderValues(orderNumber, request, priced, user),
-    status: charge.paymentStatus === "paid" ? "paid" : "pending",
-    paymentStatus: charge.paymentStatus,
-    placedAt
-  });
-
-  await applyInventory(resolvedLines);
-  if (!shared || user?.customerId) {
-    await upsertCustomer(request, breakdown, charge.paymentStatus, placedAt, user?.customerId);
-  }
-  await incrementDiscountUsage(discount);
-
-  return { order: toOrder(record) };
 }

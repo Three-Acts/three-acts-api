@@ -4,7 +4,7 @@ import type { CheckoutRequest } from "../../contracts/commerce/api-contract.js";
 import type { AuthUser } from "../../domains/auth/index.js";
 import { createProviderRegistry, sitePaymentMethods } from "./registry.js";
 import { createHostedCheckout, getHostedStatus } from "./checkout.js";
-import type { HostedPaymentProvider, HostedSession, HostedSessionRequest } from "./provider.js";
+import type { HostedPaymentProvider, HostedSession, HostedSessionRequest, VerifiedEvent } from "./provider.js";
 import type { AttemptStore, CheckoutAttempt, CheckoutPlan } from "./store.js";
 
 const scope = "tenant/shop";
@@ -39,7 +39,7 @@ function plan(id: string): Promise<CheckoutPlan> {
 
 function fixture({ loseResponse = false }: { loseResponse?: boolean } = {}) {
   let attempt: CheckoutAttempt | null = null;
-  let event: HostedSession | null = null;
+  let event: VerifiedEvent | null = null;
   let providerResult: HostedSession | null = null;
   let time = placed;
   let fingerprint = "original-credential";
@@ -125,7 +125,7 @@ function fixture({ loseResponse = false }: { loseResponse?: boolean } = {}) {
       assert.ok(providerResult);
       return providerResult;
     },
-    event: (value: HostedSession | null) => { event = value; },
+    event: (value: VerifiedEvent | null) => { event = value; },
     timestamp: (value: number) => { time = value; },
     settlements: () => settlements,
     verifiedSession: (value: HostedSession) => { providerResult = value; }
@@ -150,11 +150,28 @@ test("a lost Stripe response retries the reserved facts and uses the same expiry
   assert.equal(f.calls.length, 2);
 });
 
+test("after a lost response the same key cannot silently replace an email choice", async () => {
+  const f = fixture({ loseResponse: true });
+  const optedOut = { ...request, marketingOptInChanged: true, marketingOptIn: false };
+  await assert.rejects(f.checkout.start(optedOut, shopper, key, plan), /Provider response lost/);
+  await assert.rejects(f.checkout.start({ ...optedOut, marketingOptIn: true }, shopper, key, plan), {
+    code: "idempotency_conflict"
+  });
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.current()?.status, "reserved");
+});
+
 test("an abandoned reserved checkout cannot create a new Stripe session after the bounded window", async () => {
   const f = fixture({ loseResponse: true });
   await assert.rejects(f.checkout.start(request, null, key, plan), /Provider response lost/);
   f.timestamp(placed + 10 * 60_000);
-  await assert.rejects(f.checkout.start(request, null, key, plan), { code: "payment_reconciliation_required" });
+  await assert.rejects(f.checkout.start(request, null, key, plan), {
+    code: "payment_reconciliation_required", details: { attemptId: f.calls[0].attemptId }
+  });
+  await assert.rejects(f.checkout.start(request, shopper, key, plan), { code: "idempotency_conflict", details: undefined });
+  await assert.rejects(f.checkout.start({ ...request, notes: "Changed" }, null, key, plan), { code: "idempotency_conflict", details: undefined });
+  const status = await getHostedStatus(f.store, scope, f.calls[0].attemptId, null, key);
+  assert.deepEqual(status.payment, { attemptId: f.calls[0].attemptId, status: "pending" });
   assert.equal(f.calls.length, 1);
 });
 
@@ -202,6 +219,22 @@ test("hosted checkout validates idempotency and accepted payment methods before 
   });
   assert.equal(f.current(), null);
   assert.equal(f.calls.length, 0);
+});
+
+test("credential rotation permits status recovery only for an exact retry by the original buyer", async () => {
+  const f = fixture({ loseResponse: true });
+  await assert.rejects(f.checkout.start(request, shopper, key, plan), /Provider response lost/);
+  const { attemptId } = f.providerSession();
+  f.credentials("replacement");
+  await assert.rejects(f.checkout.start(request, null, key, plan), { code: "idempotency_conflict", details: undefined });
+  await assert.rejects(f.checkout.start({ ...request, notes: "edited" }, shopper, key, plan), {
+    code: "idempotency_conflict", details: undefined
+  });
+  await assert.rejects(f.checkout.start(request, shopper, key, plan), {
+    code: "payment_credentials_changed", details: { attemptId }, message: "Check this payment before trying again."
+  });
+  assert.deepEqual(await getHostedStatus(f.store, scope, attemptId, shopper, key), { payment: { attemptId, status: "pending" } });
+  assert.equal(f.calls.length, 1);
 });
 
 test("old reservations release only after complete provider discovery proves no original session", async () => {
@@ -298,4 +331,86 @@ test("a provider switch cannot discover or release another adapter's reserved ho
   await assert.rejects(switched.reconcile(f.providerSession().attemptId), { code: "payment_mode_changed" });
   assert.equal(f.searches.length, 0);
   assert.equal(f.releaseCount(), 0);
+});
+
+test("guest status projects only paid order lines and current refund facts after binding checks", async () => {
+  const f = fixture();
+  const { payment: { attemptId } } = await f.checkout.start(request, null, key, plan);
+  const status = () => getHostedStatus(f.store, scope, attemptId, null, key, true);
+  const items = [
+    { title: "Brand", quantity: 2, lineTotal: 10 },
+    { title: "Setup", quantity: 1, lineTotal: 4 }
+  ];
+  let reads = 0;
+  f.store.receipt = async () => {
+    reads++;
+    return {
+      customer_email: "private@example.test", shipping_name: "Private",
+      currency: "ZAR", total: 12, subtotal: 14, discount_total: 2, shipping_total: 0, tax_total: 0, item_count: 3,
+      items: JSON.stringify(items.map((line, i) => ({
+        ...line, currency: "ZAR", unitPrice: line.lineTotal / line.quantity, slug: "private-" + i, sku: "PRIVATE"
+      })))
+    };
+  };
+  assert.equal((await status()).payment.receipt, undefined);
+  const session = f.providerSession();
+  const paid = { ...session, status: "paid" as const };
+  const refund = { reference: "re_one", amountMinor: 300, status: "succeeded" as const };
+  const verify = () => f.checkout.verify(Buffer.alloc(0), "fixture");
+  let writes = 0;
+  f.store.recordRefund = async (original, provider, evidence) => {
+    assert.equal(original.reference, session.reference);
+    assert.equal(provider, "stripe");
+    const current = f.current();
+    assert.ok(current);
+    current.refunded_minor = evidence.amountMinor;
+    writes++;
+    return current;
+  };
+  f.event({ ...paid, refund });
+  await assert.rejects(verify(), { code: "payment_mismatch" });
+  assert.equal(f.settlements(), 0);
+  // No browser read or return is needed to settle and replay one original payment.
+  f.event(paid);
+  await verify();
+  await verify();
+  assert.equal(f.settlements(), 1);
+  assert.equal((await getHostedStatus(f.store, scope, attemptId, null, key, false)).payment.receipt, undefined);
+  await assert.rejects(getHostedStatus(f.store, scope, attemptId, shopper, key, true), { code: "checkout_not_found" });
+  await assert.rejects(getHostedStatus(f.store, scope, attemptId, null, otherKey, true), { code: "checkout_not_found" });
+  await assert.rejects(getHostedStatus(f.store, "another/site", attemptId, null, key, true), { code: "checkout_not_found" });
+  assert.equal(reads, 0);
+  const before = (await status()).payment;
+  assert.deepEqual(before.receipt, {
+    items, currency: "ZAR", total: 12, subtotal: 14, discountTotal: 2, shippingTotal: 0, taxTotal: 0
+  });
+  assert.equal(before.refund, undefined);
+  f.event({ ...paid, reference: "cs_another", refund });
+  await assert.rejects(verify(), { code: "payment_mismatch" });
+  f.event({ ...paid, siteKey: "other/shop", refund });
+  await verify();
+  assert.equal(writes, 0);
+  f.event({ ...paid, refund });
+  await verify();
+  assert.equal(writes, 1);
+  assert.deepEqual((await status()).payment, { ...before, refund: { currency: "ZAR", total: 12, refundedTotal: 3 } });
+  assert.equal(f.settlements(), 1);
+  f.store.receipt = async () => { throw new Error("Receipt lookup unavailable"); };
+  assert.equal((await status()).payment.orderNumber, before.orderNumber);
+  assert.equal((await status()).payment.receipt, null);
+});
+
+test("a failed payment and a paid member never get the guest receipt", async () => {
+  for (const user of [null, shopper]) {
+    const f = fixture();
+    const { payment: { attemptId } } = await f.checkout.start(request, user, key, plan);
+    f.event({ ...f.providerSession(), status: user ? "paid" : "failed" });
+    await f.checkout.verify(Buffer.alloc(0), "fixture");
+    let reads = 0;
+    f.store.receipt = async () => { reads++; return null; };
+    const { payment } = await getHostedStatus(f.store, scope, attemptId, user, key, true);
+    assert.equal(payment.receipt, undefined);
+    assert.equal(reads, 0);
+    if (!user) assert.equal(payment.orderNumber, undefined);
+  }
 });
