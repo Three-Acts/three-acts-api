@@ -28,8 +28,10 @@ describe("leadScore — bonuses", () => {
     assert.equal(leadScore(submission({ form: "newsletter", phone: "+27 21 555 0100" })), 20);
   });
 
-  it("adds 5 when consent is true", () => {
-    assert.equal(leadScore(submission({ form: "newsletter", consent: true })), 15);
+  it("adds 5 only for the explicit product marketing choice", () => {
+    assert.equal(leadScore(submission({ form: "newsletter", consent: true })), 10);
+    assert.equal(leadScore(submission({ form: "newsletter", formRevision: "newsletter-v1", consent: true })), 15);
+    assert.equal(leadScore(submission({ form: "contact", formRevision: "contact-v1", consent: true })), 30);
   });
 
   it("adds up to 15 for message length, 1 point per 100 characters", () => {
@@ -52,8 +54,8 @@ describe("leadScore — bonuses", () => {
         consent: true
       })
     );
-    // 60 base + 15 company + 10 phone + 5 message + 5 consent = 95
-    assert.equal(score, 95);
+    // 60 base + 15 company + 10 phone + 5 message.
+    assert.equal(score, 90);
   });
 });
 
@@ -68,7 +70,7 @@ describe("leadScore — clamping", () => {
         consent: true
       })
     );
-    // 60 + 15 + 10 + 15 + 5 = 105, clamped to 100
+    // 60 + 15 + 10 + 15 = 100.
     assert.equal(score, 100);
   });
 

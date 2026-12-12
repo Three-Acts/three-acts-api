@@ -1,7 +1,12 @@
-import { isPermanentRedirectCode } from "../../domains/cms-schema/index.js";
+import { isPermanentRedirectCode, validateArticleRoutes } from "../../domains/cms-schema/index.js";
+import { currentSite } from "../workspaces.js";
 import type { CmsRecord } from "../../domains/cms-schema/index.js";
 
 type RedirectStatusCode = 301 | 302 | 307 | 308;
+
+export function validateReleaseRedirects(articles: CmsRecord[], rules: CmsRecord[]) {
+  validateArticleRoutes(articles, rules, currentSite()?.siteUrl);
+}
 
 type RedirectRule = {
   sourcePath: string;

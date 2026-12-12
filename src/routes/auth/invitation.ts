@@ -29,10 +29,13 @@ function verifiedInvitation(doc: AgencyDocument, token: unknown): Invitation {
 }
 
 /** The link that was opened must still be the current one when the write lands (a resend replaces it). */
-const acceptCurrentLink = (nonce: string): Command<Parameters<typeof acceptInvitation>[2], ReturnType<typeof acceptInvitation>> =>
+const acceptCurrentLink = (nonce: string, verifiedHash?: string): Command<Parameters<typeof acceptInvitation>[2], ReturnType<typeof acceptInvitation>> =>
   (doc, context, input) => {
     const invitation = doc.invitations.find(({ id }) => id === input.invitationId);
     if (!invitation || invitation.nonce !== nonce) throw notFound("This invitation was revoked, replaced by a newer email, or already used.");
+    if (verifiedHash && verifiedHash !== findPersonByEmail(doc, invitation.email)?.passwordHash) {
+      throw new ApiError(401, "invalid_password", "Your password changed. Enter your current password.", { field: "password" });
+    }
     return acceptInvitation(doc, context, input);
   };
 
@@ -72,7 +75,7 @@ export default withApi(["POST"], async (request, response) => {
     input = { invitationId: invitation.id, name: body.name, passwordHash: await hashPassword(password) };
   }
 
-  const { result: person } = await mutateAgency(acceptCurrentLink(invitation.nonce), "invitation", input);
-  const session: Session = issueSession({ id: person.id, email: person.email, name: person.name, scope: "cms" });
+  const { result: person } = await mutateAgency(acceptCurrentLink(invitation.nonce, existing?.passwordHash), "invitation", input);
+  const session: Session = issueSession({ id: person.id, email: person.email, name: person.name, scope: "cms", sessionVersion: person.sessionVersion });
   ok(response, session);
 });

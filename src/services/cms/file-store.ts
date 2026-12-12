@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { collectionRegistry } from "../../domains/cms-schema/registry.js";
 import type { CmsCollection, CmsRecord, ListRecordsOptions, ListRecordsResult, PublishStatus } from "../../domains/cms-schema/index.js";
 import type { SeedCollections } from "../../domains/cms-schema/seed/index.js";
 import { cloneRecord, RecordCollectionEngine } from "./collection-engine.js";
@@ -61,6 +62,7 @@ export class FileDataStore implements CmsDataStore {
   private readonly loadSeed: (() => Promise<SeedCollections> | SeedCollections) | undefined;
   private readonly seedIfMissing: boolean;
   private readonly states = new Map<string, Promise<CollectionState>>();
+  private readonly routeRecords = new Map<string, CmsRecord[]>();
   private readonly writeQueues = new Map<string, Promise<void>>();
 
   constructor(options?: { dir?: string; loadSeed?: () => Promise<SeedCollections> | SeedCollections; seedIfMissing?: boolean }) {
@@ -86,10 +88,18 @@ export class FileDataStore implements CmsDataStore {
     let records: CmsRecord[] | undefined;
     let justSeeded = false;
 
+    // A process may have stopped after staging a private file but before rename.
+    // Only the final collection file counts as committed on restart.
+    if (collection.id === "form-submissions") {
+      await rm(this.filePathFor(collection.id) + ".tmp", { force: true });
+    }
+
     try {
       const raw = await readFile(this.filePathFor(collection.id), "utf8");
       const parsed = JSON.parse(raw) as Partial<StoredFile>;
-      records = Array.isArray(parsed.records) ? parsed.records.map(cloneRecord) : [];
+      // Retain private bytes for the protected read path when restoring the local store.
+      const rows = Array.isArray(parsed.records) ? parsed.records : [];
+      records = collection.id === "form-submissions" ? rows : rows.map(cloneRecord);
     } catch (error) {
       if (!isEnoent(error)) {
         throw error;
@@ -108,9 +118,10 @@ export class FileDataStore implements CmsDataStore {
     }
 
     const liveRecords = records;
+    if (collection.id === "articles" || collection.id === "redirect-rules") this.routeRecords.set(collection.id, liveRecords);
     const engine = new RecordCollectionEngine(collection, liveRecords, () => {
       this.queuePersist(collection.id, liveRecords);
-    });
+    }, (id) => this.routeRecords.get(id));
 
     // Write the freshly seeded file to disk right away (not only on the next
     // mutation), so a read-only session against a brand new CMS_DATA_DIR
@@ -137,14 +148,44 @@ export class FileDataStore implements CmsDataStore {
     const filePath = this.filePathFor(collectionId);
     const tmpPath = `${filePath}.tmp`;
     const payload: StoredFile = { collectionId, records };
+    if (collectionId === "form-submissions") {
+      try {
+        await writeFile(tmpPath, JSON.stringify(payload), { flag: "wx", mode: 0o600, flush: true });
+        await rename(tmpPath, filePath);
+      } finally {
+        await rm(tmpPath, { force: true });
+      }
+      return;
+    }
     await writeFile(tmpPath, JSON.stringify(payload, null, 2), "utf8");
     await rename(tmpPath, filePath);
   }
 
   /** Runs a mutation against the collection's engine, then waits for the resulting file write to land (or settle) before resolving. */
   private async mutate<TResult>(collection: CmsCollection, run: (engine: RecordCollectionEngine) => TResult): Promise<TResult> {
-    const { engine } = await this.loadState(collection);
-    const result = run(engine);
+    const state = await this.loadState(collection);
+    if (collection.id === "articles" || collection.id === "redirect-rules") {
+      const other = collection.id === "articles" ? "redirect-rules" : "articles";
+      await this.loadState(collectionRegistry.find(({ id }) => id === other)!);
+    }
+    if (["form-submissions", "orders", "products", "discount-codes", "customers", ".simulated-checkouts"].includes(collection.id)) {
+      // Retry checks and downloads must see only committed writes. Keep a
+      // failed file write out of the in-memory state as well, so simulation
+      // can roll back the other collections without a phantom receipt.
+      const previous = this.writeQueues.get(collection.id) ?? Promise.resolve();
+      const next = previous.then(async () => {
+        const records = state.records.map((record) => ({ ...record }));
+        const engine = new RecordCollectionEngine(collection, records);
+        const result = run(engine);
+        await this.writeFile(collection.id, records);
+        state.records = records;
+        state.engine = engine;
+        return result;
+      });
+      this.writeQueues.set(collection.id, next.then(() => {}, () => {}));
+      return next;
+    }
+    const result = run(state.engine);
     await (this.writeQueues.get(collection.id) ?? Promise.resolve());
     return result;
   }
@@ -159,7 +200,7 @@ export class FileDataStore implements CmsDataStore {
     return engine.listLive(options);
   }
 
-  async countRecords(collection: CmsCollection, filter?: { publishStatus?: PublishStatus }): Promise<number> {
+  async countRecords(collection: CmsCollection, filter?: { publishStatus?: PublishStatus; unread?: true }): Promise<number> {
     const { engine } = await this.loadState(collection);
     return engine.count(filter);
   }
@@ -167,6 +208,15 @@ export class FileDataStore implements CmsDataStore {
   async getRecord(collection: CmsCollection, recordId: string): Promise<CmsRecord | null> {
     const { engine } = await this.loadState(collection);
     return engine.get(recordId);
+  }
+
+  async markSubmissionRead(collection: CmsCollection, recordId: string) {
+    return this.mutate(collection, (engine) => engine.markSubmissionRead(recordId));
+  }
+
+  async getSubmissionBrief(collection: CmsCollection, recordId: string) {
+    const { engine } = await this.loadState(collection);
+    return engine.getSubmissionBrief(recordId);
   }
 
   async insertRecords(

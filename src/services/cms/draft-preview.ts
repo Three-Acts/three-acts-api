@@ -18,14 +18,21 @@ const rendering = new Set<string>();
 
 type Target = { collectionId: string; recordId: string };
 type Selection = { target?: Target; path?: string };
-type PreviewLabel = { label: string; kind: "page" | "cms"; publishStatus: CmsRecord["publishStatus"] };
+type PreviewLabel = { label: string; publishStatus: CmsRecord["publishStatus"] } & (
+  { kind: "page" } | { kind: "cms"; collectionId: string; collectionLabel: string }
+);
 
 function previewLabel(collection: CmsCollection, row: CmsRecord): PreviewLabel {
   const page = collection.id === "page-settings";
   const value = row.values[collection.titleField ?? "name"] || row.values.name || row.values.title;
   // Labels follow Source's record name, never the search result or social title.
   const label = typeof value === "string" ? value.trim().slice(0, 512) : "";
-  return { label: label || (page ? "Untitled page" : "Untitled"), kind: page ? "page" : "cms", publishStatus: row.publishStatus };
+  const publishStatus = row.publishStatus;
+  if (page) return { kind: "page", label: label || "Untitled page", publishStatus };
+  return {
+    kind: "cms", label: label || "Untitled", publishStatus,
+    collectionId: collection.id, collectionLabel: collection.label
+  };
 }
 
 function invalid(): never {
@@ -100,6 +107,7 @@ async function snapshot(editor: AuthUser, selected: Selection, signal: AbortSign
   if (selected.target && !target && selected.path === undefined) missing();
   const store = getDataStore();
   const collections: Record<string, CmsRecord[]> = {};
+  let faqBaseline: CmsRecord | undefined;
   const labels = new Map<string, Map<string, PreviewLabel>>();
   let scanned = 0;
   let bytes = 0;
@@ -122,18 +130,37 @@ async function snapshot(editor: AuthUser, selected: Selection, signal: AbortSign
         seen.add(row.id);
         if (row.publishStatus !== "published" && row.publishStatus !== "draft" && row.publishStatus !== "queued_to_publish" &&
             !(row.publishStatus === "not_published" && target?.collectionId === collection.id && row.id === target.recordId)) continue;
-        const record = buildRecord(collection, row);
+        let record: CmsRecord;
+        if (collection.id === "faqs") {
+          // Fallback must use the same scoped, declared fields as the public
+          // website. Only the explicitly selected FAQ can expose working text.
+          const live = row.publishStatus !== "not_published" && row.liveValues
+            ? buildRecord(collection, { ...row, values: row.liveValues }, "published")
+            : undefined;
+          if (target?.collectionId === collection.id && target.recordId === row.id) {
+            record = buildRecord(collection, row);
+            if (row.publishStatus !== "published") faqBaseline = live;
+          } else {
+            if (!live) continue;
+            record = live;
+          }
+        } else {
+          record = buildRecord(collection, row);
+        }
         bytes += Buffer.byteLength(JSON.stringify(record));
         if (bytes > maxJsonBytes) tooLarge();
         rows.push(record);
       }
     } while (seen.size < total);
     scanned += seen.size;
-    if (target?.collectionId === collection.id && !rows.some(({ id }) => id === target.recordId)) missing();
     collections[collection.id] = rows;
     labels.set(collection.id, new Map(rows.map(row => [row.id, previewLabel(collection, row)])));
   }
-  const body = JSON.stringify({ workspace, site, features, target, path: selected.path, collections });
+  // The original editor record can disappear while navigating in preview.
+  // Keep an explicit page usable without forwarding a stale target to Web.
+  const available = target && labels.get(target.collectionId)?.has(target.recordId) ? target : undefined;
+  if (target && !available && selected.path === undefined) missing();
+  const body = JSON.stringify({ workspace, site, features, target: available, path: selected.path, collections, faqBaseline });
   if (Buffer.byteLength(body) > maxJsonBytes) tooLarge();
   return { body, labels };
 }

@@ -110,6 +110,20 @@ test("an imported update keeps a queued page queued and publishes nothing", asyn
   assert.equal(updated.values.metaTitle, "Queued and changed");
 });
 
+test("the authenticated import route recovers a submission receipt without sending the rows again", async (t) => {
+  setup(t);
+  const restore = { id: "ad900cdf-cfb4-4a31-b72c-1e5f5bce80d9", count: 1 };
+  const rows = [{ submittedBy: "Visitor", email: "visitor@example.test", phone: "+27 11 7654321", form: "contact" }];
+  const create = await post<CmsRecord[]>("form-submissions", { rows, restore });
+  assert.equal(create.status, 200);
+  assert.ok(create.body?.ok);
+  const check = await post<CmsRecord[]>("form-submissions", { rows: [], restore: { ...restore, checkOnly: true } });
+  assert.deepEqual(check.body, create.body);
+  const replay = await post<CmsRecord[]>("form-submissions", { rows, restore });
+  assert.deepEqual(replay.body, create.body);
+  assert.equal((await post("form-submissions", { rows, restore, match: "email" })).status, 400);
+});
+
 test("the import route updates with `match` and skips with `onExisting`", async (t) => {
   setup(t);
   const updated = await post<ImportUpdateResult>("page-settings", { rows: [{ pagePath: "/about", metaTitle: "From the route" }], match: "pagePath" });

@@ -1,10 +1,11 @@
 import { requireFeature } from "../features.js";
 import { timingSafeEqual } from "node:crypto";
-import { CmsError, type CmsRecordValue } from "../../domains/cms-schema/index.js";
+import { CmsError, collectionRegistry, type CmsRecordValue } from "../../domains/cms-schema/index.js";
 import type { AuthScope, AuthUser, Session, SignInRequest, SignUpInput, UpdateAccountRequest } from "../../domains/auth/index.js";
 import { hashPassword, verifyPassword } from "../../domains/auth/server/index.js";
 import { toCustomer, type Customer } from "../../domains/ecommerce/index.js";
 import { createSystemRecord, findRecords, getRecord, updateSystemRecord } from "../cms/service.js";
+import { getDataStore } from "../cms/resolve-store.js";
 import { getAuthSecret, getCmsAuthMode, getCmsEditors, shopOpenPasswords } from "./config.js";
 import { getIdentityStore } from "./identity-store.js";
 import { canSignIn, findPersonByEmail } from "../../domains/agency/index.js";
@@ -46,8 +47,8 @@ function validateSignUpInput(input: SignUpInput): ValidatedSignUp {
 
 /**
  * Supabase workspaces create the customer and credential in one transaction.
- * Local demo and legacy stores also support attaching a credential to an existing
- * guest customer record.
+ * A matching contact isn't proof of ownership. People can invite an existing
+ * contact to set a password through a single-use link sent to that address.
  */
 export async function signUp(input: SignUpInput): Promise<Session> {
   const { name, email, password, marketingOptIn } = validateSignUpInput(input);
@@ -57,12 +58,11 @@ export async function signUp(input: SignUpInput): Promise<Session> {
     // Validate that the API can issue a session before writing the account.
     getAuthSecret();
   }
-  const shared = Boolean(sharedShopBinding());
-  const user = await withProjectShopData(() => registerShopper({ name, email, password, marketingOptIn }, shared));
+  const user = await withProjectShopData(() => registerShopper({ name, email, password, marketingOptIn }));
   return issueSession(user);
 }
 
-async function registerShopper({ name, email, password, marketingOptIn }: ValidatedSignUp, shared: boolean): Promise<AuthUser> {
+async function registerShopper({ name, email, password, marketingOptIn }: ValidatedSignUp): Promise<AuthUser> {
   const identityStore = getIdentityStore();
   if (identityStore.registerCustomer) {
     const passwordHash = await hashPassword(password);
@@ -80,20 +80,16 @@ async function registerShopper({ name, email, password, marketingOptIn }: Valida
   }
 
   const matchingCustomers = await findRecords("customers", (record) => normalizeEmail(record.values.email) === email);
-  const existingCustomer = matchingCustomers[0];
-  if (shared && (existingCustomer || (await findRecords("orders", (record) => !record.values.shopOwnershipRequired && normalizeEmail(record.values.customerEmail) === email)).length)) {
+  // Match the database registration guard even if commerce was switched off.
+  // An auth-only site cannot expose orders but may still have legacy history.
+  const orders = collectionRegistry.find(({ id }) => id === "orders")!;
+  const { records } = await getDataStore().listRecords(orders, {});
+  if (matchingCustomers.length || records.some(({ values }) => !values.shopOwnershipRequired && normalizeEmail(values.customerEmail) === email)) {
     throw new CmsError("conflict", "This email already has an account or customer activity.");
   }
   const passwordHash = await hashPassword(password);
 
-  let customerId: string;
-  if (existingCustomer) {
-    customerId = existingCustomer.id;
-    await updateSystemRecord("customers", existingCustomer.id, { name, marketingOptIn });
-  } else {
-    const created = await createSystemRecord("customers", { name, email, marketingOptIn });
-    customerId = created.id;
-  }
+  const { id: customerId } = await createSystemRecord("customers", { name, email, marketingOptIn });
 
   const identity = await identityStore.create({ email, passwordHash, customerId });
   return { id: `customer:${customerId}`, email, name, scope: "shop", customerId, sessionVersion: identity.sessionVersion };
@@ -121,7 +117,7 @@ async function signInAgency(email: string, password: string): Promise<Session> {
     throw unauthorized();
   }
   await touchPerson(doc, person.id);
-  return issueSession({ id: person.id, email: person.email, name: person.name, scope: "cms" });
+  return issueSession({ id: person.id, email: person.email, name: person.name, scope: "cms", sessionVersion: person.sessionVersion });
 }
 
 async function signInCms(email: string, password: string): Promise<Session> {
@@ -166,7 +162,7 @@ async function verifyShopper(email: string, password: string, allowOpenPasswords
   }
 
   if (!identity) {
-    if (!allowOpenPasswords) throw unauthorized();
+    if (!allowOpenPasswords || identityStore.registerCustomer) throw unauthorized();
     const matchingCustomers = await findRecords("customers", (record) => normalizeEmail(record.values.email) === email);
     const customer = matchingCustomers[0];
     if (!customer) {
@@ -185,12 +181,8 @@ async function verifyShopper(email: string, password: string, allowOpenPasswords
       throw unauthorized();
     }
   } else {
-    if (!allowOpenPasswords) {
-      throw unauthorized();
-    }
-    const passwordHash = await hashPassword(password);
-    identity = await identityStore.replacePassword(identity, passwordHash);
-    if (!identity) throw unauthorized();
+    // Even local demo shortcuts must not bypass a pending invitation.
+    throw unauthorized();
   }
 
   const customerRecord = await getRecord("customers", identity.customerId);
@@ -247,6 +239,9 @@ export async function updateAccount(user: AuthUser, patch: UpdateAccountRequest)
       continue;
     }
     const raw = source[key];
+    if (key === "marketingOptIn" && typeof raw !== "boolean") {
+      throw new CmsError("validation", "Choose whether to receive marketing emails.");
+    }
     values[key] = key === "marketingOptIn" ? raw === true : typeof raw === "string" ? raw : "";
   }
 

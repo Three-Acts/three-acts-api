@@ -69,6 +69,7 @@ requireFields("orders", [
   "customerName",
   "status",
   "paymentStatus",
+  "refundedTotal",
   "paymentMethod",
   "itemCount",
   "items",
@@ -85,6 +86,11 @@ requireFields("orders", [
   "trackingNumber",
   "shippingName",
   "shippingAddress",
+  "billingName",
+  "billingAddress",
+  "billingCity",
+  "billingPostalCode",
+  "billingCountry",
   "shippingPostalCode"
 ]);
 
@@ -226,6 +232,7 @@ export function toOrder(record: CmsRecord): Order {
     customerName: stringValue(v.customerName),
     status: enumValue(v.status, orderStatusValues, "pending"),
     paymentStatus: enumValue(v.paymentStatus, paymentStatusValues, "awaiting"),
+    ...(numberValue(v.refundedTotal) > 0 ? { refundedTotal: numberValue(v.refundedTotal) } : {}),
     paymentMethod: enumValue(v.paymentMethod, paymentMethodValues, "card"),
     items,
     currency: stringValue(v.currency) || shopConfig.currency,
@@ -244,6 +251,15 @@ export function toOrder(record: CmsRecord): Order {
     shippingCity: stringValue(v.shippingCity),
     shippingPostalCode: stringValue(v.shippingPostalCode),
     shippingCountry: stringValue(v.shippingCountry),
+    ...(stringValue(v.billingName) ? {
+      billing: {
+        name: stringValue(v.billingName),
+        address: stringValue(v.billingAddress),
+        city: stringValue(v.billingCity),
+        postalCode: stringValue(v.billingPostalCode),
+        country: stringValue(v.billingCountry)
+      }
+    } : {}),
     trackingNumber: stringValue(v.trackingNumber)
   };
 }

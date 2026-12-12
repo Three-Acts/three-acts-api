@@ -218,6 +218,28 @@ describe("shop seed — orders, customers and discounts agree", () => {
   const orders = records("orders");
   const codes = new Map(records("discount-codes").map((r) => [String(r.values.code), r]));
 
+  it("WELCOME10 is a general discount for both new and returning shoppers", () => {
+    const rule = codes.get("WELCOME10")?.values;
+    assert.ok(rule);
+    assert.equal(rule.description, "General 10% discount on merchandise.");
+    assert.equal(rule.discountType, "percentage");
+    assert.equal(rule.amount, 10);
+    assert.equal(rule.minimumSubtotal, 0);
+    assert.equal(rule.usageLimit, 0);
+    assert.equal(rule.active, true);
+
+    const seen = new Set<CmsRecordValue>();
+    const redemptions = new Set<string>();
+    for (const { values } of [...orders].sort((a, b) => String(a.values.placedAt).localeCompare(String(b.values.placedAt)))) {
+      if (values.discountCode === rule.code && values.paymentStatus === "paid") {
+        assert.equal(cents(values.discountTotal), Math.round(cents(values.subtotal) / 10));
+        redemptions.add(seen.has(values.customerEmail) ? "returning" : "new");
+      }
+      seen.add(values.customerEmail);
+    }
+    assert.deepEqual(redemptions, new Set(["new", "returning"]));
+  });
+
   it("order money adds up to the cent, with tax and shipping always $0 — every product is a digital download", () => {
     for (const r of orders) {
       const v = r.values;

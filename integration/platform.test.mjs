@@ -122,7 +122,7 @@ test("packaged SDK and Source use one real HTTP API across workspaces and sites"
     await assert.rejects(editor(workspacePath + "/projects", jsonPost(project)), fromApi(403, "forbidden"));
     const created = await owner(workspacePath + "/projects", jsonPost(project));
     assert.deepEqual(created.projects.find(({ key }) => key === project.slug), {
-      key: project.slug, name: project.name, legacy: false
+      key: project.slug, name: project.name, legacy: false, sharing: true
     });
     const projectPath = workspacePath + "/projects/" + project.slug;
     await owner(projectPath, { method: "PATCH", body: JSON.stringify({ name: "Commerce project" }) });

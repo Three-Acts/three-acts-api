@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildRevision, publicationFeatureDigest, verificationOrigin, verifiedLiveSince } from "./revision.js";
+import { buildRevision, inspectPublication, publicationFeatureDigest, verificationOrigin, verifiedLiveSince } from "./revision.js";
 import { getLiveDeploymentCreatedAt, getDeploymentStatus } from "../vercel.js";
 
 const marker = {
@@ -11,6 +11,21 @@ const marker = {
 const expected = buildRevision(marker);
 const id = "dpl_one";
 const when = "2026-12-12T01:00:00.000Z";
+
+test("a canonical-only change requires rebuilding without declaring a failed deployment", async (t) => {
+  const previous = process.env;
+  process.env = { PUBLISH_VERIFY_ORIGIN: "https://shop.example" };
+  t.after(() => { process.env = previous; });
+  const current = { ...marker, canonicalOrigin: "https://shop.example" };
+  const stale = { ...marker, canonicalOrigin: "https://old.example" };
+  const check = (served: unknown) => inspectPublication(id, buildRevision(current), async () => current, async () => when, async () => served);
+  assert.notEqual(buildRevision(stale), buildRevision(current));
+  assert.deepEqual(await check(stale), { rebuildCanonical: current.canonicalOrigin });
+  assert.deepEqual(await check(marker), { rebuildCanonical: current.canonicalOrigin });
+  assert.equal(await check({ ...stale, revision: "different" }), undefined);
+  assert.equal(await verifiedLiveSince(id, buildRevision(current), async () => current, async () => when, async () => stale), undefined);
+  assert.deepEqual(await check(current), { since: when });
+});
 
 test("the canonical feature digest distinguishes an editorial build from account and forms builds", () => {
   assert.equal(publicationFeatureDigest(["auth", "forms"]), marker.featureDigest);

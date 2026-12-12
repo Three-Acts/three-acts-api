@@ -51,5 +51,13 @@ export type ShopPricing = {
   currency: string;
   vatRate: number;
   pricesIncludeVat: boolean;
-  shipping: { domesticCountry: string; domestic: number; international: number; collection: number; freeOverInclVat: number };
+  shipping: {
+    domesticCountry: string;
+    defaultCountry?: string | null;
+    delivery?: boolean;
+    domestic: number;
+    international: number;
+    collection: number;
+    freeOverInclVat: number;
+  };
 };

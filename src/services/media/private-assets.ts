@@ -73,7 +73,12 @@ export function readPrivateAssetUpload(body: unknown) {
 function privatePage(assets: PrivateAsset[]): PrivateAssetPage {
   const shown = assets.slice(0, pageSize);
   const nextCursor = assets.length > pageSize ? shown.at(-1)?.id : undefined;
-  return { available: true, assets: shown, ...(nextCursor ? { nextCursor } : {}) };
+  return {
+    available: true,
+    assets: shown,
+    downloadAccess: agencyEnabled() || isHosted() ? "administrators" : "editors",
+    ...(nextCursor ? { nextCursor } : {})
+  };
 }
 
 function missingFile() {

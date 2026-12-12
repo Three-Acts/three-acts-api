@@ -8,7 +8,7 @@
  * idempotently, and so a from-scratch full schema and a snapshot diff can
  * emit byte-identical constraint SQL for the same collection.
  */
-import { columnsForCollection, columnForField, hasPublishWorkflow, isUniqueField, publishStatuses, systemColumnsFor, type CmsCollection, type CmsField } from "../../src/domains/cms-schema/index.js";
+import { collectionRegistry, columnsForCollection, columnForField, hasPublishWorkflow, isUniqueField, publishStatuses, systemColumnsFor, type CmsCollection, type CmsField } from "../../src/domains/cms-schema/index.js";
 import { customFormIdMaxLength, customFormIdPattern } from "../../src/contracts/forms/models.js";
 
 export function sqlColumnType(field: CmsField): string {
@@ -304,5 +304,23 @@ const schemaHeader = [
 /** Idempotent collection schema with server-only table access. */
 export function fullSchemaSql(registry: readonly CmsCollection[]): string {
   const tables = registry.map(tableBlockSql).join("\n\n");
-  return `${schemaHeader}\n${tables}\n`;
+  // Extensions may refer forward to one another. Install both ends only
+  // after every table exists, using the same guards as built-in collections.
+  const targets = new Map([...collectionRegistry, ...registry].map(({ id, tableName }) => [id, tableName]));
+  const guards: string[] = [];
+  for (const source of registry) {
+    for (const field of source.fields) {
+      if (field.type !== "reference") continue;
+      const target = targets.get(field.collectionId);
+      if (!target) continue;
+      const args = [source.tableName, target, columnForField(source, field), field.key].map(sqlStringLiteral);
+      guards.push(`    perform public.cms_guard_reference(${args.join(", ")}, ${field.cardinality === "multiple"});`);
+    }
+  }
+  const links = guards.length ? [
+    "", "do $$ begin",
+    "  if to_regprocedure('public.cms_guard_reference(text,text,text,text,boolean)') is not null then",
+    ...guards, "  end if;", "end $$;", ""
+  ].join("\n") : "";
+  return `${schemaHeader}\n${tables}\n${links}`;
 }

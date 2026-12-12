@@ -103,7 +103,7 @@ export function authenticate(request: VercelRequest): AuthUser | null {
 export function cmsPerson(doc: AgencyDocument, user: AuthUser | null): Person | null {
   if (!user || user.scope !== "cms") return null;
   const person = findPerson(doc, user.id);
-  if (!person || person.email !== user.email.trim().toLowerCase() || !canSignIn(doc, person.id)) return null;
+  if (!person || user.sessionVersion !== person.sessionVersion || person.email !== user.email.trim().toLowerCase() || !canSignIn(doc, person.id)) return null;
   return person;
 }
 

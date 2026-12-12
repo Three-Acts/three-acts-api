@@ -1,3 +1,5 @@
+import type { InquiryBriefDownload } from "../../contracts/forms/models.js";
+import { effectiveInventory } from "../../contracts/commerce/presentation.js";
 import { collectionRegistry, type CmsCollection, type CmsRecord, type CmsRecordValue, type ListRecordsOptions, type ListRecordsResult, type PublishStatus } from "../../domains/cms-schema/index.js";
 
 /**
@@ -20,12 +22,23 @@ import { collectionRegistry, type CmsCollection, type CmsRecord, type CmsRecordV
  */
 export type UpdateRecordOptions = { liveValuesPatch?: Record<string, CmsRecordValue> };
 
+/** Project both counts from one read, without exposing any working fields. */
+export function publicSnapshot(collection: CmsCollection, record: CmsRecord): CmsRecord {
+  const { liveValues, id, createdAt, modifiedAt, publishStatus } = record;
+  const values = { ...liveValues };
+  if (collection.id === "products" && (values.availability === "in_stock" || values.availability === "low_stock")) {
+    values.inventory = effectiveInventory(values.inventory, record.values.inventory);
+    if (values.inventory === 0) values.availability = "out_of_stock";
+  }
+  return { id, createdAt, modifiedAt, publishStatus, values };
+}
+
 /** A stored file waiting to be deleted once a publish made after `requestedAt` is live. */
 /** A stored file to delete: when its asset was deleted, and when the first publish after that started. */
 export type QueuedFileDeletion = { url: string; requestedAt: string; publishedAt?: string };
 
 /** Which entries `listFileDeletions` returns: those published by a time (all when unset), at most `limit`. */
-export type FileDeletionQuery = { publishedBy?: string; limit?: number };
+export type FileDeletionQuery = { publishedBy?: string; limit?: number; url?: string };
 
 /** Oldest first: by publish, then by request. */
 export function byPublishThenRequest(a: QueuedFileDeletion, b: QueuedFileDeletion): number {
@@ -34,10 +47,10 @@ export function byPublishThenRequest(a: QueuedFileDeletion, b: QueuedFileDeletio
 }
 
 /** `listFileDeletions` over entries held in memory or a file. */
-export function selectFileDeletions(entries: QueuedFileDeletion[], { limit, publishedBy }: FileDeletionQuery = {}): QueuedFileDeletion[] {
+export function selectFileDeletions(entries: QueuedFileDeletion[], { limit, publishedBy, url }: FileDeletionQuery = {}): QueuedFileDeletion[] {
   const by = publishedBy === undefined ? undefined : Date.parse(publishedBy);
   const selected = by === undefined ? entries : entries.filter(({ publishedAt }) => publishedAt !== undefined && Date.parse(publishedAt) <= by);
-  return [...selected].sort(byPublishThenRequest).slice(0, limit);
+  return selected.filter((entry) => url === undefined || entry.url === url).sort(byPublishThenRequest).slice(0, limit);
 }
 
 /** Marks entries requested by `publishedAt` and not yet published. */
@@ -47,7 +60,7 @@ export function markPublished(entries: QueuedFileDeletion[], publishedAt: string
 }
 
 /** A row to insert. `createdAt` defaults to now. */
-export type NewRecordRow = { id?: string; publishStatus: PublishStatus; values: Record<string, CmsRecordValue>; createdAt?: string };
+export type NewRecordRow = { id?: string; publishStatus: PublishStatus; values: Record<string, CmsRecordValue>; createdAt?: string; briefData?: string };
 
 /** Table names come from the site registry. Include empty queues to catch newly queued rows. */
 export type PublicationQueues = Record<string, { id: string; modifiedAt: string }[]>;
@@ -67,9 +80,16 @@ export interface CmsDataStore {
    */
   listLiveRecords?(collection: CmsCollection, options: ListRecordsOptions): Promise<ListRecordsResult>;
 
-  countRecords(collection: CmsCollection, filter?: { publishStatus?: PublishStatus }): Promise<number>;
+  countRecords(collection: CmsCollection, filter?: { publishStatus?: PublishStatus; unread?: true }): Promise<number>;
 
   getRecord(collection: CmsCollection, recordId: string): Promise<CmsRecord | null>;
+  /** Bounded receipt lookup for submission imports on remote stores. */
+  recordsByIds?(collection: CmsCollection, ids: string[]): Promise<CmsRecord[]>;
+
+  /** Private data is deliberately outside the CMS values and normal read projections. */
+  getSubmissionBrief(collection: CmsCollection, recordId: string): Promise<InquiryBriefDownload | null>;
+  /** Change only the shared acknowledgement, even if a form has been retired. */
+  markSubmissionRead(collection: CmsCollection, recordId: string): Promise<CmsRecord | null>;
 
   /** The store owns ids and timestamps for new rows; a row may give its creation date (a restored submission). */
   insertRecords(collection: CmsCollection, rows: NewRecordRow[]): Promise<CmsRecord[]>;

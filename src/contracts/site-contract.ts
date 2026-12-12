@@ -6,6 +6,8 @@ export const LEGACY_SITE_FEATURES = ["auth", "commerce", "forms", "order-history
 
 export type SiteFeaturesResponse = {
   features: SiteFeature[];
+  /** Reader-only source of the published journal, including authors and categories. */
+  journalSource?: string;
   operations?: boolean;
   managesShopAccounts?: boolean;
   managesAnalytics?: boolean;

@@ -15,7 +15,7 @@ import {
 } from "../../domains/cms-schema/index.js";
 import { ApiError } from "../http.js";
 import { projectHookReady, stagingDestination, productionDestination } from "./targets.js";
-import { currentPublicationLive } from "./revision.js";
+import { currentPublication } from "./revision.js";
 import { countPublishedContent } from "../cms/service.js";
 import { deployHookConfigured, vercelProject, vercelRequest, type VercelFailure } from "../vercel.js";
 
@@ -74,9 +74,17 @@ function requireProject(): { projectId: string } {
 }
 
 /** The project's production domains. Domains for a git branch or a custom environment are left alone. */
-async function listProjectDomains(projectId: string): Promise<VercelProjectDomain[]> {
-  const { domains } = await vercel<{ domains?: VercelProjectDomain[] }>(`/v9/projects/${encodeURIComponent(projectId)}/domains`, { params: { limit: "100" } });
-  return (domains ?? []).filter((domain) => !domain.gitBranch && !domain.customEnvironmentId);
+async function listProjectDomains(projectId: string, retired?: string): Promise<VercelProjectDomain[]> {
+  const { domains, pagination } = await vercel<{ domains?: VercelProjectDomain[]; pagination?: { next?: number | null } }>(
+    `/v9/projects/${encodeURIComponent(projectId)}/domains`, { params: { limit: "100" } });
+  if (!Array.isArray(domains) || domains.some((domain) => !domain?.name || typeof domain.name !== "string")) {
+    throw new CmsError("unavailable", "The hosting domain list couldn’t be confirmed.");
+  }
+  // An incomplete list, including a branch alias filtered out below, cannot prove absence.
+  if (retired && (pagination?.next != null || domains.length >= 100 || domains.some(({ name }) => name.toLowerCase() === retired))) {
+    throw new CmsError("validation", "The domain may still be connected. Check hosting before clearing the address.");
+  }
+  return domains.filter((domain) => !domain.gitBranch && !domain.customEnvironmentId);
 }
 
 async function toSiteDomain(domain: VercelProjectDomain, projectId: string, primary: string | null, now: number): Promise<SiteDomain> {
@@ -134,19 +142,19 @@ export async function requireDestination(target: PublishTarget): Promise<string>
   return address;
 }
 
-export async function getPublishing(now = Date.now()): Promise<SitePublishing> {
+export async function getPublishing(now = Date.now(), retired?: string): Promise<SitePublishing> {
   const rebuild = deployHookConfigured();
-  const project = vercelProject();
+  const project = retired ? requireProject() : vercelProject();
   if (!project) {
     const stagingUrl = await stagingAddress();
     return {
       connected: false, rebuild, stagingUrl, status: "none", lastPublish: null, domains: [],
-      ...(stagingUrl ? { destinations: { staging: stagingUrl, production: null } } : {})
+      ...(stagingUrl ? { prepareDeployment: true, destinations: { staging: stagingUrl, production: null } } : {})
     };
   }
 
   const [all, deployments, content, stagingUrl] = await Promise.all([
-    listProjectDomains(project.projectId),
+    listProjectDomains(project.projectId, retired),
     vercel<{ deployments?: VercelDeployment[] }>("/v6/deployments", { params: { projectId: project.projectId, target: "production", limit: "20" } }),
     countPublishedContent(),
     stagingAddress()
@@ -155,11 +163,14 @@ export async function getPublishing(now = Date.now()): Promise<SitePublishing> {
   const domains = await customDomains(all, project.projectId, now);
   const builds = (deployments.deployments ?? []).map((deployment) => ({ ...deployment, state: (deployment.readyState ?? deployment.state ?? "unknown").toUpperCase() as SiteDeployState }));
   const candidate = builds.find(({ state, ready }) => state === "READY" && ready);
-  const live = candidate && await currentPublicationLive(candidate.uid) ? candidate : undefined;
+  const publication = await currentPublication(candidate?.uid);
+  const live = publication.live ? candidate : undefined;
   const status = stagingStatus(builds);
 
   return {
     connected: true,
+    prepareDeployment: true,
+    ...(publication.rebuildCanonical ? { rebuildCanonical: publication.rebuildCanonical } : {}),
     rebuild,
     stagingUrl: stagingUrl ?? (staging ? `https://${staging.name}` : null),
     destinations: { staging: stagingUrl, production: productionDestination(domains) },
@@ -212,5 +223,5 @@ export async function removeDomain(name: string): Promise<SitePublishing> {
   const domains = await findCustomDomain(projectId, name);
   for (const change of removalChanges(links(domains, Date.now()), name)) await setRedirect(projectId, change.name, change.redirect);
   await vercel(`/v9/projects/${encodeURIComponent(projectId)}/domains/${encodeURIComponent(name)}`, { method: "DELETE" }, name);
-  return getPublishing();
+  return getPublishing(Date.now(), name);
 }

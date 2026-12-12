@@ -1,4 +1,5 @@
-import type { CmsCollection, CmsField, PublishStatus, RecordSource } from "./types.js";
+import type { CmsCollection, CmsField, CmsRecordValue, PublishStatus, RecordSource } from "./types.js";
+import { discountCodeKey } from "./discounts.js";
 
 /** snake_case for camelCase keys: heroImage -> hero_image. */
 export function toSnakeCase(value: string): string {
@@ -32,6 +33,11 @@ export function isUniqueField(field: CmsField): boolean {
     return field.unique;
   }
   return field.type === "slug";
+}
+
+/** Compare legacy codes using the same key as a newly imported or edited value. */
+export function uniqueFieldValue(field: CmsField, value: CmsRecordValue): CmsRecordValue {
+  return field.type === "text" && field.commerce === "discount-code" ? discountCodeKey(value) : value;
 }
 
 /** Only `editorial` (or default-mode) collections carry a publish workflow; `data`/`readonly` collections never queue or publish. */

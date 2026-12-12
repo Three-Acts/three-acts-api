@@ -2,6 +2,7 @@ import type { PublishBody } from "../../domains/cms-schema/index.js";
 import { ApiError, ok, readJsonBody, withApi } from "../../services/http.js";
 import { requireAuth } from "../../services/auth.js";
 import { publishQueued } from "../../services/cms/service.js";
+import { reconcileLocalSchedule } from "../../services/publishing/local-release.js";
 import { requireDestination } from "../../services/publishing/service.js";
 import { stageReviewed } from "../../services/publishing/staging.js";
 import { parseTarget } from "../../services/publishing/targets.js";
@@ -31,6 +32,7 @@ export default withApi(["POST"], async (request, response) => {
     return;
   }
   const result = await publishQueued(body.collectionId, body.reviewed);
+  if (!target && result.published) reconcileLocalSchedule();
   if (agencyEnabled() && result.published > 0) {
     const { recordSitePublish } = await import("../../services/agency/service.js");
     await recordSitePublish(user.id);

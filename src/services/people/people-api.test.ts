@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import type { ImportPeopleResult, InvitePeopleResult, SitePerson, SitePersonActionResult } from "../../domains/cms-schema/index.js";
+import { collectionRegistry, type CustomerDataReview, type ImportPeopleResult, type InvitePeopleResult, type SitePerson, type SitePersonActionResult } from "../../domains/cms-schema/index.js";
+import { SAMPLE_PEOPLE, sampleAgency } from "../../domains/agency/sample.js";
+import { signSessionToken } from "../../domains/auth/server/index.js";
+import { MemoryAgencyStore } from "../agency/store.js";
+import { setAgencyStoreForTests } from "../agency/service.js";
 import { cloneSeedCollections } from "../../domains/cms-schema/seed/index.js";
 import people from "../../routes/cms/people.js";
 import person from "../../routes/cms/people/[...path].js";
@@ -18,11 +22,11 @@ import { siteKey } from "../workspaces.js";
 import { accountEmailMessage } from "./service.js";
 
 const SECRET = "people-test-secret";
-const ENV_KEYS = ["AUTH_SECRET", "CMS_AUTH_MODE", "CMS_EDITORS", "SHOP_OPEN_PASSWORDS", "PUBLISH_TOKEN", "EMAIL_PROVIDER", "VERCEL_ENV", "NODE_ENV"] as const;
+const ENV_KEYS = ["AUTH_SECRET", "CMS_AUTH_MODE", "CMS_EDITORS", "SHOP_OPEN_PASSWORDS", "PUBLISH_TOKEN", "EMAIL_PROVIDER", "VERCEL_ENV", "NODE_ENV", "AGENCY_STORE", "PLATFORM_FEATURES", "CMS_ADMINS", "FORM_RESPONDERS"] as const;
 
 type Result<T> = { status: number | undefined; body?: ApiResponse<T> };
 
-async function call<T>(handler: ApiHandler, input: { method?: string; path?: string; token?: string; body?: unknown } = {}): Promise<Result<T>> {
+async function call<T>(handler: ApiHandler, input: { method?: string; path?: string; token?: string; workspace?: string; body?: unknown } = {}): Promise<Result<T>> {
   let status: number | undefined;
   let body: ApiResponse<T> | undefined;
   const response = {
@@ -43,7 +47,7 @@ async function call<T>(handler: ApiHandler, input: { method?: string; path?: str
   };
   await handler({
     method: input.method ?? "GET",
-    headers: { authorization: input.token ? `Bearer ${input.token}` : undefined },
+    headers: { authorization: input.token ? `Bearer ${input.token}` : undefined, "x-workspace": input.workspace },
     query: input.path === undefined ? {} : { path: input.path.split("/").filter(Boolean) },
     body: input.body
   } as unknown as VercelRequest, response as unknown as VercelResponse);
@@ -254,4 +258,72 @@ test("an import adds new people as Invited with no password, keeps their joined 
   // Without an email provider nothing is sent, and that's said.
   const invites = data<InvitePeopleResult>(await call(person, { method: "POST", path: "invite", token: editor, body: { ids: [sam.id] } }));
   assert.deepEqual(invites, { sent: 0, delivery: "none" });
+});
+
+test("a retained-data review checks current sign-in and exact matches without changing records", async (t) => {
+  const { editor } = await setup(t);
+  const email = "nia@example.com";
+  const store = new MemoryDataStore();
+  setDataStoreForTests(store);
+  const session = await signUp({ name: "Nia Roast", email, password: PASSWORD, marketingOptIn: true });
+  const [identity] = await getIdentityStore().list();
+  const { customerId } = identity;
+  const forms = collectionRegistry.find(({ id }) => id === "form-submissions")!;
+  const orders = collectionRegistry.find(({ id }) => id === "orders")!;
+  const [submission] = await store.insertRecords(forms, [
+    { id: "match", publishStatus: "published", values: { email: " NIA@example.com ", form: "contact", message: "sensitive", attachment: "private-file", replyConsent: "no" } },
+    { id: "unrelated", publishStatus: "published", values: { email: "other@example.com", message: email } }
+  ]);
+  await store.insertRecords(orders, [
+    { id: "verified", publishStatus: "published", values: { customerEmail: "other@example.com", shopCustomerId: customerId, total: 300 } },
+    { id: "legacy", publishStatus: "published", values: { customerEmail: email } },
+    { id: "someone-else", publishStatus: "published", values: { customerEmail: email, shopCustomerId: "elsewhere" } }
+  ]);
+  const snapshot = () => Promise.all(["customers", "form-submissions", "orders"].map((key) => findRecords(key, () => true)));
+  const before = await snapshot();
+  const read = (body: unknown = { email, customerId }, token = editor) => call<CustomerDataReview>(person, { method: "POST", path: "data-review", token, body });
+  refused(await read({}, session.token), 401);
+  refused(await read({ email: "nia" }), 400);
+  refused(await read({ email: "ia@example.com" }), 404);
+  refused(await read({ email, customerId: "different" }), 409);
+  refused(await read(), 400, "validation");
+  data(await call(person, { method: "POST", path: `${identity.id}/disable`, token: editor }));
+  refused(await call(account, { token: session.token }), 401);
+  delete process.env.CMS_ADMINS;
+  delete process.env.FORM_RESPONDERS;
+  assert.equal(data(await read()).submissions, null, "do not leak inbox metadata without access");
+  process.env.CMS_ADMINS = "editor@example.com";
+  const disabled = data(await read());
+  assert.equal(disabled.disabledAccountId, identity.id);
+  assert.equal(disabled.profile.fields.find((field) => field.label === "Marketing opt-in")?.value, "Yes");
+  assert.deepEqual(disabled.submissions?.map((entry) => entry.id), ["match"]);
+  assert.equal(disabled.submissions?.[0].form, "Contact");
+  assert.ok(disabled.submissions?.[0].fields.includes("Reply consent choice"));
+  assert.ok(disabled.submissions?.[0].fields.includes("Attachment"));
+  assert.deepEqual(disabled.orders?.map((entry) => entry.id), ["legacy", "verified"]);
+  assert.doesNotMatch(JSON.stringify(disabled), /sensitive|private-file|passwordHash|total|other@example/);
+
+  data(await call(person, { method: "DELETE", path: identity.id, token: editor }));
+  assert.deepEqual(data(await read({ email: "NIA@example.com" })), { ...disabled, disabledAccountId: null });
+  assert.deepEqual(await snapshot(), before);
+  await store.updateRecord(forms, { ...submission, values: { ...submission.values, message: "revised" } });
+  const changed = data(await read());
+  assert.deepEqual(changed.submissions?.[0].fields, disabled.submissions?.[0].fields);
+  assert.notEqual(changed.submissions?.[0].modifiedAt, disabled.submissions?.[0].modifiedAt);
+  process.env.PLATFORM_FEATURES = "auth";
+  const partial = data(await read());
+  assert.equal(partial.submissions, null);
+  assert.equal(partial.orders, null);
+  await getIdentityStore().create({ customerId, email, passwordHash: null });
+  refused(await read(), 400, "validation");
+});
+
+test("a CMS member without operator access cannot look up customer data by email", async (t) => {
+  await setup(t);
+  process.env.AGENCY_STORE = "memory";
+  setAgencyStoreForTests(new MemoryAgencyStore(sampleAgency()));
+  t.after(() => setAgencyStoreForTests(undefined));
+  const { id: sub, name, email } = SAMPLE_PEOPLE.daniel;
+  const token = signSessionToken({ sub, name, email, scope: "cms" }, SECRET).token;
+  refused(await call(person, { method: "POST", path: "data-review", workspace: "cedar-house", token, body: { email: "nia@example.com" } }), 403, "forbidden");
 });

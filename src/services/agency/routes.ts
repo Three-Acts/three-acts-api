@@ -31,7 +31,8 @@ import {
   updateSettings,
   updateTeammate,
   updateWorkspace,
-  workspaceDetailView,
+  workspaceDetailView as agencyWorkspace,
+  type WorkspaceView,
   type AgencyDocument,
   type Command,
   type Invitation,
@@ -42,7 +43,7 @@ import {
 } from "../../domains/agency/index.js";
 import { ApiError, ok, readJsonBody } from "../http.js";
 import { getBlobStore } from "../cms/resolve-store.js";
-import { requireUnboundContentSite } from "../cms/project-content.js";
+import { projectSharing, projectSharingConfigured, requireUnboundContentSite } from "../cms/project-content.js";
 import { inheritedSiteFeatures } from "../features.js";
 import { requireFinanceUnconfiguredForRetirement } from "../finance/lifecycle.js";
 import { shopBindingForSite, shopFeatureConflict } from "../shop/project-binding.js";
@@ -181,7 +182,18 @@ route("DELETE", "invitations/:invitationId", async (context) => {
 });
 
 // Workspaces and sites ------------------------------------------------------
-route("GET", "workspaces", async ({ doc, person }) => directoryView(doc, person.id));
+function withSharing(view: WorkspaceView): WorkspaceView {
+  if (!view.capabilities.manageSites) return view;
+  return { ...view, projects: view.projects.map((project) =>
+    !project.legacy && projectSharingConfigured(view.key, project.key) ? { ...project, sharing: true } : project
+  ) };
+}
+
+function workspaceDetailView(doc: AgencyDocument, personId: string, key: string) {
+  return withSharing(agencyWorkspace(doc, personId, key));
+}
+
+route("GET", "workspaces", async ({ doc, person }) => directoryView(doc, person.id).map(withSharing));
 route("POST", "workspaces", async (context) => {
   const { doc, result } = await run(context, createWorkspace, { name: context.body.name, slug: context.body.slug });
   return workspaceDetailView(doc, context.person.id, result.key);
@@ -248,6 +260,8 @@ route("PATCH", "workspaces/:key/projects/:projectKey", async (context) => {
   });
   return workspaceDetailView(doc, context.person.id, context.params.key);
 });
+route("GET", "workspaces/:key/projects/:projectKey/sharing", async ({ doc, person, params }) =>
+  projectSharing(doc, person.id, params.key, params.projectKey));
 route("POST", "workspaces/:key/sites", async (context) => {
   const { doc } = await run(context, createSite, {
     key: context.params.key,

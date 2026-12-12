@@ -424,7 +424,7 @@ const flagshipArticles: ArticleSpec[] = [
     excerpt: "Neither the public site nor the CMS ever holds a database credential or a payment key. Every browser write goes through apps/api — no exceptions.",
     body: paragraphs(
       `Neither the public site nor the CMS ever holds a database credential, a payment provider key or an identity store connection. Every browser write, and every auth call, goes through apps/api — that's not a convention, it's the one architectural rule the rest of the template is built to make hard to violate.`,
-      `Sign-up and sign-in post to \`/api/auth/*\`, checkout prices the cart server-side and charges through the configured \`PaymentProvider\` behind the API's checkout route, and the contact, newsletter and inquiry forms all land on \`/api/forms/submit\`. Each of those routes uses the System Write Path — \`createSystemRecord\`/\`updateSystemRecord\` — to write orders, customers and form submissions regardless of the collection's usual editor-facing rules.`,
+      `Sign-up and sign-in post to \`/api/auth/*\`, the API prices the cart and starts hosted checkout sessions through \`HostedPaymentProvider\`, and the contact, newsletter and inquiry forms all land on \`/api/forms/submit\`. Each of those routes uses the System Write Path — \`createSystemRecord\`/\`updateSystemRecord\` — to write orders, customers and form submissions regardless of the collection's usual editor-facing rules.`,
       `That's also why orders and customers are Record Source "site": an editor can view, edit the fields that are theirs, and delete, but New and Import are hidden, because only Checkout should ever invent an order. Read-only fields like an order's total or a customer's email follow the same logic — an editor sees the value, never an input, and only the system write path can change it.`,
       `Same-origin by default keeps this simple: apps/web and apps/cms call \`/api/*\`, and a dev-server proxy or a Vercel rewrite bridges it to the deployed apps/api project, so there's no CORS configuration for normal traffic. Direct cross-origin calls are opt-in through \`API_ALLOWED_ORIGINS\`, not the default.`,
       `If you're building on top of ${shopLink("api-app")}, this is the boundary to respect: add a new privileged operation as a new route in apps/api, never as a client-side call from ${shopLink("web-app")} or ${shopLink("cms-app")}.`
@@ -746,17 +746,17 @@ const guideTasks: GuideTask[] = [
   {
     key: "wire-payment",
     task: "wire up a real payment provider",
-    steps: "implement the `PaymentProvider` interface in apps/api, register it alongside the `mock` provider, and point `PAYMENT_PROVIDER` at it",
-    time: "an afternoon for a provider with a simple charge API",
-    gotcha: "checkout, the order write and the customer upsert all happen inside the same request — a provider that requires an async webhook needs a pending order status, not a direct charge",
+    steps: "implement `HostedPaymentProvider` in the API, register the adapter and complete sandbox testing before selecting it with `PAYMENT_PROVIDER`",
+    time: "time for redirects, webhook verification and recovery tests",
+    gotcha: "the local `PaymentProvider.charge` simulator cannot start or verify hosted sessions. Follow the API guide in `docs/payment-adapters.md`",
     product: "ecommerce-package"
   },
   {
     key: "add-redirect",
     task: "add a redirect",
-    steps: "create a `redirect-rules` record with a source path, target URL and status code — no deploy required, since redirects are read at request/build time from the Public Content Route",
+    steps: "save a source path, target URL and status code under Site → Redirects, then rebuild the website",
     time: "under a minute",
-    gotcha: "`redirect-rules` has no publish workflow, so a saved redirect is live immediately, with no draft state to catch a typo",
+    gotcha: "saving a rule updates the API immediately. The static site uses it on the next successful build",
     product: "content-package"
   },
   {
@@ -1097,16 +1097,16 @@ const faqSpecs: FaqSpec[] = [
   { key: "who-is-it-for", topic: "general", question: "Who is Three Acts for?", answer: "Agencies and freelancers who rebuild the same client-site plumbing on every project: a marketing site, a blog, a small shop, a contact form and a sign-in flow. Fork it once, then swap in each client's content and configuration." },
   { key: "need-the-cms", topic: "general", question: "Do I need the CMS to use the template?", answer: "No. The lightweight path runs apps/web alone with mock or file-backed content — no CMS, API, database or third-party provider required. Add the Editorial App and the API only when a client needs editable content or server-side behaviour." },
   { key: "try-before-buying", topic: "general", question: "Is there a way to try Three Acts before buying?", answer: "Yes — clone the public repository and run the lightweight path locally with zero configuration. A licence unlocks the private CMS, the API app and the domain packages for a real client build." },
-  { key: "payment-methods", topic: "orders", question: "Which payment methods do you accept?", answer: "Card, Instant EFT and PayPal at checkout, all processed through the API's payment provider bridge — never a client-side integration. We don't store card details." },
-  { key: "change-order", topic: "orders", question: "Can I change or cancel an order after buying?", answer: "Digital pieces are delivered instantly, so we can't cancel once the download link is issued. If you bought the wrong licence tier, email us within 24 hours and we'll swap it at no charge." },
-  { key: "currency", topic: "orders", question: "Do you invoice in a currency other than USD?", answer: "Every price in the shop is in USD. Your card issuer or PayPal converts at checkout; we don't offer multi-currency invoicing today." },
-  { key: "invoice", topic: "orders", question: "Can I get an invoice for my company?", answer: "Yes — every order confirmation email includes an invoice. Add your company name at checkout and we'll put it on the invoice automatically." },
-  { key: "instant-access", topic: "shipping", question: "How do I get access after buying?", answer: "Apps and packages unlock instantly: you'll get a download link and, for licensed repositories, an invite to a private GitHub repo within a few minutes of payment clearing." },
-  { key: "updates-included", topic: "shipping", question: "Do purchases include future updates?", answer: "Yes. A single-site licence includes updates to that piece for 12 months; an agency licence includes updates for as long as it's active. After that you keep what you have and can renew for continued updates." },
-  { key: "available-everywhere", topic: "shipping", question: "Is Three Acts available everywhere?", answer: "Yes — everything is delivered digitally, so there's no regional restriction. Support hours are Cape Town business hours (UTC+2)." },
-  { key: "confirm-purchase", topic: "shipping", question: "How do I know my purchase went through?", answer: "You'll get an email receipt immediately and the CMS or repo invite follows within a few minutes. If either hasn't arrived after 30 minutes, check spam, then contact us with your order number." },
-  { key: "refund-policy", topic: "returns", question: "Can I get a refund?", answer: "Yes — if you haven't used the licence (no repo forked, no build deployed), we'll refund it in full within 14 days of purchase. Email us with your order number." },
-  { key: "already-forked", topic: "returns", question: "What if I already forked the repo and started building?", answer: "Once the licence has been used — a repo has been forked or a build deployed — it's no longer eligible for a refund, since the code and any support time are already delivered." },
+  { key: "payment-methods", topic: "orders", question: "Which payment methods do you accept?", answer: "Checkout shows the payment methods available for your order before you pay." },
+  { key: "change-order", topic: "orders", question: "Can I change or cancel an order after buying?", answer: "Send your order number and the change you need through the Contact page. See our refund policy on /refunds for cancellations." },
+  { key: "currency", topic: "orders", question: "Which currency will I pay in?", answer: "The shop prices orders in US dollars." },
+  { key: "invoice", topic: "orders", question: "Can I get an invoice for my company?", answer: "To request an invoice, send your order number and company details through the Contact page." },
+  { key: "instant-access", topic: "shipping", question: "How do I get access after buying?", answer: "For licensed repositories, look for a GitHub invitation by email after payment clears. If it’s missing, check spam, then send your order number through the Contact page." },
+  { key: "updates-included", topic: "shipping", question: "Do purchases include future updates?", answer: "Single-Site, Agency and Unlimited licences include updates to the version you bought for 12 months from purchase. Keep using your sites afterwards. Renew only if you want new updates. Unlimited also includes a year of priority support." },
+  { key: "available-everywhere", topic: "shipping", question: "Which billing countries do you accept?", answer: "Delivery is digital. We accept billing addresses in Australia, Botswana, Brazil, Canada, Eswatini, France, Germany, India, Ireland, Japan, Kenya, Lesotho, Mozambique, Namibia, the Netherlands, New Zealand, Portugal, Singapore, South Africa, Sweden, the United Kingdom, the United States and Zimbabwe. See the Contact page for support hours." },
+  { key: "confirm-purchase", topic: "shipping", question: "How do I know my purchase went through?", answer: "Check the order status on your confirmation page. If payment is still pending, avoid ordering again. Use the Contact page if you need help and include your order number if you have one." },
+  { key: "refund-policy", topic: "returns", question: "Can I get a refund?", answer: "See the refund policy on /refunds for eligibility and exceptions. Send your order number through the Contact page if you have questions." },
+  { key: "already-forked", topic: "returns", question: "What if I already forked the repo and started building?", answer: "See the refund policy on /refunds for what applies after repository access, including defects." },
   { key: "broken-download", topic: "returns", question: "My download link doesn't work. What now?", answer: "Email us your order number and we'll resend it. If the piece itself has a bug, tell us what broke and we'll fix it or refund you, whichever you'd rather have." },
   { key: "licence-difference", topic: "products", question: "What's the difference between a single-site licence and an agency licence?", answer: "A single-site licence covers one client deployment. An agency licence covers unlimited client deployments under your agency, plus priority support — see /licenses for the full comparison." },
   { key: "whats-included", topic: "products", question: "What does each product page actually include?", answer: "Every product page lists exactly what ships: source files, the relevant domain package(s), setup docs and, where relevant, a preview link. Apps and modules include their tests." },
@@ -1120,7 +1120,7 @@ const faqSpecs: FaqSpec[] = [
     live: { answer: "Not yet — reseller licensing isn't available today." }
   },
   { key: "sign-in", topic: "account", question: "How do I sign in?", answer: "Use the email you purchased with at /sign-in. If you don't have a password yet — for example your licence was set up for you — request a reset link and set one on first sign-in." },
-  { key: "licence-keys", topic: "account", question: "Where do I find my licence keys?", answer: "Sign in and open /account — every purchase and its licence key or repo invite link is listed under Order history." },
+  { key: "licence-keys", topic: "account", question: "Where do I find my licence invitation?", answer: "Check your email for a GitHub invitation after payment clears. Order history shows items and status. If the invitation is missing, check spam, then send your order number through the Contact page." },
   { key: "transfer-licence", topic: "account", question: "Can I transfer a single-site licence to a different client?", answer: "Yes, once — email us the old and new client details and we'll reissue the licence. After the first transfer, further changes need an agency licence." },
   { key: "delete-account", topic: "account", question: "How do I delete my account?", answer: "Email privacy@threeacts.dev from the address on your account and we'll delete your account and personal data within 30 days. Order records we're required to keep for tax purposes are retained for five years.", status: "queued_to_publish" },
   { key: "referral-program", topic: "account", question: "Do you have a referral or affiliate programme?", answer: "Not yet — we're planning one for next year.", status: "not_published" }

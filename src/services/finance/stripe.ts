@@ -1,10 +1,11 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { ApiError } from "../http.js";
-import type { HostedPaymentProvider, HostedProviderRegistration, HostedSession, HostedSessionRequest } from "./provider.js";
+import type { HostedPaymentProvider, HostedProviderRegistration, HostedSession, HostedSessionRequest, VerifiedEvent } from "./provider.js";
 
 type StripeOptions = {
   secretKey: string;
   webhookSecret?: string;
+  refunds?: boolean;
   fetcher?: typeof fetch;
   now?: () => number;
 };
@@ -25,7 +26,7 @@ export const stripeRegistration: HostedProviderRegistration = {
     if (!secretKey || !webhookSecret?.startsWith("whsec_") || webhookSecret.length < 10) {
       throw new ApiError(503, "payment_provider_unconfigured", "Stripe payment is not configured for this site.");
     }
-    return createStripeProvider({ secretKey, webhookSecret });
+    return createStripeProvider({ secretKey, webhookSecret, refunds: read("PAYMENT_REFUNDS") === "true" });
   }
 };
 
@@ -162,7 +163,7 @@ function verifyStripeSignature(raw: Buffer, signature: string, secret: string, n
   if (!matches) throw webhookError();
 }
 
-export function createStripeProvider({ secretKey, webhookSecret, fetcher = fetch, now = Date.now }: StripeOptions) {
+export function createStripeProvider({ secretKey, webhookSecret, refunds = false, fetcher = fetch, now = Date.now }: StripeOptions) {
   const mode = /^(?:sk|rk)_(test|live)_[a-zA-Z0-9_]+$/.exec(secretKey)?.[1];
   if (!mode) throw new ApiError(503, "payment_provider_unconfigured", "Stripe payment is not configured for this site.");
   const live = mode === "live";
@@ -195,11 +196,38 @@ export function createStripeProvider({ secretKey, webhookSecret, fetcher = fetch
     }
   }
 
+  // Refunds carry a PaymentIntent, not our Checkout Session reference.
+  // Resolve the original session using this site's credentials. A shared
+  // Stripe account may also process payments unrelated to this storefront.
+  async function refundedSession(input: unknown, type: string): Promise<VerifiedEvent | null> {
+    const row = record(input);
+    if (row?.object !== "refund") throw webhookError();
+    const { id, status, amount, currency, payment_intent: intent } = row;
+    if (status !== "succeeded" && status !== "failed" && status !== "canceled") return null;
+    if (intent === null) return null;
+    if (typeof id !== "string" || !/^re_[a-zA-Z0-9_]{1,240}$/.test(id) ||
+        typeof intent !== "string" || !/^pi_[a-zA-Z0-9_]{1,240}$/.test(intent) ||
+        !isAmount(amount) || typeof currency !== "string" || !/^[a-z]{3}$/.test(currency) ||
+        (type === "refund.failed" && status !== "failed")) throw webhookError();
+    const query = new URLSearchParams({ payment_intent: intent, limit: "2" });
+    const page = record(await request(`?${query}`));
+    if (page?.object !== "list" || page.has_more !== false || !Array.isArray(page.data) || page.data.length > 1) throw providerError();
+    if (!page.data.length) return null;
+    const session = record(page.data[0]);
+    if (session?.payment_intent !== intent || session.object !== "checkout.session" || session.livemode !== live) throw providerError();
+    const metadata = record(session.metadata);
+    if (metadata?.[attemptMetadata] === undefined && metadata?.[siteMetadata] === undefined) return null;
+    const paid = readSession(session, live);
+    if (paid.status !== "paid" || paid.currency !== currency || amount > paid.amountMinor) throw providerError();
+    return { ...paid, refund: { reference: id, amountMinor: amount, status } };
+  }
+
   return {
     id: "stripe",
     mode: live ? "live" : "demo",
     methods: ["card"],
     acceptsAmount,
+    minimumAmountMinor: (currency) => minimumMinorAmounts.get(currency),
     validReference: (reference) => sessionId.test(reference),
     credentialFingerprint: createHash("sha256").update("three-acts-stripe-key:").update(secretKey).digest("hex"),
 
@@ -286,7 +314,7 @@ export function createStripeProvider({ secretKey, webhookSecret, fetcher = fetch
       throw providerError();
     },
 
-    verifyWebhook(raw: Buffer, signature: string): HostedSession | null {
+    verifyWebhook(raw: Buffer, signature: string): HostedSession | null | Promise<VerifiedEvent | null> {
       if (!webhookSecret) throw new ApiError(503, "payment_provider_unconfigured", "Stripe webhook verification is not configured for this site.");
       verifyStripeSignature(raw, signature, webhookSecret, now());
 
@@ -298,6 +326,9 @@ export function createStripeProvider({ secretKey, webhookSecret, fetcher = fetch
       }
       const event = record(value);
       if (!event || event.object !== "event" || event.livemode !== live || typeof event.type !== "string") throw webhookError();
+      if (refunds && ["refund.created", "refund.updated", "refund.failed"].includes(event.type)) {
+        return refundedSession(record(event.data)?.object, event.type);
+      }
       if (!isCheckoutEvent(event.type)) return null;
       const session = record(record(event.data)?.object);
       if (!session || session.object !== "checkout.session") throw webhookError();

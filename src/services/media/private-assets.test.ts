@@ -9,6 +9,9 @@ import test from "node:test";
 import { S3Client } from "@aws-sdk/client-s3";
 import { type PrivateAsset, type PrivateAssetDownload, type PrivateAssetPage } from "../../contracts/cms/private-media.js";
 import type { Session } from "../../domains/auth/index.js";
+import { sampleAgency, SAMPLE_PEOPLE } from "../../domains/agency/sample.js";
+import { setAgencyStoreForTests } from "../agency/service.js";
+import { MemoryAgencyStore } from "../agency/store.js";
 import { signSessionToken } from "../../domains/auth/server/index.js";
 import { dispatch } from "../../http/dispatch.js";
 import type { ApiResponse } from "../http.js";
@@ -92,6 +95,7 @@ test("the actual HTTP surface keeps private media files outside publish and sibl
   assert.deepEqual(available, { available: true, assets: [] });
   const list = await data<PrivateAssetPage>(await request(privatePath, { token: alpha }));
   assert.ok(list.available && list.assets.some(({ id }) => id === first.id));
+  assert.equal(list.downloadAccess, "editors");
   const next = await data<PrivateAssetPage>(await request(`${privatePath}?cursor=${list.assets[0].id}`, { token: alpha }));
   assert.ok(next.available && next.assets.length === 1 && list.assets[0].id !== next.assets[0].id);
 
@@ -110,6 +114,23 @@ test("the actual HTTP surface keeps private media files outside publish and sibl
 
   assert.deepEqual(await data(await request(assetPath, { token: alpha, method: "DELETE" })), { deleted: true });
   assert.equal((await request(assetPath, { token: alpha })).status, 404);
+  process.env.AGENCY_STORE = "memory";
+  setAgencyStoreForTests(new MemoryAgencyStore(sampleAgency()));
+  t.after(() => setAgencyStoreForTests(undefined));
+  const member = (person: typeof SAMPLE_PEOPLE.hannah | typeof SAMPLE_PEOPLE.daniel) => ({
+    workspace: "cedar-house",
+    token: signSessionToken({ sub: person.id, name: person.name, email: person.email, scope: "cms" }, secret).token
+  });
+  const admin = member(SAMPLE_PEOPLE.hannah);
+  const editor = member(SAMPLE_PEOPLE.daniel);
+  const privateFile = await data<PrivateAsset>(await request(privatePath, { ...admin, body: upload }), 201);
+  const adminList = await data<PrivateAssetPage>(await request(privatePath, admin));
+  assert.ok(adminList.available && adminList.downloadAccess === "administrators");
+  assert.equal((await request(`${privatePath}/${privateFile.id}`, admin)).status, 200);
+  assert.equal((await request(`${privatePath}?availability=1`, editor)).status, 403);
+  assert.equal((await request(`${privatePath}/${privateFile.id}`, editor)).status, 403);
+  delete process.env.AGENCY_STORE;
+  setAgencyStoreForTests(undefined);
   delete process.env.PRIVATE_MEDIA_LOCAL;
   assert.deepEqual(await data(await request(privatePath, { token: alpha })), { available: false });
 
@@ -189,7 +210,7 @@ test("the R2 adapter uses the private namespace, immutable attachments and 60-se
   assert.equal(url.searchParams.get("X-Amz-Expires"), "60");
   assert.ok(url.searchParams.get("X-Amz-Signature"));
 
-  assert.deepEqual(await store.list(asset.id), { available: true, assets: [asset] });
+  assert.deepEqual(await store.list(asset.id), { available: true, assets: [asset], downloadAccess: "editors" });
   assert.equal(requests.at(-1)?.query?.prefix, "private-media/alpha/portal/");
   assert.equal(requests.at(-1)?.query?.["start-after"], `private-media/alpha/portal/${asset.id}`);
 

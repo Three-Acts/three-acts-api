@@ -44,6 +44,7 @@ export const collectionRegistry: CmsCollection[] = [
     fields: [
       { key: "title", label: "Title", type: "text", required: true },
       { key: "slug", label: "Slug", type: "slug", required: true, urlPrefix: "threeacts.dev/blog/" },
+      { key: "previousSlugs", label: "Previous addresses", type: "text", format: "json" },
       { key: "excerpt", label: "Excerpt", type: "textarea", required: true, helpText: "One or two sentences shown in listings and as the fallback meta description." },
       { key: "body", label: "Body", type: "textarea", format: "rich-text", size: "long", required: true, helpText: "The article itself. Use the toolbar for headings, emphasis, links, lists and quotes." },
       { key: "coverImage", label: "Cover image", type: "image", bucket: "cms-assets", accept: "image/*", required: true, helpText: "Every article needs a cover: it is the card image in listings and the social preview." },
@@ -138,7 +139,17 @@ export const collectionRegistry: CmsCollection[] = [
           { label: "Account", value: "account" }
         ]
       },
-      { key: "sortOrder", label: "Sort order", type: "number", helpText: "Order within the topic; lower numbers appear first." }
+      { key: "sortOrder", label: "Sort order", type: "number", helpText: "Order within the topic; lower numbers appear first." },
+      {
+        key: "translationOf", label: "Original question", type: "reference", collectionId: "faqs",
+        editorSection: "Translation (optional)",
+        helpText: "Leave both fields empty for an original. A translation uses the original’s topic and order."
+      },
+      {
+        key: "language", label: "Translation language", type: "text", format: "locale",
+        editorSection: "Translation (optional)",
+        helpText: "Use a language from Settings → General, such as fr. Save to preview, then publish this question separately."
+      }
     ],
     listColumns: [
       { key: "question", label: "Question", width: "minmax(280px, 2fr)" },
@@ -190,10 +201,10 @@ export const collectionRegistry: CmsCollection[] = [
       { key: "slug", label: "Slug", type: "slug", required: true, urlPrefix: "threeacts.dev/shop/" },
       { key: "sku", label: "SKU", type: "text", required: true, unique: true, helpText: "Stock-keeping unit, unique across the catalogue, e.g. TA-MUG-001." },
       { key: "category", label: "Category", type: "text", required: true, reference: { collectionId: "product-categories", valueField: "slug" }, helpText: "Choose the category used in the shop navigation." },
-      { key: "price", label: "Price", type: "number", required: true, helpText: "Selling price in the product currency, tax inclusive, e.g. 349.00." },
+      { key: "price", label: "Price", type: "number", required: true, commerce: "selling-price", helpText: "Selling price in the product currency, up to two decimal places." },
       { key: "compareAtPrice", label: "Compare-at price", type: "number", helpText: "Original price shown struck through when on sale. Leave 0 or empty when not on sale." },
       { key: "currency", label: "Currency", type: "select", required: true, options: currencyOptions },
-      { key: "inventory", label: "Inventory", type: "number", helpText: "Units on hand." },
+      { key: "inventory", label: "Inventory", type: "number", commerce: "inventory", helpText: "Enter whole units. Saving fewer units limits sales immediately. Extra units go on sale when published." },
       {
         key: "availability",
         label: "Availability",
@@ -371,6 +382,7 @@ export const collectionRegistry: CmsCollection[] = [
       { key: "taxTotal", label: "Tax", type: "number", readOnly: true },
       { key: "shippingTotal", label: "Shipping", type: "number", readOnly: true },
       { key: "total", label: "Total", type: "number", required: true, readOnly: true, helpText: "subtotal − discount + tax + shipping." },
+      { key: "refundedTotal", label: "Amount refunded", type: "number", readOnly: true, helpText: "Verified refunds in the order currency." },
       { key: "currency", label: "Currency", type: "select", required: true, readOnly: true, options: currencyOptions },
       { key: "placedAt", label: "Placed at", type: "datetime", required: true, readOnly: true },
       { key: "shippingCity", label: "Shipping city", type: "text" },
@@ -380,6 +392,11 @@ export const collectionRegistry: CmsCollection[] = [
       { key: "shippingName", label: "Shipping name", type: "text" },
       { key: "shippingAddress", label: "Shipping address", type: "textarea" },
       { key: "shippingPostalCode", label: "Shipping postal code", type: "text" },
+      { key: "billingName", label: "Billing name", type: "text", readOnly: true },
+      { key: "billingAddress", label: "Billing address", type: "textarea", readOnly: true },
+      { key: "billingCity", label: "Billing city", type: "text", readOnly: true },
+      { key: "billingPostalCode", label: "Billing postal code", type: "text", readOnly: true },
+      { key: "billingCountry", label: "Billing country", type: "text", readOnly: true },
       { key: "customerPhone", label: "Customer phone", type: "text" }
     ],
     listColumns: [
@@ -449,7 +466,7 @@ export const collectionRegistry: CmsCollection[] = [
     titleField: "code",
     description: "Checkout discount codes with value, limits and an active window.",
     fields: [
-      { key: "code", label: "Code", type: "text", required: true, unique: true, helpText: "What shoppers type at checkout, e.g. WELCOME10." },
+      { key: "code", label: "Code", type: "text", required: true, unique: true, commerce: "discount-code", helpText: "Saved in uppercase without spaces at either end. Shoppers can use any case." },
       { key: "description", label: "Description", type: "text", helpText: "Internal note on the campaign this code belongs to." },
       {
         key: "discountType",
@@ -511,8 +528,13 @@ export const collectionRegistry: CmsCollection[] = [
       { key: "company", label: "Company", type: "text", helpText: "Optional — filled by inquiry forms." },
       { key: "phone", label: "Phone", type: "text" },
       { key: "score", label: "Score", type: "number" },
-      { key: "consent", label: "Consent", type: "boolean" },
+      { key: "consent", label: "Legacy checkbox (purpose unconfirmed)", type: "boolean" },
+      { key: "formRevision", label: "Form revision", type: "text" },
+      { key: "replyConsent", label: "May store details to reply", type: "text" },
+      { key: "marketingConsent", label: "Marketing consent", type: "text" },
+      { key: "unread", label: "Unread", type: "readonly" },
       { key: "attachment", label: "Attachment", type: "asset", bucket: "cms-documents", accept: ".pdf,.png,.jpg,.jpeg" },
+      { key: "briefName", label: "Private PDF", type: "readonly" },
       { key: "customFields", label: "Configured answers", type: "readonly" },
       { key: "submittedAt", label: "Submitted at", type: "datetime" },
       { key: "submissionId", label: "Submission ID", type: "readonly" }
@@ -522,7 +544,6 @@ export const collectionRegistry: CmsCollection[] = [
       { key: "email", label: "Email", width: "minmax(220px, 1.3fr)" },
       { key: "form", label: "Form", width: "120px" },
       { key: "score", label: "Score", valueType: "number", width: "80px" },
-      { key: "consent", label: "Consent", valueType: "boolean", width: "100px" },
       { key: "createdAt", label: "Created", valueType: "datetime", width: "170px" }
     ]
   },
@@ -556,6 +577,7 @@ export const collectionRegistry: CmsCollection[] = [
       { key: "file", label: "File", type: "asset", bucket: "cms-assets", accept: "image/*,video/*,application/pdf,text/csv,.pdf,.csv" },
       { key: "fileType", label: "File type", type: "text", helpText: "The file's media type, set on upload (image/jpeg, video/mp4…)." },
       { key: "fileSize", label: "File size", type: "number", helpText: "Bytes, set on upload." },
+      { key: "previousFiles", label: "Previous files", type: "textarea", readOnly: true },
       { key: "uploadedAt", label: "Uploaded at", type: "datetime" },
       { key: "assetId", label: "Asset ID", type: "readonly" }
     ],
@@ -662,7 +684,14 @@ export const collectionRegistry: CmsCollection[] = [
       { key: "analyticsId", label: "Site ID", type: "text", helpText: "The ID the provider gives this site." },
       { key: "analyticsConsent", label: "Open analytics preferences", type: "boolean", helpText: "Open analytics preferences for visitors who have not chosen yet. Analytics always waits for permission." },
       { key: "twitterHandle", label: "Twitter handle", type: "text", helpText: "e.g. @threeacts" },
-      { key: "locale", label: "Locale", type: "text", helpText: "e.g. en_US" },
+      {
+        key: "locale", label: "Locale", type: "text", format: "locale",
+        helpText: "Sets the website language and how dates and prices appear. Use en_ZA or zh-Hant-TW. The currency stays the same."
+      },
+      {
+        key: "faqLanguages", label: "Additional FAQ languages", type: "text", format: "locale-list",
+        helpText: "Optional. List language codes in display order, such as fr, de. A language appears after its first published translation. Missing answers show the original with its language. Topic headings stay in the website’s language."
+      },
       {
         key: "allowIndexing",
         label: "Allow search engine indexing",
@@ -690,7 +719,7 @@ export const collectionRegistry: CmsCollection[] = [
     group: "Site",
     titleField: "pageName",
     settingsView: "pages",
-    description: "Per-page SEO for static routes. Empty fields fall back: open graph/search → meta → site defaults.",
+    description: "Search and sharing settings for static website routes. Empty meta fields use the website’s route defaults.",
     fields: [
       { key: "pageName", label: "Page name", type: "text", required: true },
       {
@@ -705,13 +734,13 @@ export const collectionRegistry: CmsCollection[] = [
         key: "metaTitle",
         label: "Meta title",
         type: "text",
-        helpText: "Inserted into the site title template. Empty falls back to the page name."
+        helpText: "Inserted into the site title template. Empty uses this route’s default title."
       },
       {
         key: "metaDescription",
         label: "Meta description",
         type: "textarea",
-        helpText: "Empty falls back to the site's default meta description."
+        helpText: "Empty uses this route’s default description."
       },
       {
         key: "canonicalUrl",
@@ -735,21 +764,21 @@ export const collectionRegistry: CmsCollection[] = [
         altText: false,
         helpText: "Empty falls back to the site's default open graph image."
       },
-      { key: "searchTitle", label: "Search title", type: "text", helpText: "Title shown in search results. Empty falls back to the meta title." },
+      { key: "searchTitle", label: "Internal search title", type: "text", helpText: "For custom site search integrations only." },
       {
         key: "searchDescription",
-        label: "Search description",
+        label: "Internal search description",
         type: "textarea",
-        helpText: "Description shown in search results. Empty falls back to the meta description."
+        helpText: "For custom site search integrations only."
       },
       {
         key: "searchImage",
-        label: "Search image",
+        label: "Internal search image",
         type: "image",
         bucket: "cms-assets",
         accept: "image/*",
         altText: false,
-        helpText: "Image for search features. Empty falls back to the open graph image."
+        helpText: "For custom site search integrations only."
       },
       {
         key: "schemaMarkup",

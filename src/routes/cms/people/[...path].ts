@@ -1,8 +1,9 @@
 import { requireShopWriteOwner } from "../../../services/shop/project-shop.js";
-import { SITE_PERSON_ACTIONS, type ImportPeopleBody, type InvitePeopleBody, type SitePersonAction } from "../../../domains/cms-schema/index.js";
+import { SITE_PERSON_ACTIONS, type CustomerReviewQuery, type ImportPeopleBody, type InvitePeopleBody, type SitePersonAction } from "../../../domains/cms-schema/index.js";
 import { ApiError, ok, readJsonBody, withApi } from "../../../services/http.js";
 import { requireFeature } from "../../../services/features.js";
 import { requireOperator } from "../../../services/auth/operations.js";
+import { reviewCustomerData } from "../../../services/people/customer-review.js";
 import { deletePerson, getPerson, importPeople, invitePeople, personAction } from "../../../services/people/service.js";
 
 /** Vercel gives a catch-all segment as an array; accept a bare string too. */
@@ -19,14 +20,21 @@ const isAction = (value: string): value is SitePersonAction => (SITE_PERSON_ACTI
  * POST   /api/cms/people/:personId/:action  -> SitePersonActionResult (disable | enable | password-reset | invite)
  * POST   /api/cms/people/import             body ImportPeopleBody -> ImportPeopleResult
  * POST   /api/cms/people/invite             body InvitePeopleBody -> InvitePeopleResult
+ * POST   /api/cms/people/data-review        read-only, with the exact email outside URLs and logs
  * (Person ids are UUIDs, so "import" and "invite" never name a person.)
  */
 export default withApi(["GET", "DELETE", "POST"], async (request, response) => {
-  requireOperator(request, "people");
+  const actor = requireOperator(request, "people");
   requireFeature("auth");
   requireShopWriteOwner();
   const [personId, action, ...rest] = segmentsFrom(request.query.path);
   if (!personId || rest.length > 0) throw new ApiError(404, "not_found", "No such people route.");
+
+  if (action === undefined && personId === "data-review") {
+    if (request.method !== "POST") throw new ApiError(405, "method_not_allowed", "Use POST to review customer data.");
+    ok(response, await reviewCustomerData(readJsonBody<CustomerReviewQuery>(request), actor));
+    return;
+  }
 
   if (action === undefined && request.method === "POST" && (personId === "import" || personId === "invite")) {
     if (personId === "import") {

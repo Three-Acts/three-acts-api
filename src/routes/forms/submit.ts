@@ -1,13 +1,17 @@
 import { getAuthSecret } from "../../services/auth/config.js";
+import { submissionPermissions } from "../../domains/forms/permissions.js";
+import { inboxRule, notifyResponder } from "../../services/forms/inbox.js";
 import { limitRequest } from "../../services/request-limit.js";
 import { isHosted } from "../../services/workspaces.js";
 import { createHmac, randomUUID } from "node:crypto";
 import { isCustomFormId } from "../../contracts/forms/index.js";
+import { isCmsError } from "../../domains/cms-schema/index.js";
 import { isHoneypotTripped, leadScore, validateSubmission, type FormSubmission } from "../../domains/forms/index.js";
 import { ApiError, json, ok, readJsonBody, withApi } from "../../services/http.js";
 import { createSystemRecord, getRecord } from "../../services/cms/service.js";
 import { validateCustomSubmission } from "../../services/forms/answers.js";
 import { isObject } from "../../services/forms/definitions.js";
+import { acceptsInquiryBrief } from "../../services/forms/briefs.js";
 import { siteKey } from "../../services/workspaces.js";
 
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
@@ -64,6 +68,20 @@ function assertRateLimit(email: string): void {
   }
 }
 
+/** Both a retry after publication and a concurrent insert must match the exact stored receipt. */
+async function hasReceipt(id: string, submissionId: string): Promise<boolean> {
+  try {
+    const previous = await getRecord("form-submissions", id);
+    if (previous.values.submissionId !== submissionId) {
+      throw new ApiError(409, "submission_conflict", "Use a new submission key for changed answers.");
+    }
+    return true;
+  } catch (error) {
+    if (isCmsError(error) && error.code === "not_found") return false;
+    throw error;
+  }
+}
+
 /**
  * POST /api/forms/submit — the site's single public forms endpoint (contact
  * page, footer newsletter signup, wholesale/inquiry page). Replaces the
@@ -94,27 +112,41 @@ export default withApi(["POST"], async (request, response) => {
   const submissionId = supplied ? "sub_" + createHmac("sha256", getAuthSecret())
     .update(JSON.stringify([siteKey(), id, body])).digest("hex").slice(0, 32) : `sub_${id}`;
 
-  async function save(email: string, values: Parameters<typeof createSystemRecord>[1]) {
-    await limitRequest(request, "forms", email, 5);
-    assertRateLimit(email);
-    await storeSubmission(async () => {
-      try {
-        await createSystemRecord("form-submissions", { ...values, submissionId }, "not_published", id);
-      } catch (error) {
-        if (!supplied) throw error;
-        const previous = await getRecord("form-submissions", id);
-        if (previous.values.submissionId !== submissionId) {
-          throw new ApiError(409, "submission_conflict", "Use a new submission key for changed answers.");
-        }
-      }
-    });
-    json(response, 201, { ok: true, data: { received: true, submissionId } });
+  const received = () => json(response, 201, { ok: true, data: { received: true, submissionId } });
+
+  // Check for a lost receipt before validating against today's definition. Apply the
+  // address and site limits here, charging the email budget only for new submissions.
+  if (supplied) {
+    await limitRequest(request, "forms-receipts", undefined, RATE_LIMIT_MAX_PER_WINDOW);
+    if (await storeSubmission(() => hasReceipt(id, submissionId))) return received();
   }
 
+  async function save(email: string, values: Parameters<typeof createSystemRecord>[1], briefData?: string) {
+    await limitRequest(request, "forms", email, 5);
+    assertRateLimit(email);
+    const rule = inboxRule(values.form);
+    const created = await storeSubmission(async () => {
+      try {
+        await createSystemRecord("form-submissions", { ...values, submissionId, unread: rule ? "yes" : "" }, "not_published", id, briefData);
+        return true;
+      } catch (error) {
+        if (!supplied || !(await hasReceipt(id, submissionId))) throw error;
+        return false;
+      }
+    });
+    if (created && rule?.recipient) await notifyResponder(rule.recipient, id);
+    received();
+  }
+
+  if (isObject(body) && body.brief !== undefined && (body.form !== "inquiry" || !acceptsInquiryBrief())) {
+    const brief = "This form cannot accept a project brief. Remove the file to send the enquiry.";
+    throw new ApiError(400, "validation_error", brief, { brief });
+  }
   if (isObject(body) && isCustomFormId(body.form)) {
-    const submission = validateCustomSubmission(body);
+    const submission = await validateCustomSubmission(body);
     await save(submission.email, {
       form: submission.id,
+      formRevision: submission.revision,
       submittedBy: submission.name || "Form respondent",
       email: submission.email,
       customFields: submission.snapshot,
@@ -132,15 +164,18 @@ export default withApi(["POST"], async (request, response) => {
   const { value } = result;
 
   await save(value.email, {
-    submittedBy: value.name || "Newsletter subscriber",
+    submittedBy: value.name || "Newsletter signup request",
     email: value.email,
     message: value.message ?? "",
     form: value.form,
     company: value.company ?? "",
     phone: value.phone ?? "",
     score: leadScore(value),
-    consent: Boolean(value.consent),
+    consent: value.formRevision ? null : Boolean(value.consent),
+    formRevision: value.formRevision ?? "",
+    ...submissionPermissions(value.form, value.formRevision, value.consent),
     attachment: "",
+    briefName: value.brief?.name ?? "",
     submittedAt: new Date().toISOString()
-  });
+  }, value.brief?.data);
 }, "required", "forms");

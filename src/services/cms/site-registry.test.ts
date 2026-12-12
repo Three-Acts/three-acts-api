@@ -64,6 +64,9 @@ test("descriptors provision single and ordered references to declared editorial 
   assert.match(sql, /"course" text/);
   assert.match(sql, /"related_courses" text/);
   assert.match(sql, /'relatedCourses', "related_courses"/);
+  const full = fullSchemaSql(parseEditorialCollections(JSON.stringify([lessons, descriptor])));
+  assert.ok(full.includes("cms_guard_reference('cms_extra_lessons', 'cms_extra_courses', 'related_courses', 'relatedCourses', true)"));
+  assert.ok(full.includes("cms_guard_reference('cms_extra_lessons', 'articles', 'article', 'article', false)"));
 
   const [course] = lessons.fields;
   const rejected = [

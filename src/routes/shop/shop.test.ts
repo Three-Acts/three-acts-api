@@ -35,7 +35,7 @@ async function purchasableProduct(minInventory = 1) {
   return product!;
 }
 
-test("checkout: happy path matches priceCart, decrements inventory, updates the customer, increments discount usage, and picks the next order number", async (t) => {
+test("checkout: guest receives a priced order, stock and discount change, and no customer profile is created", async (t) => {
   freshStore(t);
 
   const product = await purchasableProduct(3);
@@ -74,19 +74,12 @@ test("checkout: happy path matches priceCart, decrements inventory, updates the 
   assert.equal(order.items.length, 1);
   assert.equal(order.items[0]?.slug, product.slug);
 
-  // "products" is an editorial-mode collection with a publish workflow:
-  // `updateSystemRecord` writes the new inventory to the record's stored
-  // `values` immediately, but flips it to "draft" and leaves the *live*
-  // snapshot (what `listLiveProducts`/`getLiveProduct` serve) at its old
-  // value until the record is republished. So the decrement is verified
-  // against the stored record here, not the live-published view.
   const updatedRecord = (await findRecords("products", (r) => r.values.slug === product.slug))[0];
   assert.equal(updatedRecord?.values.inventory, product.inventory - 2);
+  assert.equal(updatedRecord?.liveValues?.inventory, product.inventory - 2);
 
   const customerRecords = await findRecords("customers", (r) => r.values.email === "nomvula.test@example.com");
-  assert.equal(customerRecords.length, 1);
-  assert.equal(customerRecords[0]?.values.totalOrders, 1);
-  assert.equal(customerRecords[0]?.values.lifetimeValue, order.total);
+  assert.equal(customerRecords.length, 0);
 
   const discountAfter = await findRecords("discount-codes", (r) => r.id === discountLookup.record.id);
   assert.equal(discountAfter[0]?.values.timesUsed, timesUsedBefore + 1);
@@ -108,10 +101,13 @@ test("quote uses checkout's live prices and stock rules without contacting the p
   });
 
   const input = { lines: [{ slug: product.slug, quantity: 2 }], discountCode: " welcome10 ", country: "za", shippingMethod: "domestic" };
-  await assert.rejects(quote(input), { code: "payment_unconfigured" });
+  await assert.rejects(quote(input), { code: "payment_unavailable", message: "Online payment is currently unavailable." });
   process.env.PAYMENT_PROVIDER = "mock";
   const actual = await quote(input);
+  assert.match(actual.revision, /^[a-f0-9]{64}$/);
   assert.deepEqual(actual, {
+    revision: actual.revision,
+    pricedLines: [{ slug: product.slug, sku: product.sku, title: product.title, quantity: 2, unitPrice: product.price }],
     currency: product.currency,
     breakdown: priceCart([{ product, quantity: 2 }], { discount: discountBefore.discount, shippingMethod: "domestic", country: "ZA" })
   });

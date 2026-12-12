@@ -23,6 +23,8 @@ export type Person = {
   name: string;
   /** Set once the person has a password. Never leaves the server. */
   passwordHash?: string;
+  /** Rotated when an editor replaces their password. Older sessions omit it. */
+  sessionVersion?: string;
   createdAt: string;
   lastActiveAt?: string;
 };

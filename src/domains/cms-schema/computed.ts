@@ -1,4 +1,5 @@
 import { bodyToPlainText } from "./rich-text.js";
+import { articleHistory } from "./redirects.js";
 import type { CmsCollection, CmsRecordValue } from "./types.js";
 
 /** HTTP redirect codes that tell clients and search engines the move is permanent. */
@@ -36,6 +37,7 @@ export function applyComputedFields(
   previous?: Record<string, CmsRecordValue>,
   live?: Record<string, CmsRecordValue> | null
 ): Record<string, CmsRecordValue> {
+  if (collection.id === "articles") values.previousSlugs = articleHistory(values, previous, live);
   for (const field of collection.fields) {
     if (!("computed" in field) || !field.computed) {
       continue;

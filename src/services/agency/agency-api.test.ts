@@ -21,6 +21,9 @@ import readSiteContent from "../../routes/content/collections/[collectionId]/rec
 import readProjectContent from "../../routes/content/project/collections/[collectionId]/records.js";
 import workspaces from "../../routes/cms/workspaces.js";
 import invitation from "../../routes/auth/invitation.js";
+import editorRecovery from "../../routes/auth/editor-recovery.js";
+import editorPassword from "../../routes/auth/editor-password.js";
+import { readAccountLink } from "../auth/account-links.js";
 import session from "../../routes/auth/session.js";
 import signIn from "../../routes/auth/sign-in.js";
 import signUp from "../../routes/auth/sign-up.js";
@@ -347,6 +350,76 @@ test("project management follows workspace membership and preserves legacy site 
   assert.deepEqual(races.map(({ status }) => status).sort(), [200, 409]);
 });
 
+test("only project administrators can open sharing, only opted-in websites select the journal", async (t) => {
+  await useAgency(t);
+  const workspace = "cedar-house";
+  const root = `workspaces/${workspace}`;
+  const path = `${root}/projects/shop/sharing`;
+  const setting = "WORKSPACE_CEDAR_HOUSE__PROJECT_SHOP_SHARED_CONTENT";
+  data(await api("PATCH", `${root}/projects/shop`, hannah, { name: "Retail" }));
+  data(await api("POST", `${root}/sites`, hannah, { name: "Portal", slug: "portal", projectKey: "shop" }));
+  setEnv(t, { [setting]: JSON.stringify({
+    sourceSite: "shop", journalReaders: ["portal"], collections: ["articles", "article-categories", "authors", "orders"]
+  }) });
+  const project = async (actor: string) => data(await api<WorkspaceView>("GET", root, actor)).projects.find(({ key }) => key === "shop");
+  assert.equal((await project(hannah))?.sharing, true);
+  assert.equal((await project(daniel))?.sharing, undefined);
+  refused(await api("GET", path, daniel), 404);
+  refused(await api("GET", path, sofia), 404);
+  refused(await api("PATCH", path, hannah, {}), 405);
+  const map = data(await api("GET", path, hannah));
+  assert.deepEqual(map, data(await api("GET", path, cameron)));
+  assert.match(JSON.stringify(map), /"journal":true/);
+  assert.doesNotMatch(JSON.stringify(map), /orders|main|@|password|siteUrl/);
+  const profile = async (site: string) => data(await call<SiteFeaturesResponse>(readFeatures, { workspace, site }));
+  assert.equal((await profile("portal")).journalSource, "shop");
+  assert.equal((await profile("main")).journalSource, undefined);
+  assert.equal((await profile("shop")).journalSource, undefined);
+});
+
+test("all three withdrawal routes return committed changes and failed journal readers separately", async (t) => {
+  await useAgency(t);
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("Offline"); });
+  const workspace = "cedar-house";
+  const scope = { workspace, site: "shop", token: hannah };
+  const root = `workspaces/${workspace}`;
+  data(await api("PATCH", `${root}/projects/shop`, hannah, { name: "Retail" }));
+  data(await api("POST", `${root}/sites`, hannah, { name: "Portal", slug: "portal", projectKey: "shop" }));
+  setEnv(t, { WORKSPACE_CEDAR_HOUSE__PROJECT_SHOP_SHARED_CONTENT: JSON.stringify({
+    sourceSite: "shop", journalReaders: ["portal"], collections: ["articles", "article-categories", "authors"]
+  }) });
+  const query = { collectionId: "article-categories", journalDelivery: "1" };
+  const create = async (name: string) => data(await call<CmsRecord>(createRecord, {
+    ...scope, method: "POST", query, body: { values: { name, slug: name } }
+  }));
+  const saved = await create("single");
+  const bulk = await create("bulk");
+  const removed = await create("removed");
+  const recordIds = [saved.id, bulk.id, removed.id];
+  const updated = data(await call<CmsRecord[]>(setStatus, {
+    ...scope, method: "POST", query, body: { recordIds, publishStatus: "queued_to_publish" }
+  }));
+  assert.equal(updated.length, 3);
+  const journalRebuildFailures = [{ name: "Portal", slug: "portal" }];
+  assert.deepEqual(data(await call(publish, { ...scope, method: "POST", body: { collectionId: query.collectionId } })),
+    { published: 3, journalRebuildFailures });
+  type Withdrawal<T> = { committed: T; journalRebuildFailures: typeof journalRebuildFailures };
+  const publishStatus = "not_published";
+  const put = data(await call<Withdrawal<CmsRecord>>(customerRecord, {
+    ...scope, method: "PUT", query: { ...query, recordId: saved.id }, body: { record: { ...saved, publishStatus } }
+  }));
+  assert.deepEqual(put.journalRebuildFailures, journalRebuildFailures);
+  assert.equal(put.committed.publishStatus, publishStatus);
+  const status = data(await call<Withdrawal<CmsRecord[]>>(setStatus, {
+    ...scope, method: "POST", query, body: { recordIds: [bulk.id], publishStatus }
+  }));
+  assert.deepEqual(status.journalRebuildFailures, journalRebuildFailures);
+  assert.deepEqual(status.committed.map((row) => row.publishStatus), [publishStatus]);
+  assert.deepEqual(data(await call(customerRecord, { ...scope, method: "DELETE", query: { ...query, recordId: removed.id } })),
+    { committed: { deleted: true }, journalRebuildFailures });
+  assert.equal(data(await call<ListRecordsResult>(readProjectContent, { workspace, site: "portal", query })).total, 0);
+});
+
 test("project content opt-in shares only the source's published editorial snapshots", async (t) => {
   await useAgency(t);
   const workspace = "cedar-house";
@@ -500,6 +573,64 @@ test("invitations: links, accepting, resending and revoking", async (t) => {
   });
 });
 
+test("editor recovery issues uniform acknowledgements, resets once, and never grants a workspace", async (t) => {
+  const doc = await fixtureAgency();
+  for (const workspace of doc.workspaces) workspace.members = workspace.members.filter((member) => member.personId !== P.lena.id);
+  const unmanaged = doc.people.find((person) => person.id === P.daniel.id)!;
+  delete unmanaged.passwordHash;
+  await useAgency(t, doc);
+  const pending = data<{ link: string }>(await api("POST", "workspaces/northline-goods/invitations", cameron, { email: P.lena.email, role: "editor" }));
+  const revoked = data<{ link: string; invitationId: string }>(await api("POST", "workspaces/cedar-house/invitations", cameron, { email: P.lena.email, role: "editor" }));
+  const request = (email: string) => call(editorRecovery, { method: "POST", body: { email } });
+  refused(await request(P.lena.email), 503, "recovery_unavailable");
+  setEnv(t, { EMAIL_PROVIDER: "resend", RESEND_API_KEY: "fixture", EMAIL_FROM: "CMS <cms@studio.example>" });
+  const links = new Map<string, string>();
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (_url, init) => {
+    const message = JSON.parse(String(init?.body));
+    const token = message.text.match(/https:\/\/cms\.studio\.example\/editor-password#token=(\S+)/)?.[1];
+    assert.ok(token);
+    links.set(message.to[0], token);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    return Response.json({ id: "delivered" });
+  };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let responses = 0;
+  const requests = Promise.all([P.lena.email, P.ama.email, "unknown@example.test", unmanaged.email].map(async (email) => {
+    assert.deepEqual(data(await request(email)), { requested: true });
+    responses++;
+  }));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(2999);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(responses, 0);
+  t.mock.timers.tick(1);
+  await requests;
+  assert.equal(responses, 4);
+  t.mock.timers.reset();
+  assert.deepEqual([...links.keys()].sort(), [P.ama.email, P.lena.email].sort());
+  const password = "new-editor-password";
+  const reset = (token: string) => call(editorPassword, { method: "POST", body: { token, password } });
+  const token = links.get(P.lena.email)!;
+  assert.equal(readAccountLink(token, "agency", SECRET), null);
+  refused(await reset(tokenFromLink(pending.link)), 400, "invalid_link");
+  data(await api("DELETE", `invitations/${revoked.invitationId}`, cameron));
+  const duplicate = await Promise.all([reset(token), reset(token)]);
+  assert.deepEqual(duplicate.map(({ status }) => status).sort(), [200, 400]);
+  refused(await reset(token), 400, "invalid_link");
+  const login = (email: string) => call<Session>(signIn, { method: "POST", body: { email, password, scope: "cms" } });
+  refused(await login(P.lena.email), 401);
+  const accept = (link: string) => call<Session>(invitation, { method: "POST", body: { action: "accept", token: tokenFromLink(link), password } });
+  refused(await accept(revoked.link), 404);
+  const joined = data(await accept(pending.link));
+  assert.deepEqual(data<WorkspaceView[]>(await api("GET", "workspaces", joined.token)).map(({ key }) => key), ["northline-goods"]);
+  data(await reset(links.get(P.ama.email)!));
+  assert.deepEqual(data(await call(session, { token: ama })), { user: null });
+  refused(await api("GET", "workspaces", ama), 401);
+  data(await api("GET", "workspaces", data(await login(P.ama.email)).token));
+});
+
 test("invitation emails go through Resend, and a failed send withdraws the invitation", async (t) => {
   await useAgency(t);
   setEnv(t, { EMAIL_PROVIDER: "resend", RESEND_API_KEY: "fixture-resend-key", EMAIL_FROM: "CMS <cms@studio.example>" });
@@ -525,6 +656,61 @@ test("invitation emails go through Resend, and a failed send withdraws the invit
   refused(await api("POST", "workspaces/cedar-house/invitations", hannah, { email: "oskar@cedarhouse.example", role: "editor" }), 502, "email_failed");
   const { doc } = await loadAgency({ fresh: true });
   assert.equal(doc.invitations.some(({ email }) => email === "oskar@cedarhouse.example"), false);
+});
+
+test("another admin can remove and restore management while a signed-in member keeps the same token", async (t) => {
+  await useAgency(t);
+  const members = "workspaces/cedar-house/members";
+  const capabilities = async () => data<WorkspaceView[]>(await api("GET", "workspaces", hannah))
+    .find(({ key }) => key === "cedar-house")?.capabilities;
+  assert.equal((await capabilities())?.manageMembers, true);
+  data(await api("PATCH", `${members}/${P.lena.id}`, cameron, { role: "admin" }));
+  data(await api("PATCH", `${members}/${P.hannah.id}`, cameron, { role: "editor" }));
+  refused(await api("DELETE", `${members}/${P.daniel.id}`, hannah), 403, "forbidden");
+  refused(await api("POST", "invitations/inv-marco/resend", hannah), 404, "not_found");
+  assert.equal((await capabilities())?.manageMembers, false);
+  const readOnly = data<MembersView>(await api("GET", members, hannah));
+  assert.ok(readOnly.members.some(({ id }) => id === P.daniel.id));
+  assert.equal(readOnly.invitations, undefined);
+  data(await api("PATCH", `${members}/${P.hannah.id}`, cameron, { role: "admin" }));
+  assert.equal((await capabilities())?.invite, true);
+  assert.ok(data<MembersView>(await api("GET", members, hannah)).invitations?.length);
+});
+
+test("changed domain policy blocks old links and delivery without rotating the nonce", async (t) => {
+  await useAgency(t);
+  const client = data<{ link: string }>(await api("POST", "workspaces/cedar-house/invitations", hannah, { email: "kai@agency.example", role: "editor" }));
+  const teamPath = "invitations/inv-priya";
+  const first = tokenFromLink(data<{ link: string }>(await api("GET", teamPath + "/link", ama)).link);
+  data(await api("PATCH", "settings", cameron, { teamDomains: ["agency.example"] }));
+  const address = { email: "kai@agency.example", role: "editor" };
+  refused(await api("POST", "workspaces/cedar-house/invitations", hannah, address), 422, "domain_reserved");
+  for (const action of ["preview", "accept"]) {
+    refused(await call(invitation, { method: "POST", body: { token: tokenFromLink(client.link), action } }), 410, "invitation_withdrawn");
+    refused(await call(invitation, { method: "POST", body: { token: first, action } }), 403, "forbidden");
+  }
+  const current = async () => (await loadAgency({ fresh: true })).doc.invitations.find(({ id }) => id === "inv-priya");
+  const before = await current();
+  const team = data<TeamView>(await api("GET", "team", ama));
+  assert.equal(team.invitations?.find(({ id }) => id === "inv-priya")?.blocked, "domain_not_allowed");
+  refused(await api("GET", teamPath + "/link", ama), 403, "forbidden");
+  setEnv(t, { EMAIL_PROVIDER: "resend", RESEND_API_KEY: "fixture-resend-key", EMAIL_FROM: "CMS <cms@studio.example>" });
+  const deliveries: unknown[] = [];
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (_url, init) => {
+    deliveries.push(init?.body);
+    return new Response(JSON.stringify({ id: "email-1" }));
+  };
+  refused(await api("POST", teamPath + "/resend", ama), 403, "forbidden");
+  assert.deepEqual(await current(), before);
+  assert.equal(deliveries.length, 0);
+  data(await api("PATCH", "settings", cameron, { teamDomains: ["studio.example"] }));
+  data(await call(invitation, { method: "POST", body: { token: first, action: "preview" } }));
+  data(await call(invitation, { method: "POST", body: { token: tokenFromLink(client.link), action: "preview" } }));
+  data(await api("POST", teamPath + "/resend", ama));
+  assert.equal(deliveries.length, 1);
+  refused(await call(invitation, { method: "POST", body: { token: first, action: "preview" } }), 404, "invitation_not_found");
 });
 
 test("invitations stop working when their sender can no longer invite", async (t) => {

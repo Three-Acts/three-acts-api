@@ -1,14 +1,24 @@
-import { isUniqueField } from "./columns.js";
+import { isInventoryCount, isSellingPrice, MAX_SELLING_PRICE } from "../../contracts/commerce/index.js";
+import { isUniqueField, uniqueFieldValue } from "./columns.js";
+import { discountCodeKey } from "./discounts.js";
 import { CmsError, isCmsError } from "./errors.js";
 import type { CmsCollection, CmsField, CmsRecord, CmsRecordValue, ImageGalleryField, LinkField, SelectField } from "./types.js";
 import { parseFileValue, parseVideoValue, serializeFileValue, serializeVideoValue } from "./files.js";
 import { parseImageGallery, parseImageValue, serializeImageGallery, serializeImageValue } from "./images.js";
 import { parseLinkValue, resolveLinkValue, serializeLinkValue, validateLinkValue } from "./links.js";
 import { parseSchemaMarkup } from "./schema-markup.js";
+import { validateFaqTranslations, validateLanguages } from "./languages.js";
 import { parseMultipleValue, parseObjectValue } from "./structured.js";
 
 function validationError(field: CmsField, message: string): CmsError {
   return new CmsError("validation", message, { details: { field: field.key } });
+}
+
+/** A zero count is a valid draft. Only an explicit preorder can sell without units. */
+export function validateStockAvailability(collection: CmsCollection, values: CmsRecord["values"]): void {
+  if (collection.id === "products" && values.inventory === 0 && (values.availability === "in_stock" || values.availability === "low_stock")) {
+    throw new CmsError("validation", "Enter available units or choose Out of stock or Pre-order.", { details: { field: "inventory" } });
+  }
 }
 
 /** One field's refusal, as listed in a combined validation error's `details.fields`. */
@@ -137,9 +147,12 @@ export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforce
     case "textarea":
     case "slug":
     case "asset": {
-      const text = raw === null || raw === undefined ? "" : String(raw);
+      const text = field.type === "text" && field.commerce === "discount-code" ? discountCodeKey(raw) : String(raw ?? "");
       if (enforceRequired && field.required && !text.trim()) {
         throw validationError(field, `${field.label} is required.`);
+      }
+      if (field.type === "text" && (field.format === "locale" || field.format === "locale-list")) {
+        return validateLanguages(field, text);
       }
       // Schema markup fields must hold valid JSON-LD on every save, drafts
       // included: a malformed value is a format error, not a missing one.
@@ -216,15 +229,29 @@ export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforce
       return serializeImageGallery(items);
     }
     case "number": {
-      if (raw === "" || raw === null || raw === undefined) {
+      if (raw === "" || raw === null || raw === undefined || (field.commerce && typeof raw === "string" && !raw.trim())) {
         if (enforceRequired && field.required) {
           throw validationError(field, `${field.label} is required.`);
         }
         return 0;
       }
       const num = typeof raw === "number" ? raw : Number(raw);
-      if (typeof raw === "boolean" || !Number.isFinite(num)) {
+      if (typeof raw === "boolean" || typeof raw === "object" || !Number.isFinite(num)) {
         throw validationError(field, `${field.label} must be a number.`);
+      }
+      // Inspect CSV text as well. Number() can silently drop a fractional tail.
+      const text = typeof raw === "string" ? raw.trim() : undefined;
+      if (field.commerce === "inventory") {
+        if (num < 0) throw validationError(field, "Enter zero or more items.");
+        if (!isInventoryCount(num) || (text && !/^[+-]?(?:\d+(?:\.0*)?|\.0+)$/.test(text))) {
+          throw validationError(field, "Enter a whole number of items.");
+        }
+      }
+      if (field.commerce === "selling-price") {
+        if (num < 0 || num > MAX_SELLING_PRICE) throw validationError(field, `Enter a selling price from 0 to ${MAX_SELLING_PRICE}.`);
+        if (!isSellingPrice(num) || (text && !/^[+-]?(?:\d+(?:\.\d{0,2}0*)?|\.\d{1,2}0*)$/.test(text))) {
+          throw validationError(field, "Enter the selling price to two decimal places.");
+        }
       }
       return num;
     }
@@ -278,21 +305,28 @@ export function validateUniqueFieldValues(
   existing: CmsRecord[]
 ): void {
   const replacingIds = new Set(candidates.flatMap((record) => record.id ? [record.id] : []));
+  if (collection.id === "faqs") validateFaqTranslations(candidates, existing);
   for (const field of collection.fields.filter(isUniqueField)) {
-    const values = new Set<CmsRecordValue>();
+    const values = new Map<CmsRecordValue, CmsRecord | undefined>();
     for (const record of existing) {
-      const value = record.values[field.key];
-      if (!replacingIds.has(record.id) && value !== "" && value !== null && value !== undefined) values.add(value);
+      const value = uniqueFieldValue(field, record.values[field.key]);
+      if (!replacingIds.has(record.id) && value !== "" && value !== null && value !== undefined) values.set(value, record);
     }
     candidates.forEach((record, index) => {
-      const value = record.values[field.key];
+      const value = uniqueFieldValue(field, record.values[field.key]);
       if (value === "" || value === null || value === undefined) return;
       if (values.has(value)) {
+        const conflict = values.get(value);
+        if (conflict && field.type === "text" && field.commerce === "discount-code") {
+          throw new CmsError("validation", `Discount code “${String(conflict.values.code).trim()}” already exists. Edit that promotion or choose another code.`, {
+            details: { field: field.key, row: index + 1, existingId: conflict.id }
+          });
+        }
         throw new CmsError("validation", `${field.label} must be unique. “${String(value)}” is already in use.`, {
           details: { field: field.key, row: index + 1 }
         });
       }
-      values.add(value);
+      values.set(value, undefined);
     });
   }
 }

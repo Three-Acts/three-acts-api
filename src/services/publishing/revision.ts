@@ -13,11 +13,11 @@ export type PublicationMarker = {
   site: string;
   revision: string;
   featureDigest: string;
-  sharedContent?: { sourceSite: string; revision: string };
+  canonicalOrigin?: string;
+  sharedContent?: { sourceSite: string; revision: string; journal?: true };
 };
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
-const maxMarkerBytes = 1024;
 
 function unavailable(): never {
   throw new ApiError(503, "publication_unavailable", "Check the publication migration and the public verification origin for this site.");
@@ -63,13 +63,19 @@ export async function publicationMarker(): Promise<PublicationMarker> {
   const revision = await readRevision();
   if (!revision) unavailable();
   const sharedContent = await sharedContentRevision(readRevision);
-  return { site: siteKey(), revision, featureDigest: publicationFeatureDigest(siteFeatures()), ...(sharedContent ? { sharedContent } : {}) };
+  const canonical = workspaceEnv("PUBLISH_CANONICAL_ORIGIN") ?? workspaceEnv("PUBLISH_VERIFY_ORIGIN");
+  return {
+    site: siteKey(), revision, featureDigest: publicationFeatureDigest(siteFeatures()),
+    ...(canonical !== undefined ? { canonicalOrigin: verificationOrigin(canonical).origin } : {}),
+    ...(sharedContent ? { sharedContent } : {})
+  };
 }
 
 /** The deploy token covers the requested site and its configured project dependency. */
 export function buildRevision(marker: PublicationMarker): string {
   return createHash("sha256").update(JSON.stringify([
-    marker.site, marker.revision, marker.featureDigest, marker.sharedContent?.sourceSite, marker.sharedContent?.revision
+    marker.site, marker.revision, marker.featureDigest, marker.canonicalOrigin, marker.sharedContent?.sourceSite, marker.sharedContent?.revision,
+    ...(marker.sharedContent?.journal ? ["journal"] : [])
   ])).digest("hex");
 }
 
@@ -82,7 +88,8 @@ export async function deploymentRevision(requested: unknown): Promise<string> {
   return buildRevision(current);
 }
 
-export async function readLiveMarker(origin: URL, file: "three-acts-publication.json" | "three-acts-staging.json" = "three-acts-publication.json"): Promise<unknown> {
+export async function readLiveMarker(origin: URL, file: "three-acts-publication.json" | "three-acts-staging.json" | "three-acts-pages.json" = "three-acts-publication.json"): Promise<unknown> {
+  const maxMarkerBytes = file === "three-acts-pages.json" ? 256 * 1024 : 1024;
   // No redirects or credentials. Resolve only public addresses at connection
   // time and bound a chunked response just as strictly as a declared length.
   const url = new URL("/" + file, origin);
@@ -116,37 +123,51 @@ export function samePublication(value: unknown, current: PublicationMarker): boo
   if (!value || typeof value !== "object") return false;
   const marker = value as Partial<PublicationMarker>;
   return marker.site === current.site && marker.revision === current.revision && marker.featureDigest === current.featureDigest &&
+    marker.canonicalOrigin === current.canonicalOrigin &&
     marker.sharedContent?.sourceSite === current.sharedContent?.sourceSite &&
-    marker.sharedContent?.revision === current.sharedContent?.revision;
+    marker.sharedContent?.revision === current.sharedContent?.revision &&
+    marker.sharedContent?.journal === current.sharedContent?.journal;
 }
 
-/** A READY build can still be waiting for aliases, rolled back, or stale. */
-export async function verifiedLiveSince(
+/** Compare only after the expected project, aliases and revision have been confirmed. */
+export async function inspectPublication(
   id: string | undefined, expected: string | undefined,
   read = publicationMarker, live = getLiveDeploymentCreatedAt, fetchMarker = readLiveMarker
-): Promise<string | undefined> {
+): Promise<{ since?: string; rebuildCanonical?: string } | undefined> {
   if (!id || !expected || !/^[a-f0-9]{64}$/.test(expected)) return undefined;
   try {
     const origin = verificationOrigin(workspaceEnv("PUBLISH_VERIFY_ORIGIN"));
     const current = await read();
     if (buildRevision(current) !== expected) return undefined;
     const when = await live({ id, host: origin.hostname });
-    if (!when || !samePublication(await fetchMarker(origin), current)) return undefined;
-    return when;
+    if (!when) return undefined;
+    const served = await fetchMarker(origin);
+    if (samePublication(served, current)) return { since: when };
+    if (current.canonicalOrigin && served && typeof served === "object" &&
+        samePublication({ ...served, canonicalOrigin: current.canonicalOrigin }, current)) {
+      return { rebuildCanonical: current.canonicalOrigin };
+    }
+    return undefined;
   } catch {
     // A network error is inconclusive. Source can poll again after alias propagation.
     return undefined;
   }
 }
 
+/** A READY build can still be waiting for aliases, rolled back, or stale. */
+export async function verifiedLiveSince(...args: Parameters<typeof inspectPublication>): Promise<string | undefined> {
+  return (await inspectPublication(...args))?.since;
+}
+
 /** Settings opened outside a publish run must also confirm the current revision. */
-export async function currentPublicationLive(id: string | undefined): Promise<boolean> {
-  if (!verifyDeployments()) return true;
-  if (!id) return false;
+export async function currentPublication(id: string | undefined) {
+  if (!verifyDeployments()) return { live: true };
+  if (!id) return { live: false };
   try {
     const current = await publicationMarker();
-    return Boolean(await verifiedLiveSince(id, buildRevision(current), async () => current));
+    const result = await inspectPublication(id, buildRevision(current), async () => current);
+    return { live: Boolean(result?.since), rebuildCanonical: result?.rebuildCanonical };
   } catch {
-    return false;
+    return { live: false };
   }
 }

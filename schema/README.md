@@ -89,6 +89,16 @@ picker. The API validates IDs in the selected site's store on save and publish.
 Public snapshots contain the stored IDs. To display related records, join the
 IDs against the target collection's published records and handle missing items.
 
+Apply `20261212183706_typed_reference_guards.sql` after the FAQ language
+migration. For sites with existing editorial extensions, regenerate and
+apply the extension SQL below once more using the current descriptor.
+This attaches database checks to custom links as well as built-in links.
+At the API's default PostgreSQL isolation level (`READ COMMITTED`), a
+concurrent save and delete cannot leave a new reference without a target.
+To remove a referenced record, first replace its links in drafts and
+publish those changes or withdraw the live versions. The migration leaves
+earlier missing references for editors to repair.
+
 From the API repository root, generate initial Supabase/Postgres provisioning SQL.
 
 ```sh
@@ -110,7 +120,8 @@ are renamed or removed, including at file-backed sites. The generator uses
 `create table if not exists` and recreates the publish functions from the
 descriptor. It cannot infer storage changes inside an existing table.
 Unset the environment variable to remove the collection from the API.
-The database retains the table and records.
+The database retains the table, records and reference checks. When retiring
+a relationship, include its source and target triggers in the migration.
 
 Changes to built-in collections, operational records, media fields and
 storage adapters use the shared code and migration path. Sites

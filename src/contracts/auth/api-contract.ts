@@ -6,12 +6,15 @@ import type { Customer } from "../commerce/models.js";
  * The same path builders describe the shared HTTP contract.
  */
 export const authApiPaths = {
+  requestEditorReset: (): `/${string}` => "/auth/editor-recovery",
+  resetEditorPassword: (): `/${string}` => "/auth/editor-password",
   resetPassword: (): `/${string}` => "/auth/password-reset",
   signUp: (): `/${string}` => "/auth/sign-up",
   signIn: (): `/${string}` => "/auth/sign-in",
   signOut: (): `/${string}` => "/auth/sign-out",
   session: (): `/${string}` => "/auth/session",
-  account: (): `/${string}` => "/auth/account"
+  account: (): `/${string}` => "/auth/account",
+  training: (resource: TrainingResource) => `/auth/training/${encodeURIComponent(resource)}` as const
 } as const;
 
 export type SignInRequest = SignInCredentials & {
@@ -36,3 +39,7 @@ export type UpdateAccountRequest = Partial<{
 }>;
 
 export type AccountResponse = { customer: Customer };
+
+/** A single authorised, plain-text resource. Membership never becomes a session claim. */
+export type TrainingResource = "lesson" | "guide";
+export type TrainingResponse = { resource: TrainingResource; text: string };

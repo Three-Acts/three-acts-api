@@ -18,6 +18,7 @@ import {
   meView,
   membersView,
   notificationsView,
+  readInvitation,
   removeMember,
   removeSite,
   removeTeammate,
@@ -197,6 +198,39 @@ test("workspace invitations refuse existing members, including agency admins", (
   refused(doc, P.hannah.id, inviteMember, { key: "cedar-house", email: "marco@cedarhouse.example", role: "editor" }, "already_invited");
   const { result } = run(doc, P.hannah.id, inviteMember, { key: "cedar-house", email: "nia@cedarhouse.example", role: "admin" });
   assert.deepEqual(result.target, { kind: "workspace", workspaceKey: "cedar-house", role: "admin" });
+});
+
+test("workspace copy checks the sponsor, resend checks the viewer and a renewed link replaces the sponsor", () => {
+  const key = "cedar-house";
+  const sent = run(sample(), P.hannah.id, inviteMember, { key, email: "elle@brand.example", role: "editor" });
+  const { doc } = run(sent.doc, P.cameron.id, updateSettings, { teamDomains: ["brand.example"] });
+  const invitationId = sent.result.id;
+  const view = (directory: AgencyDocument, viewer: string) =>
+    membersView(directory, viewer, key, NOW).invitations?.find(({ id }) => id === invitationId);
+  assert.equal(view(doc, P.hannah.id)?.blocked, "domain_reserved");
+  assert.equal(view(doc, P.hannah.id)?.canResend, false);
+  refused(doc, "", acceptInvitation, { invitationId, name: "Elle", passwordHash: "hash" }, "invitation_withdrawn", 410);
+  refused(doc, P.hannah.id, resendInvitation, { invitationId }, "forbidden", 403);
+  refused(doc, P.ama.id, readInvitation, { invitationId }, "invitation_withdrawn", 410);
+  assert.equal(view(doc, P.ama.id)?.canResend, true);
+  const renewed = run(doc, P.ama.id, resendInvitation, { invitationId });
+  assert.equal(renewed.result.invitedBy, P.ama.id);
+  assert.notEqual(renewed.result.nonce, sent.result.nonce);
+  assert.equal(view(renewed.doc, P.hannah.id)?.blocked, undefined);
+  assert.equal(view(renewed.doc, P.hannah.id)?.canResend, false);
+  assert.equal(run(renewed.doc, P.hannah.id, readInvitation, { invitationId }).result.nonce, renewed.result.nonce);
+  refused(renewed.doc, P.hannah.id, resendInvitation, { invitationId }, "forbidden", 403);
+  const accepted = run(renewed.doc, "", acceptInvitation, { invitationId, name: "Elle", passwordHash: "hash" });
+  assert.ok(cedar(accepted.doc).members.some(({ personId }) => personId === accepted.result.id));
+});
+
+test("expired links cannot be copied but the new sender can renew them", () => {
+  const doc = sample();
+  const later = context(P.cameron.id, "2027-02-01T00:00:00.000Z");
+  assert.equal(teamView(doc, P.cameron.id, later.now).invitations?.find(({ id }) => id === "inv-priya")?.canResend, true);
+  assert.throws(() => applyCommand(doc, readInvitation, later, { invitationId: "inv-priya" }),
+    (error: unknown) => isAgencyError(error) && error.code === "invitation_expired");
+  assert.ok(applyCommand(doc, resendInvitation, later, { invitationId: "inv-priya" }).result.expiresAt > later.now);
 });
 
 test("resend rotates the link, revoke removes it, and only managers can do either", () => {

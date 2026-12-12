@@ -1,10 +1,12 @@
 import { ApiError } from "../http.js";
 import { getServiceClient } from "../supabase.js";
-import type { HostedSession } from "./provider.js";
+import type { HostedSession, VerifiedRefund } from "./provider.js";
+import type { ReceiptRow } from "./receipt.js";
 
 export type CheckoutProduct = {
   id: string;
   slug: string;
+  sku?: string;
   unitAmountMinor: number;
   currency: string;
   quantity: number;
@@ -13,7 +15,7 @@ export type CheckoutProduct = {
 
 export type CheckoutSnapshot = {
   order: Record<string, string | number | boolean | null>;
-  customer: { updateProfile: boolean; marketingOptIn: boolean };
+  customer: { updateProfile: boolean; marketingOptIn: boolean; marketingOptInChanged?: boolean };
   provider: { email: string; successUrl: string; cancelUrl: string; credentialFingerprint?: string };
   discount?: { code: string; kind: string; amount: number; minimumSubtotal: number };
   lowStockThreshold: number;
@@ -36,6 +38,7 @@ export type CheckoutAttempt = {
   request_hash: string;
   principal: string;
   amount_minor: number;
+  refunded_minor?: number;
   currency: string;
   status: "reserved" | HostedSession["status"];
   provider_reference: string | null;
@@ -61,15 +64,31 @@ export interface AttemptStore {
   recordSession(session: HostedSession, provider: string): Promise<CheckoutAttempt>;
   releaseUncreated(attempt: CheckoutAttempt): Promise<CheckoutAttempt>;
   settle(session: HostedSession & { status: "paid" | "failed" | "expired" }, provider: string): Promise<CheckoutAttempt>;
+  recordRefund?(session: HostedSession, provider: string, refund: VerifiedRefund): Promise<CheckoutAttempt>;
+  receipt?(attempt: CheckoutAttempt): Promise<ReceiptRow | null>;
 }
 
-function paymentStoreError(error?: { code?: string }): never {
+// These specific PT409 errors roll the reservation back before provider
+// creation. Key collisions, identity changes and settlement conflicts must
+// retain the conservative payment recovery path.
+const reservationCartErrors = new Set([
+  "The published catalogue changed. Review the cart and try again.",
+  "An item is no longer available for preorder.",
+  "An item no longer has enough stock for this order.",
+  "The discount changed or is no longer available.",
+  "The selected product changed. Review your cart and choose again."
+]);
+
+function paymentStoreError(error?: { code?: string; message?: string }, rpc?: string): never {
   if (error?.code === "PT400") throw new ApiError(400, "invalid_checkout_attempt", "The checkout attempt could not be validated.");
   if (error?.code === "PT404") throw new ApiError(404, "checkout_not_found", "Payment attempt not found.");
   if (error?.code === "PT429") {
     throw new ApiError(429, "checkout_attempt_limit", "Resume or reconcile an existing payment attempt before starting another.");
   }
   if (error?.code === "PT409") {
+    if (rpc === "finance_reserve_checkout" && reservationCartErrors.has(error.message ?? "")) {
+      throw new ApiError(409, "cart_changed", "Your cart changed before payment. Review the updated cart.");
+    }
     throw new ApiError(409, "payment_conflict", "Payment could not be applied to this checkout. Refresh the cart, or reconcile the existing payment attempt.");
   }
   throw new ApiError(503, "payment_store_unavailable", "The checkout database is unavailable. Retry with the same idempotency key.");
@@ -93,7 +112,7 @@ export function paymentStore(): AttemptStore {
 
   async function rpc(name: string, args: Record<string, unknown>): Promise<CheckoutAttempt> {
     const { data, error } = await client.rpc(name, args);
-    if (error || !data) paymentStoreError(error ?? undefined);
+    if (error || !data) paymentStoreError(error ?? undefined, name);
     return data as CheckoutAttempt;
   }
 
@@ -141,6 +160,19 @@ export function paymentStore(): AttemptStore {
     settle: (session, provider) => rpc("finance_settle_checkout", {
       ...verifiedArguments(session, provider),
       p_status: session.status
-    })
+    }),
+    recordRefund: (session, provider, refund) => rpc("finance_record_refund", {
+      ...verifiedArguments(session, provider),
+      p_refund_reference: refund.reference,
+      p_refund_minor: refund.amountMinor,
+      p_refund_status: refund.status
+    }),
+    async receipt(attempt) {
+      const { data, error } = await client.from("orders")
+        .select("items,item_count,subtotal,discount_total,tax_total,shipping_total,total,currency")
+        .eq("payment_attempt_id", attempt.id).eq("order_number", attempt.order_number).is("shop_customer_id", null).maybeSingle();
+      // An optional breakdown must never turn a confirmed payment into a failed status check.
+      return error ? null : data;
+    }
   };
 }
