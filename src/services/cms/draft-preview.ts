@@ -151,6 +151,34 @@ function linkedPages(records: unknown, paths: string[], labels: Map<string, Map<
   });
 }
 
+/**
+ * Client code arrives from the site's configured renderer, separate from editor
+ * HTML. Never forward arbitrary URLs, filesystem names or a second asset host.
+ * Older renderers are still useful for links and native controls.
+ */
+function previewRuntime(input: unknown, secret: string) {
+  if (input === undefined) return;
+  if (!object(input) || !object(input.modules) || !Array.isArray(input.scripts) ||
+      input.scripts.length > 8 || Object.keys(input.modules).length > 160) failed();
+  const modules: Record<string, string> = {};
+  let size = 0;
+  for (const [path, source] of Object.entries(input.modules)) {
+    if (!/^\/_astro\/(?:[\w-]+\/)*[\w.-]+\.m?js$/.test(path) || path.includes("..") ||
+        path.length > 256 || typeof source !== "string" || !source || source.length % 4 ||
+        !/^[A-Za-z0-9+/]+={0,2}$/.test(source)) failed();
+    size += source.length;
+    if (size > 1536 * 1024) tooLarge();
+    const bytes = Buffer.from(source, "base64");
+    if (bytes.toString("base64") !== source || bytes.includes(secret)) failed();
+    modules[path] = source;
+  }
+  const scripts = input.scripts.map((source: unknown) => {
+    if (typeof source !== "string" || !source || source.length > 32768 || /<\/script/i.test(source)) failed();
+    return source;
+  });
+  return { modules, scripts };
+}
+
 async function readResult(response: Response, secret: string, labels: Map<string, Map<string, PreviewLabel>>) {
   if (response.status !== 200 || !response.body || !/^application\/json(?:;|$)/i.test(response.headers.get("content-type") ?? "") ||
       Number(response.headers.get("content-length")) > maxJsonBytes) {
@@ -181,7 +209,8 @@ async function readResult(response: Response, secret: string, labels: Map<string
       (mediaOrigin !== undefined && !trustedOrigin(mediaOrigin, false))) failed();
   // Older per-site renderers still send the path list only.
   const pages = pageRecords === undefined ? undefined : linkedPages(pageRecords, paths, labels);
-  const result = { html, path, paths, ...(pages ? { pages } : {}), ...(mediaOrigin ? { mediaOrigin } : {}) };
+  const runtime = previewRuntime(data.runtime, secret);
+  const result = { html, path, paths, ...(runtime ? { runtime } : {}), ...(pages ? { pages } : {}), ...(mediaOrigin ? { mediaOrigin } : {}) };
   const serialized = JSON.stringify(result);
   if (serialized.includes(secret) || Buffer.byteLength(serialized) > maxJsonBytes) failed();
   return result;
