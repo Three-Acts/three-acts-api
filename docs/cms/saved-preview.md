@@ -21,6 +21,8 @@ Working values come from the site's enabled editorial collections, including ope
 
 The standard API success envelope contains `html`, `path`, `paths`, `assetOrigin` and an optional HTTPS `mediaOrigin`. Render previews in a sandboxed frame. Treat the HTML as private editorial input. Never inject it into the editor document, include it in logs or store it in a shared cache.
 
+Renderers may include `pageRecords`, linking generated paths to saved records using `path`, `collectionId` and `recordId`. The API checks each unique link against the same scoped snapshot. Source receives `pages` entries containing `path`, `label`, `kind` (`page` or `cms`) and `publishStatus`. The label uses the collection's title field, which is `pageName` for page settings. System routes without a record remain selectable through `paths`.
+
 A site can have one render in progress per API process. Hosted limits also apply across instances. A busy renderer returns `429 preview_busy`. Missing or rejected credentials return `503 preview_unconfigured`. Renderer errors return `502 preview_failed` without the upstream response body.
 
 Requests are limited to 4 KiB. The snapshot is read in pages of 100 and capped at 3,000 scanned records and 3.5 MiB of JSON. An oversized snapshot returns `413 preview_failed`. The API allows 30 seconds in total, returns `504 timeout` on expiry, gives the renderer up to 25 seconds and accepts up to 3.5 MiB of JSON, 2 MiB of HTML and 4,096 page paths.

@@ -65,7 +65,11 @@ The API-owned `src/domains/cms-schema/api-contract.ts` defines the CMS path buil
 - `POST /api/cms/agency/workspaces/:key/sites` accepts an optional `projectKey` for a new site. The workspace view includes project entries and each site's project key. Older sites keep an implicit project and their existing data identity.
 - `/api/cms/collections/*` manages site records and uploads. Source uploads to an authorized, short-lived storage URL when the storage adapter supports direct upload.
 - `GET, POST /api/cms/media/private` lists or uploads private files for authorized editors. `GET, DELETE /api/cms/media/private/:fileId` creates a scoped short-lived download URL or deletes the file.
-- `POST /api/cms/publish` promotes queued edits. `POST /api/deploy` triggers the selected site's configured hook. `GET /api/deploy-status` returns its normalized status.
+- `GET /api/cms/publishing` returns `destinations` for independently configured builds. Each of `staging` and `production` is an available address or null. Treat a missing field as unavailable.
+- `POST /api/cms/publish` takes `{target, reviewed}`. Each reviewed item has `collectionId`, `id` and `modifiedAt`. The server verifies the full queue and returns `{published, revision}`. A staging publish materializes a separate snapshot and retains the queue. A production publish promotes the queue to live values.
+- `POST /api/deploy` takes `{target, revision}`. For a rebuild only, omit the revision. Poll `GET /api/deploy-status` with the same target and the revision returned by the deploy call, initially with `after` and `since`, then by `id`. A READY response for staging verifies the served snapshot and never collects production files.
+- Each request selects one target, `staging` or `production`. Source completes staging before starting production when both are selected. A stale review blocks production. Legacy calls without targets remain supported on sites with no staging configuration.
+- `GET /api/site/staging` is a server-only, uncached build read. Send `X-Workspace`, `X-Site` and the site's `X-Staging-Secret`. The result contains `site`, `revision`, `collections` and `redirects`. The first successful staging publish creates the snapshot. See [destination setup](cms/client-workspaces.md#publishing-destinations).
 
 See also [Finance](finance.md) and [project commerce](project-commerce.md).
 

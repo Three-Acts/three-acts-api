@@ -154,6 +154,21 @@ still require deployment-environment verification. See
 `docs/reviews/cms-workflow-audit/supabase-snapshot-evidence.md` for the exact
 local proof and its limits.
 
+## Staging snapshots
+
+Apply `20261212095000_staging_content.sql` after the atomic publication
+migration in each website database. The staging build reads a separate
+`cms_staging_content` row through the API using that site's
+`STAGING_CONTENT_SECRET`. Use a unique server-only value of at least
+32 random characters for each site. An initial staging publish is required
+before the first build can read this row.
+
+Each staging publish replaces the previous snapshot. The transaction
+checks all reviewed record versions and the production revision before
+writing. Staging keeps the queue intact for a later production publish.
+A snapshot holds at most 3,000 records including redirects and 3.5 MiB of
+compact JSON. Analytical tracking settings are omitted.
+
 ## Agency store (Supabase)
 
 `schema/agency/agency-documents.sql` creates the one table the agency store

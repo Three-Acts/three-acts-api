@@ -1,3 +1,5 @@
+import { parseTarget, stagingLive } from "../services/publishing/targets.js";
+import { requireDestination } from "../services/publishing/service.js";
 import { verifiedLiveSince, verifyDeployments } from "../services/publishing/revision.js";
 import { ApiError, ok, withApi } from "../services/http.js";
 import { requireAuth } from "../services/auth.js";
@@ -39,7 +41,17 @@ export default withApi(["GET"], async (request, response) => {
     throw new ApiError(400, "invalid_query", "since must be a valid date.");
   }
 
-  const status = await getDeploymentStatus({ id, after, since });
+  const target = request.query.target === undefined ? undefined : parseTarget(request.query.target);
+  const status = await getDeploymentStatus({ id, after, since, target });
+  if (target === "staging") {
+    if (status.state === "READY" && !await stagingLive(status.id, request.query.revision, await requireDestination(target))) {
+      ok(response, { state: "pending", id: status.id, message: "Waiting for this version on staging." });
+      return;
+    }
+    // Staging must never acknowledge a live release or collect any live assets.
+    ok(response, status);
+    return;
+  }
   if (status.state === "READY") {
     const verify = verifyDeployments();
     const liveSince = verify

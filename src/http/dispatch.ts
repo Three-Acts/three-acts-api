@@ -49,6 +49,7 @@ const routes = {
   "/api/shop/products/[slug]/reviews": () => import("../routes/shop/products/[slug]/reviews.js"),
   "/api/shop/discounts/validate": () => import("../routes/shop/discounts/validate.js"),
   "/api/shop/quote": () => import("../routes/shop/quote.js"),
+  "/api/site/staging": () => import("../routes/site/staging.js"),
   "/api/site/revision": () => import("../routes/site/revision.js"),
   "/api/site/readiness": () => import("../routes/site/readiness.js"),
   "/api/finance/recovery": () => import("../routes/finance/recovery.js"),

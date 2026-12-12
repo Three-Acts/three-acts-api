@@ -6,6 +6,7 @@ import { isCollectionEnabled, siteFeatures } from "../features.js";
 import { ApiError } from "../http.js";
 import { limitRequest } from "../request-limit.js";
 import { currentSite, isHosted, requireWorkspace, siteKey, workspaceEnv } from "../workspaces.js";
+import { buildRecord } from "./build-record.js";
 import { getDataStore } from "./resolve-store.js";
 import { isPrivateImageHost } from "./service.js";
 import { siteCollectionRegistry } from "./site-registry.js";
@@ -17,6 +18,15 @@ const rendering = new Set<string>();
 
 type Target = { collectionId: string; recordId: string };
 type Selection = { target?: Target; path?: string };
+type PreviewLabel = { label: string; kind: "page" | "cms"; publishStatus: CmsRecord["publishStatus"] };
+
+function previewLabel(collection: CmsCollection, row: CmsRecord): PreviewLabel {
+  const page = collection.id === "page-settings";
+  const value = row.values[collection.titleField ?? "name"] || row.values.name || row.values.title;
+  // Labels follow Source's record name, never the search result or social title.
+  const label = typeof value === "string" ? value.trim().slice(0, 512) : "";
+  return { label: label || (page ? "Untitled page" : "Untitled"), kind: page ? "page" : "cms", publishStatus: row.publishStatus };
+}
 
 function invalid(): never {
   throw new ApiError(400, "invalid_preview", "Select a saved record or a page on this website.");
@@ -80,17 +90,6 @@ function rendererConfig() {
   return { origin, secret };
 }
 
-/** Whitelist schema fields and the working values only. Never serialize the store row itself. */
-function draftRecord(collection: CmsCollection, row: CmsRecord): CmsRecord {
-  const { id, publishStatus, createdAt, modifiedAt } = row;
-  const values: CmsRecord["values"] = {};
-  for (const { key } of collection.fields) {
-    if (collection.id === "site-settings" && key.startsWith("analytics")) continue;
-    if (Object.hasOwn(row.values, key)) values[key] = row.values[key];
-  }
-  return { id, publishStatus, createdAt, modifiedAt, values };
-}
-
 async function snapshot(editor: AuthUser, selected: Selection, signal: AbortSignal) {
   const workspace = requireWorkspace().key;
   const site = currentSite()!.slug;
@@ -101,6 +100,7 @@ async function snapshot(editor: AuthUser, selected: Selection, signal: AbortSign
   if (selected.target && !target && selected.path === undefined) missing();
   const store = getDataStore();
   const collections: Record<string, CmsRecord[]> = {};
+  const labels = new Map<string, Map<string, PreviewLabel>>();
   let scanned = 0;
   let bytes = 0;
   for (const collection of registry) {
@@ -122,7 +122,7 @@ async function snapshot(editor: AuthUser, selected: Selection, signal: AbortSign
         seen.add(row.id);
         if (row.publishStatus !== "published" && row.publishStatus !== "draft" && row.publishStatus !== "queued_to_publish" &&
             !(row.publishStatus === "not_published" && target?.collectionId === collection.id && row.id === target.recordId)) continue;
-        const record = draftRecord(collection, row);
+        const record = buildRecord(collection, row);
         bytes += Buffer.byteLength(JSON.stringify(record));
         if (bytes > maxJsonBytes) tooLarge();
         rows.push(record);
@@ -131,13 +131,27 @@ async function snapshot(editor: AuthUser, selected: Selection, signal: AbortSign
     scanned += seen.size;
     if (target?.collectionId === collection.id && !rows.some(({ id }) => id === target.recordId)) missing();
     collections[collection.id] = rows;
+    labels.set(collection.id, new Map(rows.map(row => [row.id, previewLabel(collection, row)])));
   }
   const body = JSON.stringify({ workspace, site, features, target, path: selected.path, collections });
   if (Buffer.byteLength(body) > maxJsonBytes) tooLarge();
-  return body;
+  return { body, labels };
 }
 
-async function readResult(response: Response, secret: string) {
+/** A renderer can link a generated page only to a record in this request's snapshot. */
+function linkedPages(records: unknown, paths: string[], labels: Map<string, Map<string, PreviewLabel>>) {
+  if (!Array.isArray(records) || records.length > paths.length) failed();
+  const available = new Set(paths);
+  return records.map(record => {
+    if (!object(record) || !pagePath(record.path) || !available.delete(record.path) ||
+        typeof record.collectionId !== "string" || typeof record.recordId !== "string") failed();
+    const label = labels.get(record.collectionId)?.get(record.recordId);
+    if (!label) failed();
+    return { path: record.path, ...label };
+  });
+}
+
+async function readResult(response: Response, secret: string, labels: Map<string, Map<string, PreviewLabel>>) {
   if (response.status !== 200 || !response.body || !/^application\/json(?:;|$)/i.test(response.headers.get("content-type") ?? "") ||
       Number(response.headers.get("content-length")) > maxJsonBytes) {
     await response.body?.cancel().catch(() => {});
@@ -161,12 +175,15 @@ async function readResult(response: Response, secret: string) {
   }
   const data: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   if (!object(data)) failed();
-  const { html, path, paths, mediaOrigin } = data;
+  const { html, path, paths, pageRecords, mediaOrigin } = data;
   if (typeof html !== "string" || !html.trim() || Buffer.byteLength(html) > maxHtmlBytes ||
-      !pagePath(path) || !Array.isArray(paths) || paths.length > 4096 || !paths.every(pagePath) ||
+      !pagePath(path) || !Array.isArray(paths) || paths.length > 4096 || !paths.every(pagePath) || !paths.includes(path) ||
       (mediaOrigin !== undefined && !trustedOrigin(mediaOrigin, false))) failed();
-  const result = { html, path, paths, ...(mediaOrigin ? { mediaOrigin } : {}) };
-  if (JSON.stringify(result).includes(secret)) failed();
+  // Older per-site renderers still send the path list only.
+  const pages = pageRecords === undefined ? undefined : linkedPages(pageRecords, paths, labels);
+  const result = { html, path, paths, ...(pages ? { pages } : {}), ...(mediaOrigin ? { mediaOrigin } : {}) };
+  const serialized = JSON.stringify(result);
+  if (serialized.includes(secret) || Buffer.byteLength(serialized) > maxJsonBytes) failed();
   return result;
 }
 
@@ -180,14 +197,14 @@ export async function renderDraftPreview(request: VercelRequest, editor: AuthUse
   const deadline = AbortSignal.timeout(30_000);
   const run = async () => {
     await limitRequest(request, "draft-preview", editor.id, 60);
-    const body = await snapshot(editor, selected, deadline);
+    const { body, labels } = await snapshot(editor, selected, deadline);
     deadline.throwIfAborted();
     const response = await fetch(`${origin}/render`, {
       method: "POST", body, redirect: "error", credentials: "omit", cache: "no-store",
       headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json", Accept: "application/json" },
       signal: AbortSignal.any([deadline, AbortSignal.timeout(25_000)])
     });
-    return { ...await readResult(response, secret), assetOrigin: origin };
+    return { ...await readResult(response, secret, labels), assetOrigin: origin };
   };
   try {
     // Bound even a stalled database page. Any late result stops before the

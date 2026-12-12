@@ -1,0 +1,101 @@
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import { CmsError, type CmsRecord, type ReviewedRecord } from "../../domains/cms-schema/index.js";
+import { buildRecord } from "../cms/build-record.js";
+import { publicRedirects } from "../cms/redirects.js";
+import { listPublishedRecords, listRecords, validatedQueue } from "../cms/service.js";
+import { ApiError } from "../http.js";
+import { getServiceClient } from "../supabase.js";
+import { siteKey, workspaceEnv } from "../workspaces.js";
+import { readRevision } from "./revision.js";
+
+// The entire response (including its JSON envelope) must fit in a single build request.
+const maxBytes = 3584 * 1024;
+const maxRows = 3000;
+
+type Snapshot = {
+  site: string;
+  revision: string;
+  collections: Record<string, CmsRecord[]>;
+  redirects: ReturnType<typeof publicRedirects>;
+};
+
+function stagingSecret(): string | undefined {
+  const token = workspaceEnv("STAGING_CONTENT_SECRET");
+  return token && /^[!-~]{32,512}$/.test(token) ? token : undefined;
+}
+
+export function stagingConfigured(): boolean {
+  return Boolean(stagingSecret());
+}
+
+export function requireStagingSecret(input: unknown) {
+  const key = stagingSecret();
+  if (!key || typeof input !== "string" || Buffer.byteLength(input) !== key.length ||
+      !timingSafeEqual(Buffer.from(key), Buffer.from(input))) {
+    throw new ApiError(401, "unauthorized", "A staging build credential is required.");
+  }
+}
+
+function unavailable(): never {
+  throw new CmsError("unavailable", "Check this site’s staging credentials and database migration.");
+}
+
+function tooLarge(): never {
+  throw new ApiError(413, "staging_too_large", "The site exceeds the staging snapshot limit.");
+}
+
+/**
+ * Overlay only reviewed working copies on the last public versions. A draft
+ * edit keeps its original live values. A new draft has no version to show.
+ * This operation never advances the public marker, deletes files or dequeues.
+ */
+export async function stageReviewed(reviewed: ReviewedRecord[]): Promise<{ published: number; revision: string }> {
+  if (!Array.isArray(reviewed)) throw new CmsError("validation", "Review the current queue before staging.");
+  if (reviewed.length > maxRows) tooLarge();
+  const db = getServiceClient();
+  if (!db || !stagingConfigured()) unavailable();
+  const liveRevision = await readRevision();
+  if (!liveRevision) unavailable();
+  const { collections, queues, queued } = await validatedQueue(undefined, reviewed);
+  const snapshot: Snapshot = { site: siteKey(), revision: randomUUID(), collections: {}, redirects: [] };
+  let remaining = maxRows;
+  let bytes = 0;
+  for (const collection of collections) {
+    const live = await listPublishedRecords(collection.id, { limit: remaining + 1 }, { omitAnalyticsSettings: true });
+    if (live.total > remaining) tooLarge();
+    const rows = new Map(live.records.map((record) => [record.id, record]));
+    if (rows.size !== live.total) throw new CmsError("conflict", "Published content changed. Review the queue again.");
+    for (const record of queued.get(collection.id) ?? []) rows.set(record.id, record);
+    remaining -= rows.size;
+    if (remaining < 0) tooLarge();
+    const records = [...rows.values()].map((record) => buildRecord(collection, record, "published"));
+    records.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id));
+    bytes += Buffer.byteLength(JSON.stringify(records));
+    if (bytes > maxBytes) tooLarge();
+    snapshot.collections[collection.id] = records;
+  }
+  const rules = await listRecords("redirect-rules", { limit: remaining + 1 });
+  if (rules.total > remaining) tooLarge();
+  snapshot.redirects = publicRedirects(rules.records);
+  if (Buffer.byteLength(JSON.stringify(snapshot)) > maxBytes) tooLarge();
+
+  const { error } = await db.rpc("cms_stage_reviewed", {
+    queues, live_revision: liveRevision, content: snapshot
+  }).abortSignal(AbortSignal.timeout(8000));
+  if (error?.code === "PT409") throw new CmsError("conflict", "The queue or published content changed. Review the current items again.");
+  if (error) unavailable();
+  return { published: reviewed.length, revision: snapshot.revision };
+}
+
+export async function readStaging(): Promise<Snapshot> {
+  const db = getServiceClient();
+  if (!db) unavailable();
+  const { data, error } = await db.from("cms_staging_content").select("snapshot").eq("id", 1)
+    .abortSignal(AbortSignal.timeout(5000)).maybeSingle();
+  if (error) unavailable();
+  if (!data) throw new ApiError(404, "staging_missing", "Publish to staging before building this site.");
+  const snapshot = data.snapshot as Snapshot;
+  if (snapshot?.site !== siteKey() || typeof snapshot.revision !== "string" ||
+      !snapshot.collections || !Array.isArray(snapshot.redirects)) unavailable();
+  return snapshot;
+}

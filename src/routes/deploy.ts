@@ -1,5 +1,8 @@
 import { deploymentRevision, verifyDeployments } from "../services/publishing/revision.js";
-import { ok, readJsonBody, withApi } from "../services/http.js";
+import { parseTarget } from "../services/publishing/targets.js";
+import { requireDestination } from "../services/publishing/service.js";
+import { readStaging } from "../services/publishing/staging.js";
+import { ApiError, ok, readJsonBody, withApi } from "../services/http.js";
 import { requireAuth } from "../services/auth.js";
 import { deployHookConfigured, triggerDeploy } from "../services/vercel.js";
 
@@ -12,7 +15,17 @@ import { deployHookConfigured, triggerDeploy } from "../services/vercel.js";
  */
 export default withApi(["POST"], async (request, response) => {
   requireAuth(request);
-  const body = readJsonBody<{ revision?: unknown }>(request);
+  const body = readJsonBody<{ target?: unknown; revision?: unknown }>(request);
+  const target = parseTarget(body?.target);
+  if (target) await requireDestination(target);
+  if (target === "staging") {
+    const { revision } = await readStaging();
+    if (body.revision !== undefined && body.revision !== revision) {
+      throw new ApiError(409, "publication_changed", "Staging changed. Review the latest queue before publishing.");
+    }
+    ok(response, { ...await triggerDeploy(target), revision });
+    return;
+  }
   const revision = verifyDeployments() && deployHookConfigured() ? await deploymentRevision(body?.revision) : undefined;
-  ok(response, { ...await triggerDeploy(), ...(revision ? { revision } : {}) });
+  ok(response, { ...await triggerDeploy(target), ...(revision ? { revision } : {}) });
 }, "required");

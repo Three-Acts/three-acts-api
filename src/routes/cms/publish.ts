@@ -2,14 +2,16 @@ import type { PublishBody } from "../../domains/cms-schema/index.js";
 import { ApiError, ok, readJsonBody, withApi } from "../../services/http.js";
 import { requireAuth } from "../../services/auth.js";
 import { publishQueued } from "../../services/cms/service.js";
+import { requireDestination } from "../../services/publishing/service.js";
+import { stageReviewed } from "../../services/publishing/staging.js";
+import { parseTarget } from "../../services/publishing/targets.js";
 import { agencyEnabled, isHosted } from "../../services/workspaces.js";
 
 /**
  * POST /api/cms/publish  body PublishBody -> { published: number, revision?: string }
  *
- * Publish step 1: flips every `queued_to_publish` record (optionally scoped
- * to one collection) to `published`. Triggering the site rebuild is a
- * separate step — see /api/deploy.
+ * Staging copies the reviewed queue into its own snapshot. Production promotes
+ * the queue. The matching site rebuild is a separate step in /api/deploy.
  */
 export default withApi(["POST"], async (request, response) => {
   const user = requireAuth(request);
@@ -18,8 +20,15 @@ export default withApi(["POST"], async (request, response) => {
       (body.collectionId !== undefined && (typeof body.collectionId !== "string" || !body.collectionId.trim()))) {
     throw new ApiError(400, "validation", "Choose a collection or publish the whole reviewed queue.");
   }
-  if (isHosted() && body.reviewed === undefined) {
+  const target = parseTarget(body.target);
+  if ((target || isHosted()) && body.reviewed === undefined) {
     throw new ApiError(409, "conflict", "Review the current queue in the latest version of Source before publishing.");
+  }
+  if (target) await requireDestination(target);
+  if (target === "staging") {
+    if (body.collectionId || !Array.isArray(body.reviewed)) throw new ApiError(400, "validation", "Review all queued items before staging.");
+    ok(response, await stageReviewed(body.reviewed));
+    return;
   }
   const result = await publishQueued(body.collectionId, body.reviewed);
   if (agencyEnabled() && result.published > 0) {

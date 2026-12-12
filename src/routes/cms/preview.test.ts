@@ -180,6 +180,39 @@ test("only signed CMS members can preview, with server-selected site credentials
   assert.deepEqual(calls, []);
 });
 
+test("preview names and statuses are resolved only from the scoped editorial snapshot", async (t) => {
+  const { preview, respond } = await fixture(t);
+  setDataStoreForTests(new MemoryDataStore(() => ({
+    "page-settings": [{ ...row("home", "published"), values: { pageName: "Welcome", metaTitle: "Search title", pagePath: "/" } }],
+    articles: [row("story", "draft", "From the coast"), row("hidden", "not_published", "Private draft")],
+    authors: [{ ...row("writer", "queued_to_publish"), values: { name: "Alex", slug: "alex" } }]
+  })));
+  const home = { path: "/", collectionId: "page-settings", recordId: "home" };
+  const story = { path: "/blog/story", collectionId: "articles", recordId: "story" };
+  const writer = { path: "/authors/alex", collectionId: "authors", recordId: "writer" };
+  const hidden = { path: "/blog/hidden", collectionId: "articles", recordId: "hidden" };
+  const reply = (pageRecords: unknown[]) => respond(res => {
+    res.end(JSON.stringify({ ...rendered, paths: ["/", "/blog/story", "/authors/alex", "/blog/hidden"], pageRecords }));
+  });
+  reply([home, { ...story, label: "Wrong", publishStatus: "published" }, writer]);
+  const { data } = await (await preview()).json();
+  assert.deepEqual(data.pages, [
+    { path: "/", kind: "page", label: "Welcome", publishStatus: "published" },
+    { path: "/blog/story", kind: "cms", label: "From the coast", publishStatus: "draft" },
+    { path: "/authors/alex", kind: "cms", label: "Alex", publishStatus: "queued_to_publish" }
+  ]);
+  assert.doesNotMatch(JSON.stringify(data), /Search title|Private draft|recordId|pageRecords/);
+  for (const invalid of [[hidden], [home, home], [{ ...home, path: "/unknown" }], [{ ...home, collectionId: "orders" }]]) {
+    reply(invalid);
+    assert.equal((await preview()).status, 502);
+  }
+  reply([hidden]);
+  const targeted = await preview({ target: { collectionId: "articles", recordId: "hidden" } });
+  assert.deepEqual((await targeted.json()).data.pages, [
+    { path: "/blog/hidden", kind: "cms", label: "Private draft", publishStatus: "not_published" }
+  ]);
+});
+
 test("renderer failures are private, redirects refused, oversized HTML and unsafe metadata rejected", async (t) => {
   const { preview, calls, origin, respond } = await fixture(t);
   for (const [status, expected, code] of [

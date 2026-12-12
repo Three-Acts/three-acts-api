@@ -42,7 +42,7 @@ export function verifyDeployments() {
   return isHosted() || Boolean(workspaceEnv("PUBLISH_VERIFY_ORIGIN"));
 }
 
-async function readRevision(): Promise<string | undefined> {
+export async function readRevision(): Promise<string | undefined> {
   const client = getServiceClient();
   if (!client) {
     if (isHosted()) unavailable();
@@ -82,10 +82,10 @@ export async function deploymentRevision(requested: unknown): Promise<string> {
   return buildRevision(current);
 }
 
-async function readLiveMarker(origin: URL): Promise<unknown> {
+export async function readLiveMarker(origin: URL, file: "three-acts-publication.json" | "three-acts-staging.json" = "three-acts-publication.json"): Promise<unknown> {
   // No redirects or credentials. Resolve only public addresses at connection
   // time and bound a chunked response just as strictly as a declared length.
-  const url = new URL("/three-acts-publication.json", origin);
+  const url = new URL("/" + file, origin);
   url.searchParams.set("check", randomUUID());
   const signal = AbortSignal.timeout(3500);
   const response = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
