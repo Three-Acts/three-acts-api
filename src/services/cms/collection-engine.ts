@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { validateRouteChanges } from "../../domains/cms-schema/redirects.js";
+import { currentSite } from "../workspaces.js";
 import { hasPublishWorkflow, resolveSavedStatus, validateUniqueFieldValues } from "../../domains/cms-schema/index.js";
 import type { CmsCollection, CmsRecord, CmsRecordValue, ListRecordsOptions, ListRecordsResult, PublishStatus } from "../../domains/cms-schema/index.js";
-import type { NewRecordRow } from "./store.js";
+import { publicSnapshot, type NewRecordRow } from "./store.js";
+import { pageArticles } from "./article-page.js";
 
 /** Field types whose values are matched against a free-text search term. */
 const SEARCHABLE_FIELD_TYPES = new Set(["text", "textarea", "slug"]);
@@ -9,8 +12,12 @@ const SEARCHABLE_FIELD_TYPES = new Set(["text", "textarea", "slug"]);
 /** Statuses whose live snapshot is on the site (a draft or queued record keeps serving its last published snapshot). */
 const LIVE_STATUSES = new Set<PublishStatus>(["published", "draft", "queued_to_publish"]);
 
-export function cloneRecord(record: CmsRecord): CmsRecord {
-  return { ...record, values: { ...record.values }, liveValues: record.liveValues ? { ...record.liveValues } : null };
+export type StoredRecord = CmsRecord & { briefData?: string };
+
+export function cloneRecord(record: StoredRecord): CmsRecord {
+  const copy = { ...record, values: { ...record.values }, liveValues: record.liveValues ? { ...record.liveValues } : null };
+  delete copy.briefData;
+  return copy;
 }
 
 function getSortValue(record: CmsRecord, key: string): CmsRecordValue {
@@ -53,11 +60,24 @@ function compareValues(a: CmsRecordValue, b: CmsRecordValue): number {
 export class RecordCollectionEngine {
   constructor(
     private readonly collection: CmsCollection,
-    private readonly records: CmsRecord[],
-    private readonly onChange?: () => void
+    private readonly records: StoredRecord[],
+    private readonly onChange?: () => void,
+    private readonly relatedRows?: (id: string) => CmsRecord[] | undefined
   ) {}
 
+  /** Recheck at the mutation itself, after any concurrent asynchronous preflights. */
+  private checkRoutes(candidates: CmsRecord[]) {
+    const id = this.collection.id;
+    if (id !== "articles" && id !== "redirect-rules") return;
+    const rows = (key: string) => key === id ? this.records : this.relatedRows?.(key) ?? [];
+    validateRouteChanges(id, candidates, rows("articles"), rows("redirect-rules"), currentSite()?.siteUrl);
+  }
+
   list(options: ListRecordsOptions): ListRecordsResult {
+    if (options.articlePage && this.collection.id === "articles") {
+      const page = pageArticles(this.records, options);
+      return { ...page, records: page.records.map(cloneRecord) };
+    }
     return this.query(this.records.map(cloneRecord), options);
   }
 
@@ -72,7 +92,7 @@ export class RecordCollectionEngine {
     }
     const live = this.records
       .filter((record) => LIVE_STATUSES.has(record.publishStatus) && record.liveValues)
-      .map(({ liveValues, ...record }): CmsRecord => ({ ...record, values: { ...(liveValues ?? {}) } }));
+      .map((record) => publicSnapshot(this.collection, record));
     return this.query(live, {
       ...options, publishStatus: undefined, sort: options.sort ?? { key: "createdAt", direction: "desc" }
     });
@@ -109,7 +129,10 @@ export class RecordCollectionEngine {
     return { records: page, total };
   }
 
-  count(filter?: { publishStatus?: PublishStatus }): number {
+  count(filter?: { publishStatus?: PublishStatus; unread?: true }): number {
+    if (filter?.unread) {
+      return this.records.filter((record) => record.values.unread === "yes" && (!filter.publishStatus || record.publishStatus === filter.publishStatus)).length;
+    }
     if (!filter?.publishStatus) {
       return this.records.length;
     }
@@ -121,11 +144,32 @@ export class RecordCollectionEngine {
     return record ? cloneRecord(record) : null;
   }
 
+  markSubmissionRead(recordId: string) {
+    if (this.collection.id !== "form-submissions") return null;
+    const row = this.records.find(({ id }) => id === recordId);
+    if (!row) return null;
+    if (row.values.unread === "yes") {
+      row.values = { ...row.values, unread: "" };
+      row.modifiedAt = new Date().toISOString();
+      this.onChange?.();
+    }
+    return cloneRecord(row);
+  }
+
+  getSubmissionBrief(recordId: string) {
+    if (this.collection.id !== "form-submissions") return null;
+    const row = this.records.find(({ id }) => id === recordId);
+    const name = row?.values.briefName;
+    return row?.values.form === "inquiry" && row.briefData && typeof name === "string" && name
+      ? { name, data: row.briefData } : null;
+  }
+
   insert(rows: NewRecordRow[]): CmsRecord[] {
     const now = new Date().toISOString();
     const inserted = rows.map(
-      (row): CmsRecord => ({
+      (row): StoredRecord => ({
         id: row.id ?? randomUUID(),
+        ...(row.briefData && { briefData: row.briefData }),
         publishStatus: row.publishStatus,
         createdAt: row.createdAt ?? now,
         modifiedAt: now,
@@ -136,6 +180,7 @@ export class RecordCollectionEngine {
 
     if (rows.some((row) => row.id && this.records.some(({ id }) => id === row.id))) throw new Error("Duplicate record ID.");
     validateUniqueFieldValues(this.collection, inserted, this.records);
+    this.checkRoutes(inserted);
     this.records.unshift(...inserted);
     this.onChange?.();
     return inserted.map(cloneRecord);
@@ -153,16 +198,24 @@ export class RecordCollectionEngine {
     }
 
     const stored = this.records[index];
+    // Profile or product edits can race a simulated checkout within one clock tick.
+    // Keep their optimistic revisions distinct even in the local stores.
+    const previous = Date.parse(stored.modifiedAt);
+    const modifiedAt = (this.collection.id === "customers" || this.collection.id === "products") && Number.isFinite(previous)
+      ? new Date(Math.max(Date.now(), previous + 1))
+      : new Date();
     // A live patch (site-driven stock changes) lands in the snapshot too, so
     // the publish model below compares against the patched snapshot and a
     // published record whose only change is that patch stays published.
     const base = liveValuesPatch && stored.liveValues ? { ...stored, liveValues: { ...stored.liveValues, ...liveValuesPatch } } : stored;
-    const updated: CmsRecord = {
+    const updated: StoredRecord = {
       ...cloneRecord(record),
+      ...(stored.briefData && { briefData: stored.briefData }),
       ...this.resolveSnapshot(base, record),
-      modifiedAt: new Date().toISOString()
+      modifiedAt: modifiedAt.toISOString()
     };
     validateUniqueFieldValues(this.collection, [updated], this.records);
+    this.checkRoutes([updated]);
     this.records[index] = updated;
     this.onChange?.();
     return cloneRecord(updated);
@@ -183,11 +236,11 @@ export class RecordCollectionEngine {
     return true;
   }
 
-  publishQueued(): number {
+  publishQueued(selection?: ReadonlySet<string>): number {
     let count = 0;
 
     for (const record of this.records) {
-      if (record.publishStatus === "queued_to_publish") {
+      if (record.publishStatus === "queued_to_publish" && (!selection || selection.has(record.id))) {
         record.publishStatus = "published";
         record.liveValues = { ...record.values };
         record.modifiedAt = new Date().toISOString();
@@ -203,6 +256,10 @@ export class RecordCollectionEngine {
 
   setPublishStatus(recordIds: string[], status: PublishStatus): CmsRecord[] {
     const byId = new Map(this.records.map((record) => [record.id, record]));
+    if (this.collection.id === "articles" && status === "queued_to_publish") {
+      const ids = new Set(recordIds);
+      this.checkRoutes(this.records.filter(({ id }) => ids.has(id)).map((row) => ({ ...row, publishStatus: status })));
+    }
     const now = new Date().toISOString();
     const updated: CmsRecord[] = [];
 

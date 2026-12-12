@@ -1,6 +1,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { currentSite } from "../workspaces.js";
 import {
   CmsError,
+  collectionRegistry,
+  validateRouteChanges,
   columnForField,
   hasPublishWorkflow,
   resolveSavedStatus,
@@ -14,7 +17,7 @@ import {
   type PublishStatus
 } from "../../domains/cms-schema/index.js";
 import { getServiceClient } from "../supabase.js";
-import { cmsBuckets, type CmsBlobStore, type CmsDataStore, type FileDeletionQuery, type NewRecordRow, type PublicationQueues, type QueuedFileDeletion, type StoredBlob, type UpdateRecordOptions } from "./store.js";
+import { cmsBuckets, publicSnapshot, type CmsBlobStore, type CmsDataStore, type FileDeletionQuery, type NewRecordRow, type PublicationQueues, type QueuedFileDeletion, type StoredBlob, type UpdateRecordOptions } from "./store.js";
 
 /** Field types whose backing column is free text and safe to `ilike` search over. */
 const SEARCHABLE_FIELD_TYPES = new Set<CmsField["type"]>(["text", "textarea", "slug"]);
@@ -25,6 +28,11 @@ function requireClient(): SupabaseClient {
     throw new CmsError("unavailable", "Supabase is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.");
   }
   return client;
+}
+
+/** A concurrent editor can claim the same discount between preflight and commit. */
+function discountConflict(): CmsError {
+  return new CmsError("validation", "This discount code already exists. Edit that promotion or choose another code.", { details: { field: "code" } });
 }
 
 /** Stored files waiting for the next live publish (`CmsDataStore.queueFileDeletions`). */
@@ -91,13 +99,23 @@ function toIsoString(raw: unknown): string {
   return new Date().toISOString();
 }
 
+/** The private PDF column is fetched only by getSubmissionBrief, never as part of a CMS row. */
+function recordColumns(collection: CmsCollection): string {
+  if (collection.id !== "form-submissions") return "*";
+  const sys = systemColumnsFor(collection);
+  return [sys.id, sys.publishStatus, sys.createdAt, sys.modifiedAt,
+    ...collection.fields.map((field) => columnForField(collection, field))].join(",");
+}
+
 function mapRowToRecord(collection: CmsCollection, row: Record<string, unknown>): CmsRecord {
   const sys = systemColumnsFor(collection);
   const values: Record<string, CmsRecordValue> = {};
 
   for (const field of collection.fields) {
     const column = columnForField(collection, field);
-    values[field.key] = toRecordValue(field, row[column]);
+    values[field.key] = collection.id === "form-submissions" && field.key === "consent" && row[column] == null
+      ? null
+      : toRecordValue(field, row[column]);
   }
 
   return {
@@ -113,7 +131,11 @@ function mapRowToRecord(collection: CmsCollection, row: Record<string, unknown>)
 function snapshotValues(collection: CmsCollection, raw: unknown): Record<string, CmsRecordValue> | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const input = raw as Record<string, unknown>;
-  return Object.fromEntries(collection.fields.map((field) => [field.key, toRecordValue(field, input[field.key])]));
+  return Object.fromEntries(collection.fields.map((field) => {
+    const value = input[field.key];
+    if (field.type === "number" && field.commerce && typeof value !== "number") return [field.key, null];
+    return [field.key, toRecordValue(field, value)];
+  }));
 }
 
 /** Kept deterministic to match scripts/schema/sql.ts without importing build tooling. */
@@ -141,6 +163,21 @@ export class SupabaseDataStore implements CmsDataStore {
 
   constructor(private readonly getClient: () => SupabaseClient = requireClient) {}
 
+  /** Read before either table. The database compares this token under lock at commit. */
+  private async checkedRoutes(collection: CmsCollection, changes: NewRecordRow[] | Set<string>) {
+    if (collection.id !== "redirect-rules" &&
+        (collection.id !== "articles" || (Array.isArray(changes) && !changes.some((row) => row.publishStatus === "queued_to_publish")))) return {};
+    const { data, error } = await this.getClient().from("cms_publication").select("route_revision").eq("id", 1).single();
+    if (error || !data?.route_revision) throw new CmsError("unavailable", "Check the site’s article redirects migration.");
+    const read = (id: string) => this.listRecords(collectionRegistry.find((item) => item.id === id)!, {});
+    const [articles, rules] = await Promise.all([read("articles"), read("redirect-rules")]);
+    const candidates = changes instanceof Set
+      ? articles.records.filter(({ id }) => changes.has(id)).map((row) => ({ ...row, publishStatus: "queued_to_publish" as const }))
+      : changes;
+    validateRouteChanges(collection.id, candidates, articles.records, rules.records, currentSite()?.siteUrl);
+    return { checked_route_revision: data.route_revision };
+  }
+
   private async queryRows(collection: CmsCollection, options: ListRecordsOptions, live: boolean): Promise<{ rows: Record<string, unknown>[]; total: number }> {
     const client = this.getClient();
     const sys = systemColumnsFor(collection);
@@ -153,7 +190,7 @@ export class SupabaseDataStore implements CmsDataStore {
     // contract means all matching rows, notably for whole-queue preflight.
     // Advance by actual response size so a lower configured cap is safe too.
     while (rows.length < requested) {
-      let query = client.from(collection.tableName).select("*", { count: "exact" });
+      let query = client.from(collection.tableName).select<string, Record<string, unknown>>(recordColumns(collection), { count: "exact" });
       if (live) {
         query = query.not(sys.liveValues, "is", null).in(sys.publishStatus, ["published", "draft", "queued_to_publish"]);
       } else if (options.publishStatus) {
@@ -204,19 +241,16 @@ export class SupabaseDataStore implements CmsDataStore {
     if (!hasPublishWorkflow(collection)) return { records: [], total: 0 };
     const { rows, total } = await this.queryRows(collection, options, true);
     return {
-      records: rows.map((row) => {
-        const record = mapRowToRecord(collection, row);
-        // Never fall back to working values for a public response.
-        return { ...record, values: { ...record.liveValues }, liveValues: undefined };
-      }),
+      records: rows.map((row) => publicSnapshot(collection, mapRowToRecord(collection, row))),
       total
     };
   }
 
-  async countRecords(collection: CmsCollection, filter?: { publishStatus?: PublishStatus }): Promise<number> {
+  async countRecords(collection: CmsCollection, filter?: { publishStatus?: PublishStatus; unread?: true }): Promise<number> {
     const client = this.getClient();
     const sys = systemColumnsFor(collection);
-    let query = client.from(collection.tableName).select("*", { count: "exact", head: true });
+    let query = client.from(collection.tableName).select(sys.id, { count: "exact", head: true });
+    if (filter?.unread) query = query.eq("unread", "yes");
     if (filter?.publishStatus) {
       query = query.eq(sys.publishStatus, filter.publishStatus);
     }
@@ -230,11 +264,40 @@ export class SupabaseDataStore implements CmsDataStore {
   async getRecord(collection: CmsCollection, recordId: string): Promise<CmsRecord | null> {
     const client = this.getClient();
     const sys = systemColumnsFor(collection);
-    const { data, error } = await client.from(collection.tableName).select("*").eq(sys.id, recordId).maybeSingle();
+    const { data, error } = await client.from(collection.tableName).select<string, Record<string, unknown>>(recordColumns(collection)).eq(sys.id, recordId).maybeSingle();
     if (error) {
       throw error;
     }
     return data ? mapRowToRecord(collection, data as Record<string, unknown>) : null;
+  }
+
+  async markSubmissionRead(collection: CmsCollection, recordId: string) {
+    if (collection.id !== "form-submissions") return null;
+    const { data, error } = await this.getClient().from(collection.tableName)
+      .update({ unread: "" }).eq(systemColumnsFor(collection).id, recordId).eq("unread", "yes")
+      .select<string, Record<string, unknown>>(recordColumns(collection)).maybeSingle();
+    if (error) throw new CmsError("unavailable", "The submission could not be marked as read.");
+    return data ? mapRowToRecord(collection, data) : this.getRecord(collection, recordId);
+  }
+
+  async getSubmissionBrief(collection: CmsCollection, recordId: string) {
+    if (collection.id !== "form-submissions") return null;
+    const { data, error } = await this.getClient().from(collection.tableName).select("brief_name,brief_data")
+      .eq(systemColumnsFor(collection).id, recordId).eq("form", "inquiry").maybeSingle();
+    if (error) throw new CmsError("unavailable", "The project brief could not be retrieved.");
+    return data?.brief_name && data.brief_data ? { name: data.brief_name, data: data.brief_data } : null;
+  }
+
+  async recordsByIds(collection: CmsCollection, ids: string[]): Promise<CmsRecord[]> {
+    const client = this.getClient();
+    const records: CmsRecord[] = [];
+    // Limit the length of the URL, including the UUID list.
+    for (let index = 0; index < ids.length; index += 80) {
+      const { data, error } = await client.from(collection.tableName).select<string, Record<string, unknown>>(recordColumns(collection)).in(systemColumnsFor(collection).id, ids.slice(index, index + 80));
+      if (error) throw error;
+      for (const row of data ?? []) records.push(mapRowToRecord(collection, row));
+    }
+    return records;
   }
 
   async insertRecords(
@@ -245,8 +308,11 @@ export class SupabaseDataStore implements CmsDataStore {
     const sys = systemColumnsFor(collection);
     const now = new Date().toISOString();
 
+    const check = await this.checkedRoutes(collection, rows);
     const payload = rows.map((row) => ({
+      ...check,
       ...mapRecordToRow(collection, row.values),
+      ...(row.briefData && { brief_data: row.briefData }),
       ...(row.id ? { [sys.id]: row.id } : {}),
       [sys.publishStatus]: row.publishStatus,
       ...(hasPublishWorkflow(collection) ? { [sys.liveValues]: row.publishStatus === "published" ? row.values : null } : {}),
@@ -254,7 +320,9 @@ export class SupabaseDataStore implements CmsDataStore {
       [sys.modifiedAt]: now
     }));
 
-    const { data, error } = await client.from(collection.tableName).insert(payload).select("*");
+    const { data, error } = await client.from(collection.tableName).insert(payload).select<string, Record<string, unknown>>(recordColumns(collection));
+    if (error?.code === "PT409") throw new CmsError("conflict", error.message);
+    if (error?.code === "23505" && collection.id === "discount-codes") throw discountConflict();
     if (error) {
       throw error;
     }
@@ -274,6 +342,7 @@ export class SupabaseDataStore implements CmsDataStore {
     const { publishStatus: status, liveValues } = resolveSavedStatus(collection, { publishStatus: stored.publishStatus, liveValues: patchedLive }, record.publishStatus, record.values);
 
     const payload: Record<string, unknown> = {
+      ...await this.checkedRoutes(collection, [{ ...record, publishStatus: status }]),
       ...mapRecordToRow(collection, record.values),
       [sys.publishStatus]: status,
       [sys.modifiedAt]: new Date().toISOString(),
@@ -282,8 +351,9 @@ export class SupabaseDataStore implements CmsDataStore {
     // Always condition on the snapshot we read, including system writes.
     // A concurrent promotion/edit must not be overwritten by this request.
     const { data, error } = await client.from(collection.tableName).update(payload)
-      .eq(sys.id, record.id).eq(sys.modifiedAt, stored.modifiedAt).select("*");
-    if (error?.code === "PT409" && collection.id === "orders") throw new CmsError("conflict", error.message);
+      .eq(sys.id, record.id).eq(sys.modifiedAt, stored.modifiedAt).select<string, Record<string, unknown>>(recordColumns(collection));
+    if (error?.code === "PT409") throw new CmsError("conflict", error.message);
+    if (error?.code === "23505" && collection.id === "discount-codes") throw discountConflict();
     if (error) throw error;
     if (data && data.length > 0) return mapRowToRecord(collection, data[0] as Record<string, unknown>);
     return await this.getRecord(collection, record.id) ? "conflict" : null;
@@ -293,7 +363,7 @@ export class SupabaseDataStore implements CmsDataStore {
     const client = this.getClient();
     const sys = systemColumnsFor(collection);
     const { data, error } = await client.from(collection.tableName).delete().eq(sys.id, recordId).select(sys.id);
-    if (error?.code === "PT409" && collection.id === "orders") throw new CmsError("conflict", error.message);
+    if (error?.code === "PT409") throw new CmsError("conflict", error.message);
     if (error) throw error;
     return (data?.length ?? 0) > 0;
   }
@@ -321,11 +391,13 @@ export class SupabaseDataStore implements CmsDataStore {
     const sys = systemColumnsFor(collection);
     const now = new Date().toISOString();
 
+    const check = status === "queued_to_publish" ? await this.checkedRoutes(collection, new Set(recordIds)) : {};
     const { data, error } = await client
       .from(collection.tableName)
-      .update({ [sys.publishStatus]: status, [sys.modifiedAt]: now, ...(hasPublishWorkflow(collection) && status === "not_published" ? { [sys.liveValues]: null } : {}) })
+      .update({ ...check, [sys.publishStatus]: status, [sys.modifiedAt]: now, ...(hasPublishWorkflow(collection) && status === "not_published" ? { [sys.liveValues]: null } : {}) })
       .in(sys.id, recordIds)
-      .select("*");
+      .select<string, Record<string, unknown>>(recordColumns(collection));
+    if (error?.code === "PT409") throw new CmsError("conflict", error.message);
     if (error) {
       throw error;
     }
@@ -349,9 +421,10 @@ export class SupabaseDataStore implements CmsDataStore {
     if (error) throw error;
   }
 
-  async listFileDeletions({ limit = 1000, publishedBy }: FileDeletionQuery = {}): Promise<QueuedFileDeletion[]> {
+  async listFileDeletions({ limit = 1000, publishedBy, url }: FileDeletionQuery = {}): Promise<QueuedFileDeletion[]> {
     let query = this.getClient().from(FILE_DELETIONS_TABLE).select("url, requested_at, published_at");
     if (publishedBy !== undefined) query = query.lte("published_at", publishedBy);
+    if (url !== undefined) query = query.eq("url", url);
     const { data, error } = await query.order("published_at", { nullsFirst: false }).order("requested_at").limit(limit);
     if (error) throw error;
     return (data ?? []).map((row: { url: string; requested_at: string; published_at: string | null }) => ({

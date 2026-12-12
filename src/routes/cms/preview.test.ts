@@ -40,6 +40,7 @@ type Snapshot = {
   workspace: string; site: string; features: string[]; path?: string;
   target?: { collectionId: string; recordId: string };
   collections: Record<string, CmsRecord[]>;
+  faqBaseline?: CmsRecord;
 };
 
 async function fixture(t: TestContext) {
@@ -60,6 +61,15 @@ async function fixture(t: TestContext) {
     setDataStoreForTests(undefined);
   });
   const store = new MemoryDataStore(() => ({
+    faqs: [
+      { ...row("a"), values: { question: "Private original" }, liveValues: { question: "Live original", extra: "outside-schema" } },
+      {
+        ...row("fr", "queued_to_publish"), values: { question: "Private translation", language: "fr", translationOf: "a" },
+        liveValues: { question: "Live translation", language: "fr", translationOf: "a" }
+      },
+      { ...row("b"), values: { question: "Selected draft" }, liveValues: null },
+      { ...row("withdrawn", "not_published"), values: { question: "Withdrawn" }, liveValues: null }
+    ],
     articles: [
       ...Array.from({ length: 101 }, (_, i) => row(`story-${i}`)),
       row("queued", "queued_to_publish"), row("published", "published"), row("hidden", "not_published"),
@@ -151,6 +161,33 @@ test("saved draft previews send only the selected website's editorial working va
   assert.equal(calls[1].input.collections.articles.length, 103);
   assert.equal((await preview({ target: { collectionId: "articles", recordId: "missing" } })).status, 404);
   assert.equal(calls.length, 2);
+  const otherPage = await preview({ target: { collectionId: "articles", recordId: "missing" }, path: "/blog/story" });
+  assert.equal(otherPage.status, 200);
+  assert.equal(calls[2].input.target, undefined);
+  assert.equal(calls[2].input.path, "/blog/story");
+});
+
+test("only the selected FAQ overlays its own projected live snapshot in a scoped saved preview", async t => {
+  const { preview, calls, scopes } = await fixture(t);
+  const target = (recordId: string) => ({ collectionId: "faqs", recordId });
+  assert.equal((await preview({ target: target("b") })).status, 200);
+  const unrelated = calls[0].input;
+  assert.deepEqual(new Set(scopes), new Set(["alpha/blog"]));
+  assert.equal(unrelated.faqBaseline, undefined);
+  assert.deepEqual(unrelated.collections.faqs.map(row => [row.id, row.publishStatus, row.values.question]).sort(), [
+    ["a", "published", "Live original"], ["b", "draft", "Selected draft"], ["fr", "published", "Live translation"]
+  ]);
+  assert.doesNotMatch(JSON.stringify(unrelated), /Private original|Private translation|liveValues|outside-schema|Withdrawn/);
+
+  assert.equal((await preview({ target: target("a") })).status, 200);
+  const selected = calls[1].input;
+  assert.equal(selected.collections.faqs.find(row => row.id === "a")?.values.question, "Private original");
+  assert.equal(selected.faqBaseline?.publishStatus, "published");
+  assert.deepEqual(selected.faqBaseline?.values, { question: "Live original" });
+  assert.doesNotMatch(JSON.stringify(selected), /Private translation|liveValues|outside-schema|Selected draft|Withdrawn/);
+
+  assert.equal((await preview({ path: "/faq/fr" })).status, 200);
+  assert.deepEqual(calls[2].input.collections.faqs.map(row => row.id).sort(), ["a", "fr"]);
 });
 
 test("only signed CMS members can preview, with server-selected site credentials and safe paths", async (t) => {
@@ -194,12 +231,12 @@ test("preview names and statuses are resolved only from the scoped editorial sna
   const reply = (pageRecords: unknown[]) => respond(res => {
     res.end(JSON.stringify({ ...rendered, paths: ["/", "/blog/story", "/authors/alex", "/blog/hidden"], pageRecords }));
   });
-  reply([home, { ...story, label: "Wrong", publishStatus: "published" }, writer]);
+  reply([home, { ...story, label: "Wrong", collectionLabel: "Invented", publishStatus: "published" }, writer]);
   const { data } = await (await preview()).json();
   assert.deepEqual(data.pages, [
     { path: "/", kind: "page", label: "Welcome", publishStatus: "published" },
-    { path: "/blog/story", kind: "cms", label: "From the coast", publishStatus: "draft" },
-    { path: "/authors/alex", kind: "cms", label: "Alex", publishStatus: "queued_to_publish" }
+    { path: "/blog/story", kind: "cms", label: "From the coast", collectionId: "articles", collectionLabel: "Articles", publishStatus: "draft" },
+    { path: "/authors/alex", kind: "cms", label: "Alex", collectionId: "authors", collectionLabel: "Authors", publishStatus: "queued_to_publish" }
   ]);
   assert.doesNotMatch(JSON.stringify(data), /Search title|Private draft|recordId|pageRecords/);
   for (const invalid of [[hidden], [home, home], [{ ...home, path: "/unknown" }], [{ ...home, collectionId: "orders" }]]) {
@@ -209,7 +246,7 @@ test("preview names and statuses are resolved only from the scoped editorial sna
   reply([hidden]);
   const targeted = await preview({ target: { collectionId: "articles", recordId: "hidden" } });
   assert.deepEqual((await targeted.json()).data.pages, [
-    { path: "/blog/hidden", kind: "cms", label: "Private draft", publishStatus: "not_published" }
+    { path: "/blog/hidden", kind: "cms", label: "Private draft", collectionId: "articles", collectionLabel: "Articles", publishStatus: "not_published" }
   ]);
 });
 

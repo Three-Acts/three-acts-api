@@ -1,7 +1,8 @@
 import type { SaveRecordBody } from "../../../../../domains/cms-schema/index.js";
 import { ApiError, ok, readJsonBody, withApi } from "../../../../../services/http.js";
-import { requireCollectionAccess } from "../../../../../services/auth/operations.js";
-import { deleteRecord, getRecord, saveRecord } from "../../../../../services/cms/service.js";
+import { requireCollectionAccess, requireSubmissionReader } from "../../../../../services/auth/operations.js";
+import { deleteRecord, getRecord, markSubmissionRead, saveRecord } from "../../../../../services/cms/service.js";
+import { journalWrite } from "../../../../../services/cms/journal-rebuild.js";
 
 const readStringParam = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 
@@ -10,13 +11,23 @@ const readStringParam = (value: unknown): string | undefined => (typeof value ==
  * PUT    /api/cms/collections/:collectionId/records/:recordId  body SaveRecordBody -> CmsRecord (409 on conflict)
  * DELETE /api/cms/collections/:collectionId/records/:recordId -> { deleted: true }
  */
-export default withApi(["GET", "PUT", "DELETE"], async (request, response) => {
-  requireCollectionAccess(request);
-
+export default withApi(["GET", "PUT", "DELETE", "POST"], async (request, response) => {
+  const markingRead = request.method === "POST" && request.query.collectionId === "form-submissions";
+  if (markingRead) requireSubmissionReader(request);
+  else requireCollectionAccess(request);
   const collectionId = readStringParam(request.query.collectionId);
   const recordId = readStringParam(request.query.recordId);
   if (!collectionId || !recordId) {
     throw new ApiError(400, "invalid_query", "collectionId and recordId are required.");
+  }
+
+  if (collectionId === "form-submissions") response.setHeader("Cache-Control", "no-store");
+  if (request.method === "POST") {
+    if (!markingRead || readJsonBody<{ action?: unknown }>(request)?.action !== "mark-read") {
+      throw new ApiError(400, "validation", "Unknown record action.");
+    }
+    ok(response, await markSubmissionRead(recordId));
+    return;
   }
 
   if (request.method === "GET") {
@@ -25,8 +36,10 @@ export default withApi(["GET", "PUT", "DELETE"], async (request, response) => {
   }
 
   if (request.method === "DELETE") {
-    await deleteRecord(collectionId, recordId);
-    ok(response, { deleted: true });
+    ok(response, await journalWrite(request.query.journalDelivery, async (report) => {
+      await deleteRecord(collectionId, recordId, report);
+      return { deleted: true };
+    }));
     return;
   }
 
@@ -35,5 +48,6 @@ export default withApi(["GET", "PUT", "DELETE"], async (request, response) => {
     throw new ApiError(400, "validation", "record is required.");
   }
 
-  ok(response, await saveRecord(collectionId, recordId, body.record, body.expectedModifiedAt));
+  ok(response, await journalWrite(request.query.journalDelivery, (report) =>
+    saveRecord(collectionId, recordId, body.record, body.expectedModifiedAt, report)));
 }, "required");

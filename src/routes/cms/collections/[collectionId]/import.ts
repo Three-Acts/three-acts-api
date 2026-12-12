@@ -19,11 +19,13 @@ export default withApi(["POST"], async (request, response) => {
 
   const body = readJsonBody<ImportRecordsBody>(request);
   if (body.match !== undefined) {
+    if (body.restore !== undefined) throw new ApiError(400, "invalid_body", "A restore cannot update existing records.");
     if (typeof body.match !== "string" || !body.match) throw new ApiError(400, "invalid_body", "match must name a field.");
     ok(response, await importUpdates(collectionId, body.match, body.rows ?? []));
     return;
   }
   ok(response, await importRecords(collectionId, body.rows ?? [], {
+    ...(body.restore !== undefined ? { restore: body.restore } : {}),
     ...(body.onExisting === "skip" ? { onExisting: "skip" } : {}),
     ...(body.downloadImages === true ? { downloadImages: true } : {})
   }));

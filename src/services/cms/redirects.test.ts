@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { createClient } from "@supabase/supabase-js";
+import { planRedirects, toArticle, type RedirectRule } from "../../contracts/content/index.js";
+import { collectionRegistry } from "../../domains/cms-schema/index.js";
+import { seedRecord } from "../../domains/cms-schema/seed/index.js";
+import { MemoryDataStore } from "./memory-store.js";
+import { FileDataStore } from "./file-store.js";
+import { setDataStoreForTests } from "./resolve-store.js";
+import { createRecord, getRecord, importRecords, importUpdates, listPublishedRecords, listRecords, publishQueued, saveRecord, setPublishStatus, validatedQueue } from "./service.js";
+import { SupabaseDataStore } from "./supabase-store.js";
+
+const redirects = "redirect-rules";
+const rule = (sourcePath: string, targetUrl: string): RedirectRule => ({ sourcePath, targetUrl, statusCode: 301, permanent: true });
+const article = (slug: string) => seedRecord({
+  id: slug, createdAt: "2026-10-01T00:00:00Z",
+  values: { title: "Moving " + slug, slug, body: "Content", excerpt: "Example", author: "editor", coverImage: "https://images.example/a.jpg", publishedAt: "2026-10-02T00:00:00Z" }
+});
+
+test("site graph follows local relative and absolute destinations and reports only the cycle", () => {
+  const site = "https://journal.example";
+  const path = [rule("legacy", "/about"), rule("/about/", "/studio?campaign=first"), rule("studio", "contact#us")];
+  assert.throws(() => planRedirects([...path, rule("/contact", site + "/%61bout/")], [], site), /\/about → \/studio → \/contact → \/about/);
+  assert.throws(() => planRedirects([rule("/same/", "./same?x")]), /\/same → \/same/);
+  assert.throws(() => planRedirects([rule("about", "/a"), rule("/about/", "/b")]), /Conflicting redirects/);
+  assert.equal(planRedirects([...path, rule("contact", "https://external.example/about"), rule("about", "/studio?campaign=first")], [], site).rules.length, 4);
+  assert.equal(planRedirects(Array.from({ length: 5000 }, (_, index) => rule(String(index), "/" + (index + 1)))).rules.length, 5000);
+});
+
+test("concurrent opposite edges cannot both commit, and a late conflicting CSV row leaves prior records intact", async (t) => {
+  setDataStoreForTests(new MemoryDataStore());
+  t.after(() => setDataStoreForTests(undefined));
+  const results = await Promise.allSettled(["a", "b"].map((sourcePath, index) =>
+    createRecord(redirects, { sourcePath, targetUrl: index ? "/a" : "/b" })));
+  assert.equal(results.filter(({ status }) => status === "fulfilled").length, 1);
+  const rejected = results.find((result) => result.status === "rejected");
+  assert.ok(rejected && rejected.reason instanceof Error);
+  assert.match(rejected.reason.message, /Redirect loop/);
+  await assert.rejects(importRecords(redirects, [
+    { sourcePath: "news", targetUrl: "/today" }, { sourcePath: "old", targetUrl: "/new" }, { sourcePath: "new", targetUrl: "/old" }
+  ]), /Redirect loop/);
+  assert.equal((await listRecords(redirects, {})).total, 1);
+  const rows = await importRecords(redirects, [{ sourcePath: "north", targetUrl: "/home" }, { sourcePath: "south", targetUrl: "/home" }]);
+  await assert.rejects(importUpdates(redirects, "sourcePath", [
+    { sourcePath: "north", targetUrl: "/south" }, { sourcePath: "south", targetUrl: "/north" }
+  ]), /Redirect loop/);
+  assert.equal((await getRecord(redirects, rows[0].id)).values.targetUrl, "/home");
+});
+
+test("an opted-in rename is reviewed, cancelled, retried, published twice, then renamed back without a cycle", async (t) => {
+  setDataStoreForTests(new MemoryDataStore(() => ({ articles: [article("a"), article("other")] })));
+  t.after(() => setDataStoreForTests(undefined));
+  async function rename(slug: string, previousSlugs: string[]) {
+    const record = await getRecord("articles", "a");
+    return saveRecord("articles", "a", { ...record, publishStatus: "queued_to_publish", values: { ...record.values, slug, previousSlugs: JSON.stringify(previousSlugs) } });
+  }
+  async function live() {
+    const { records } = await listPublishedRecords("articles", {});
+    return toArticle(records.find(({ id }) => id === "a")!)!;
+  }
+  await assert.rejects(rename("b", ["forged"]), /previous live addresses/);
+  await rename("b", ["a"]);
+  assert.equal((await live()).slug, "a");
+  await assert.rejects(createRecord(redirects, { sourcePath: "blog/b", targetUrl: "/blog/a" }), /queued article “Moving a”.*\/blog\/a → \/blog\/b → \/blog\/a/);
+  await assert.rejects(createRecord(redirects, { sourcePath: "blog/b", targetUrl: "/contact" }), /would hide/);
+  const reverted = await rename("a", ["a"]);
+  assert.equal(reverted.values.previousSlugs, "");
+  await rename("b", []);
+  assert.equal((await getRecord("articles", "a")).values.previousSlugs, "");
+  const move = await rename("b", ["a"]);
+  await assert.rejects(publishQueued("articles", [{ collectionId: "articles", id: "a", modifiedAt: "stale" }]), { code: "conflict" });
+  assert.equal((await live()).slug, "a");
+  await publishQueued("articles", [{ collectionId: "articles", id: "a", modifiedAt: move.modifiedAt }]);
+  assert.deepEqual((await live()).previousSlugs, ["a"]);
+  const other = await getRecord("articles", "other");
+  await saveRecord("articles", "other", { ...other, publishStatus: "draft", values: { ...other.values, slug: "a" } });
+  await assert.rejects(setPublishStatus("articles", ["other"], "queued_to_publish"), /would hide/);
+  await saveRecord("articles", "other", { ...other, publishStatus: "draft" });
+  await rename("c", ["b"]);
+  await publishQueued("articles");
+  assert.deepEqual((await live()).previousSlugs, ["a", "b"]);
+  await rename("a", ["c"]);
+  await publishQueued("articles");
+  assert.deepEqual(planRedirects([], [await live()]).moves, [
+    { sourcePath: "/blog/b", targetUrl: "/blog/a" }, { sourcePath: "/blog/c", targetUrl: "/blog/a" }
+  ]);
+});
+
+test("after restart a saved alias still blocks a conflicting edit and is never inherited on import", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "redirect-files-"));
+  t.after(async () => {
+    setDataStoreForTests(undefined);
+    await rm(dir, { recursive: true, force: true });
+  });
+  setDataStoreForTests(new FileDataStore({ dir, seedIfMissing: true, loadSeed: () => ({ articles: [article("notes")] }) }));
+  const record = await getRecord("articles", "notes");
+  const values = { ...record.values, slug: "journal", previousSlugs: '["notes"]' };
+  await saveRecord("articles", "notes", { ...record, publishStatus: "queued_to_publish", values });
+  await publishQueued("articles");
+  const independent = await createRecord(redirects, { sourcePath: "archive", targetUrl: "/blog/journal" });
+  setDataStoreForTests(new FileDataStore({ dir }));
+  await assert.rejects(saveRecord(redirects, independent.id, {
+    ...independent, values: { ...independent.values, sourcePath: "blog/journal", targetUrl: "/blog/notes" }
+  }), /Redirect loop/);
+  assert.equal((await getRecord(redirects, independent.id)).values.sourcePath, "archive");
+  const [copy] = await importRecords("articles", [{ ...values, slug: "copy" }]);
+  assert.equal(copy.values.previousSlugs, "");
+});
+
+test("review refuses an already stored collision before staging or promoting any article", async (t) => {
+  const item = article("old");
+  item.values = { ...item.values, slug: "new", previousSlugs: '["old"]' };
+  item.publishStatus = "queued_to_publish";
+  setDataStoreForTests(new MemoryDataStore(() => ({
+    articles: [item], [redirects]: [seedRecord({ id: "rule", createdAt: item.createdAt, values: { sourcePath: "blog/new", targetUrl: "/blog/old" } })]
+  })));
+  t.after(() => setDataStoreForTests(undefined));
+  await assert.rejects(validatedQueue(), /Redirect loop/);
+  await assert.rejects(publishQueued("articles"), /Redirect loop/);
+  assert.equal((await getRecord("articles", "old")).liveValues?.slug, "old");
+});
+
+test("Supabase sends the revision read before both graph inputs and surfaces a stale insert", async () => {
+  const revision = "063316d4-4b44-406a-83c4-285f447b827e";
+  const calls: string[] = [];
+  const client = createClient("https://cms-provider.invalid", "test-only", {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      calls.push(path);
+      if (path.endsWith("/cms_publication")) return Response.json({ route_revision: revision });
+      if (init?.method === "POST") {
+        assert.equal(JSON.parse(String(init.body))[0].checked_route_revision, revision);
+        return Response.json({ code: "PT409", message: "Paths changed" }, { status: 409 });
+      }
+      return Response.json([], { headers: { "content-range": "*/0" } });
+    } }
+  });
+  const store = new SupabaseDataStore(() => client);
+  await assert.rejects(store.insertRecords(collectionRegistry.find(({ id }) => id === redirects)!, [
+    { values: { sourcePath: "old", targetUrl: "/new" }, publishStatus: "not_published" }
+  ]), { code: "conflict" });
+  assert.deepEqual(calls, ["/rest/v1/cms_publication", "/rest/v1/articles", "/rest/v1/redirect_rules", "/rest/v1/redirect_rules"]);
+});

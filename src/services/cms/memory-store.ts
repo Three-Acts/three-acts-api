@@ -54,7 +54,7 @@ export class MemoryDataStore implements CmsDataStore {
         records = [];
         this.collections.set(collection.id, records);
       }
-      engine = new RecordCollectionEngine(collection, records);
+      engine = new RecordCollectionEngine(collection, records, undefined, (id) => this.collections.get(id));
       this.engines.set(collection.id, engine);
     }
     return engine;
@@ -70,7 +70,7 @@ export class MemoryDataStore implements CmsDataStore {
     return this.engineFor(collection).listLive(options);
   }
 
-  async countRecords(collection: CmsCollection, filter?: { publishStatus?: PublishStatus }): Promise<number> {
+  async countRecords(collection: CmsCollection, filter?: { publishStatus?: PublishStatus; unread?: true }): Promise<number> {
     await this.init();
     return this.engineFor(collection).count(filter);
   }
@@ -78,6 +78,16 @@ export class MemoryDataStore implements CmsDataStore {
   async getRecord(collection: CmsCollection, recordId: string): Promise<CmsRecord | null> {
     await this.init();
     return this.engineFor(collection).get(recordId);
+  }
+
+  async markSubmissionRead(collection: CmsCollection, recordId: string) {
+    await this.init();
+    return this.engineFor(collection).markSubmissionRead(recordId);
+  }
+
+  async getSubmissionBrief(collection: CmsCollection, recordId: string) {
+    await this.init();
+    return this.engineFor(collection).getSubmissionBrief(recordId);
   }
 
   async insertRecords(
@@ -106,6 +116,16 @@ export class MemoryDataStore implements CmsDataStore {
   async publishQueued(collection: CmsCollection): Promise<number> {
     await this.init();
     return this.engineFor(collection).publishQueued();
+  }
+
+  /** Local scheduler only. Read and commit in one JS turn, after validatedQueue has loaded the store. */
+  releaseRows(collection: CmsCollection) {
+    const engine = this.engineFor(collection);
+    return { working: engine.list({}).records, live: engine.listLive({}).records };
+  }
+
+  publishSelection(selection: Map<CmsCollection, Set<string>>) {
+    for (const [collection, ids] of selection) this.engineFor(collection).publishQueued(ids);
   }
 
   async setPublishStatus(collection: CmsCollection, recordIds: string[], status: PublishStatus): Promise<CmsRecord[]> {

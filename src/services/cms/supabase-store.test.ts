@@ -57,6 +57,21 @@ test("Supabase saves draft changes while preserving the live snapshot and optimi
   assert.equal(requests.find((request) => request.method === "PATCH")?.url.searchParams.get("updated_at"), `eq.${timestamp}`);
 });
 
+test("acknowledging an enquiry writes only its unread flag and leaves legacy null permission unconfirmed", async () => {
+  const { store, requests, row } = fixture();
+  const forms = collectionRegistry.find(({ id }) => id === "form-submissions")!;
+  Object.assign(row(), { form: "custom-retired", custom_fields: "saved snapshot", unread: "yes", consent: null });
+  const result = await store.markSubmissionRead(forms, "article-1");
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].body, { unread: "" });
+  assert.equal(requests[0].url.searchParams.get("unread"), "eq.yes");
+  assert.equal(requests[0].url.searchParams.get("id"), "eq.article-1");
+  assert.ok(!requests[0].url.searchParams.get("select")?.includes("brief_data"));
+  assert.equal(result?.values.customFields, "saved snapshot");
+  assert.equal(result?.values.consent, null);
+  assert.equal(result?.values.unread, "");
+});
+
 test("Supabase operational patches reach the snapshot without promoting editorial changes", async () => {
   const { store } = fixture();
   const original = await store.getRecord(collection, "article-1");
