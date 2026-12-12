@@ -138,7 +138,15 @@ The CMS sends both `X-Workspace` and `X-Site`. API requests with `X-Workspace` a
 
 On a deployed site, shoppers with previous guest orders need to verify ownership before their history can be linked to an account. Public sign-up cannot claim an existing customer record by email alone.
 
-Save and queue edits in the chosen site. **Publish** updates that site’s live snapshots and triggers its deploy hook. The static website reads the live snapshots at build time. Existing live snapshots stay visible while editors work on new drafts.
+### Publishing destinations
+
+Source fetches the addresses from the API. It sends only a destination identifier and the reviewed items when publishing. For each site, apply migration `20261212095000_staging_content.sql` after the earlier migrations. Use the workspace and site prefixes described above for all API settings.
+
+- **Staging** uses a separate [Vercel project address](https://vercel.com/docs/deployments/generated-urls) and the same website code. Set `VERCEL_STAGING_PROJECT_ID`, `VERCEL_STAGING_DEPLOY_HOOK_URL` and a unique random `STAGING_CONTENT_SECRET` of at least 32 printable non-space characters. Keep this project on its verified, non-redirecting `.vercel.app` domain, with no custom production domains. On this Web project set `CONTENT_SOURCE=staging`, the matching server-only secret, `API_ORIGIN`, `PUBLIC_WORKSPACE`, `PUBLIC_SITE` and the staging address in `VITE_SITE_URL`. The build reads the most recent reviewed snapshot. Publish once from Source to create it. Keep real payment and form integrations off staging. Use deployment protection when material must stay private and arrange appropriate access for marker verification.
+- **Production** uses the existing `VERCEL_PROJECT_ID` and `VERCEL_DEPLOY_HOOK_URL`. Attach a custom domain, verify DNS and set the hosted API's `PUBLISH_VERIFY_ORIGIN` to the primary HTTPS origin. Use `CONTENT_SOURCE=api` on the production website. The API rechecks the primary domain before promotion and the rebuild.
+- Both projects must be reachable with the site's `VERCEL_TOKEN` and optional `VERCEL_TEAM_ID`. Use [production-branch deploy hooks](https://vercel.com/docs/deploy-hooks) for each project's own project ID. The API checks hook ownership and the matching site revision before it confirms a hosted build. A missing hook, a shared project or an unverified address disables the affected destination. Never put the hooks or build credential in a browser environment variable.
+
+Staging combines live content with the saved queue, leaving unpublished drafts and live records alone. Production promotes the reviewed queue and rebuilds from live snapshots. If both are selected, Source waits for the staged revision before requesting production. If the queue changes meanwhile, review it again. The two builds are separate operations. A failed production rebuild leaves its previous static pages in place, while the public content API has the promoted records. Retry that destination to rebuild from them.
 
 ## Move an existing site
 

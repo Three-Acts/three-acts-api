@@ -1141,19 +1141,22 @@ function reviewedVersions(reviewed: ReviewedRecord[]): Set<string> {
   return versions;
 }
 
-export async function publishQueued(collectionId?: string, reviewed?: ReviewedRecord[]): Promise<{ published: number; revision?: string }> {
+/** Staging and production must approve the exact same collection, version and field checks. */
+export async function validatedQueue(collectionId?: string, reviewed?: ReviewedRecord[]) {
   const collections = (collectionId
     ? [getCollectionOrThrow(collectionId)]
     : siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id))).filter(hasPublishWorkflow);
   const store = getDataStore();
   const remaining = reviewed === undefined ? undefined : reviewedVersions(reviewed);
   const queues: PublicationQueues = {};
+  const queued = new Map<string, CmsRecord[]>();
   const stale = () => new CmsError("conflict", "The queue changed. Review the current items before publishing.");
 
   // Check both directions. A newly queued row, a changed row or a removed
   // row invalidates the whole review, even when the count stays the same.
   for (const collection of collections) {
     const { records } = await store.listRecords(collection, { publishStatus: "queued_to_publish" });
+    queued.set(collection.id, records);
     queues[collection.tableName] = records.map(({ id, modifiedAt }) => {
       if (remaining && !remaining.delete(JSON.stringify([collection.id, id, modifiedAt]))) throw stale();
       return { id, modifiedAt };
@@ -1162,6 +1165,12 @@ export async function publishQueued(collectionId?: string, reviewed?: ReviewedRe
     if (records.length) await assertUniqueValues(collection, records);
   }
   if (remaining?.size) throw stale();
+  return { collections, queues, queued };
+}
+
+export async function publishQueued(collectionId?: string, reviewed?: ReviewedRecord[]): Promise<{ published: number; revision?: string }> {
+  const store = getDataStore();
+  const { collections, queues } = await validatedQueue(collectionId, reviewed);
 
   let result: { published: number; revision?: string };
   if (store.publishReviewed) {

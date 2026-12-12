@@ -7,11 +7,14 @@ import {
   primaryDomain,
   removalChanges,
   stagingStatus,
+  type PublishTarget,
   type SiteDeployState,
   type SiteDomain,
   type SiteDomainAction,
   type SitePublishing
 } from "../../domains/cms-schema/index.js";
+import { ApiError } from "../http.js";
+import { projectHookReady, stagingDestination, productionDestination } from "./targets.js";
 import { currentPublicationLive } from "./revision.js";
 import { countPublishedContent } from "../cms/service.js";
 import { deployHookConfigured, vercelProject, vercelRequest, type VercelFailure } from "../vercel.js";
@@ -108,19 +111,48 @@ async function toSiteDomain(domain: VercelProjectDomain, projectId: string, prim
 const links = (domains: VercelProjectDomain[], now: number) =>
   domains.map(({ name, redirect, createdAt }) => ({ name, redirect: redirect ?? null, addedAt: new Date(createdAt ?? now).toISOString() }));
 
+async function stagingAddress(): Promise<string | null> {
+  const project = vercelProject("staging");
+  if (!project || !projectHookReady("staging")) return null;
+  // A disconnected staging project should not prevent checking production.
+  return stagingDestination(await listProjectDomains(project.projectId).catch(() => []));
+}
+
+async function customDomains(all: VercelProjectDomain[], project: string, now: number) {
+  const custom = all.filter(({ name }) => !isVercelAddress(name)).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+  const primary = primaryDomain(links(custom, now));
+  return Promise.all(custom.map((domain) => toSiteDomain(domain, project, primary, now)));
+}
+
+/** Check the chosen address again before writing content or firing a hook. */
+export async function requireDestination(target: PublishTarget): Promise<string> {
+  const project = vercelProject();
+  const address = target === "staging" ? await stagingAddress()
+    : project && productionDestination(await customDomains(await listProjectDomains(project.projectId), project.projectId, Date.now()));
+  if (!address) throw new ApiError(409, "destination_unavailable", target === "staging"
+    ? "Connect a separate staging project before publishing." : "Connect and verify a custom domain before publishing to production.");
+  return address;
+}
+
 export async function getPublishing(now = Date.now()): Promise<SitePublishing> {
   const rebuild = deployHookConfigured();
   const project = vercelProject();
-  if (!project) return { connected: false, rebuild, stagingUrl: null, status: "none", lastPublish: null, domains: [] };
+  if (!project) {
+    const stagingUrl = await stagingAddress();
+    return {
+      connected: false, rebuild, stagingUrl, status: "none", lastPublish: null, domains: [],
+      ...(stagingUrl ? { destinations: { staging: stagingUrl, production: null } } : {})
+    };
+  }
 
-  const [all, deployments, content] = await Promise.all([
+  const [all, deployments, content, stagingUrl] = await Promise.all([
     listProjectDomains(project.projectId),
     vercel<{ deployments?: VercelDeployment[] }>("/v6/deployments", { params: { projectId: project.projectId, target: "production", limit: "20" } }),
-    countPublishedContent()
+    countPublishedContent(),
+    stagingAddress()
   ]);
-  const staging = all.find(({ name, redirect }) => isVercelAddress(name) && !redirect) ?? all.find(({ name }) => isVercelAddress(name));
-  const custom = all.filter(({ name }) => !isVercelAddress(name)).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
-  const primary = primaryDomain(links(custom, now));
+  const staging = all.find(({ name, redirect }) => isVercelAddress(name) && !redirect);
+  const domains = await customDomains(all, project.projectId, now);
   const builds = (deployments.deployments ?? []).map((deployment) => ({ ...deployment, state: (deployment.readyState ?? deployment.state ?? "unknown").toUpperCase() as SiteDeployState }));
   const candidate = builds.find(({ state, ready }) => state === "READY" && ready);
   const live = candidate && await currentPublicationLive(candidate.uid) ? candidate : undefined;
@@ -129,10 +161,11 @@ export async function getPublishing(now = Date.now()): Promise<SitePublishing> {
   return {
     connected: true,
     rebuild,
-    stagingUrl: staging ? `https://${staging.name}` : null,
+    stagingUrl: stagingUrl ?? (staging ? `https://${staging.name}` : null),
+    destinations: { staging: stagingUrl, production: productionDestination(domains) },
     status: status === "live" && !live ? "none" : status,
     lastPublish: live?.ready ? { at: new Date(live.ready).toISOString(), ...content } : null,
-    domains: await Promise.all(custom.map((domain) => toSiteDomain(domain, project.projectId, primary, now)))
+    domains
   };
 }
 

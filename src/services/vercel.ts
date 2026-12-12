@@ -14,6 +14,7 @@
  * un-provisioned previews degrade gracefully instead of erroring.
  */
 
+import type { PublishTarget } from "../domains/cms-schema/index.js";
 import { ApiError } from "./http.js";
 import { workspaceEnv, workspacesEnabled } from "./workspaces.js";
 
@@ -38,6 +39,7 @@ export type DeployTriggerResult = {
 };
 
 export type DeploymentStatusOptions = {
+  target?: PublishTarget;
   id?: string;
   after?: string;
   since?: string;
@@ -81,8 +83,16 @@ function authHeaders() {
 }
 
 /** The site's Vercel project, or null until both its token and project id are set. */
-export function vercelProject(): { projectId: string } | null {
-  const projectId = workspaceEnv("VERCEL_PROJECT_ID");
+export function projectIdFor(target: PublishTarget = "production") {
+  return workspaceEnv(target === "staging" ? "VERCEL_STAGING_PROJECT_ID" : "VERCEL_PROJECT_ID");
+}
+
+export function hookFor(target: PublishTarget = "production") {
+  return workspaceEnv(target === "staging" ? "VERCEL_STAGING_DEPLOY_HOOK_URL" : "VERCEL_DEPLOY_HOOK_URL");
+}
+
+export function vercelProject(target?: PublishTarget): { projectId: string } | null {
+  const projectId = projectIdFor(target);
   return workspaceEnv("VERCEL_TOKEN") && projectId ? { projectId } : null;
 }
 
@@ -101,6 +111,7 @@ export async function vercelRequest<T>(path: string, init: { method?: string; pa
   try {
     response = await fetch(buildUrl(path, init.params ?? {}), {
       method: init.method ?? "GET",
+      signal: AbortSignal.timeout(5000),
       headers: { ...authHeaders(), ...(init.body === undefined ? {} : { "Content-Type": "application/json" }) },
       body: init.body === undefined ? undefined : JSON.stringify(init.body)
     });
@@ -153,7 +164,7 @@ function toDeploymentStatus(deployment: RawDeployment): DeploymentStatus {
 async function fetchLatestProductionDeploymentId(projectId: string): Promise<string | undefined> {
   try {
     const url = buildUrl("/v6/deployments", { projectId, target: "production", limit: "1" });
-    const response = await fetch(url, { headers: authHeaders() });
+    const response = await fetch(url, { headers: authHeaders(), signal: AbortSignal.timeout(4000) });
     if (!response.ok) {
       return undefined;
     }
@@ -164,8 +175,8 @@ async function fetchLatestProductionDeploymentId(projectId: string): Promise<str
   }
 }
 
-export async function triggerDeploy(): Promise<DeployTriggerResult> {
-  const hookUrl = workspaceEnv("VERCEL_DEPLOY_HOOK_URL");
+export async function triggerDeploy(target?: PublishTarget): Promise<DeployTriggerResult> {
+  const hookUrl = hookFor(target);
   const triggeredAt = new Date().toISOString();
 
   if (!hookUrl) {
@@ -178,11 +189,11 @@ export async function triggerDeploy(): Promise<DeployTriggerResult> {
   }
 
   const token = workspaceEnv("VERCEL_TOKEN");
-  const projectId = workspaceEnv("VERCEL_PROJECT_ID");
+  const projectId = projectIdFor(target);
   const baselineDeploymentId =
     token && projectId ? await fetchLatestProductionDeploymentId(projectId) : undefined;
 
-  const response = await fetch(hookUrl, { method: "POST" });
+  const response = await fetch(hookUrl, { method: "POST", redirect: "error", signal: AbortSignal.timeout(10000) });
   if (!response.ok) {
     throw new ApiError(502, "deploy_hook_failed", "Deploy hook failed. Try again shortly.");
   }
@@ -198,7 +209,7 @@ export async function triggerDeploy(): Promise<DeployTriggerResult> {
   };
 }
 
-async function fetchDeploymentById(id: string, projectId: string | undefined): Promise<DeploymentStatus> {
+async function fetchDeploymentById(id: string, projectId: string | undefined, target?: PublishTarget): Promise<DeploymentStatus> {
   const url = buildUrl(`/v13/deployments/${encodeURIComponent(id)}`, {});
   const response = await fetch(url, { headers: authHeaders() });
   if (!response.ok) {
@@ -214,7 +225,7 @@ async function fetchDeploymentById(id: string, projectId: string | undefined): P
     createdAt?: number;
   };
 
-  if (workspacesEnabled() && deployment.projectId !== projectId) {
+  if ((workspacesEnabled() || target !== undefined) && deployment.projectId !== projectId) {
     throw new ApiError(404, "not_found", "Deployment not found for this site.");
   }
 
@@ -289,9 +300,9 @@ const MAX_LIVE_DOMAINS = 10;
  * Rollback, or with automatic domain assignment off, a newer build can be
  * READY while an older one is live. Never throws.
  */
-export async function getLiveDeploymentCreatedAt(expected?: { id: string; host: string }): Promise<string | undefined> {
+export async function getLiveDeploymentCreatedAt(expected?: { id: string; host: string }, target?: PublishTarget): Promise<string | undefined> {
   const token = workspaceEnv("VERCEL_TOKEN");
-  const projectId = workspaceEnv("VERCEL_PROJECT_ID");
+  const projectId = projectIdFor(target);
   if (!token || !projectId) return undefined;
   try {
     const signal = AbortSignal.timeout(4000);
@@ -316,7 +327,7 @@ export async function getLiveDeploymentCreatedAt(expected?: { id: string; host: 
       if (!alias?.deploymentId || (expected && alias.deploymentId !== expected.id)) return undefined;
       const deployment = await get<{ projectId?: string; readyState?: string; status?: string; createdAt?: number }>(`/v13/deployments/${encodeURIComponent(alias.deploymentId)}`);
       // Like a lookup by id: in workspaces the deployment must be this site's.
-      if (!deployment?.createdAt || (workspacesEnabled() && deployment.projectId !== projectId)) return undefined;
+      if (!deployment?.createdAt || ((workspacesEnabled() || target === "staging") && deployment.projectId !== projectId)) return undefined;
       return normalizeState(deployment.readyState ?? deployment.status) === "READY" ? deployment.createdAt : undefined;
     }));
     if (created.some((time) => time === undefined)) return undefined;
@@ -336,9 +347,9 @@ export async function getDeploymentStatus(
   }
 
   const token = workspaceEnv("VERCEL_TOKEN");
-  const projectId = workspaceEnv("VERCEL_PROJECT_ID");
+  const projectId = projectIdFor(options.target);
 
-  if (!token || ((id === undefined || workspacesEnabled()) && !projectId)) {
+  if (!token || ((id === undefined || workspacesEnabled() || options.target) && !projectId)) {
     return {
       state: "unconfigured",
       message: "Set VERCEL_TOKEN and VERCEL_PROJECT_ID to track deployment status."
@@ -346,7 +357,7 @@ export async function getDeploymentStatus(
   }
 
   if (id !== undefined) {
-    return fetchDeploymentById(id, projectId);
+    return fetchDeploymentById(id, projectId, options.target);
   }
 
   // Guard rather than assert: keeps `projectId` a plain `string` below

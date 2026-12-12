@@ -60,7 +60,7 @@ export const withApi = (
         await withWorkspace(request, workspace !== "optional", () => {
           if (feature) requireFeature(feature);
           return handler(request, response);
-        }, /^\/api\/site\/(?:revision|readiness|features)\/?(?:\?|$)/.test(request.url ?? ""));
+        }, /^\/api\/site\/(?:revision|readiness|features|staging)\/?(?:\?|$)/.test(request.url ?? ""));
       } else {
         await handler(request, response);
       }
