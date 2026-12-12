@@ -1,5 +1,5 @@
 import type { AuthUser } from "../../domains/auth/index.js";
-import type { CmsRecord } from "../../domains/cms-schema/index.js";
+import { discountCodeKey, type CmsRecord } from "../../domains/cms-schema/index.js";
 import {
   toProduct,
   toProductReview,
@@ -42,7 +42,8 @@ export async function listApprovedReviews(slug: string): Promise<ProductReview[]
   return records.map(toProductReview).sort((a, b) => (a.submittedAt < b.submittedAt ? 1 : a.submittedAt > b.submittedAt ? -1 : 0));
 }
 
-/** Whether `email` has a paid order that includes `slug` among its line items — the review route's `verifiedPurchase`, never trusted from the client. */
+/** Only paid orders verify a new review. Full and partial refunds both
+ * disqualify that order because refunds are not allocated to individual lines. */
 export async function hasVerifiedPurchase(slug: string, shopper: AuthUser): Promise<boolean> {
   const orders = await listOrdersForShopper(shopper);
   return orders.some((order) => order.paymentStatus === "paid" && order.items.some((item) => item.slug === slug));
@@ -149,12 +150,13 @@ function toDiscount(record: CmsRecord): Discount {
  * (checkout) can increment `timesUsed` without a second lookup.
  */
 export async function findDiscount(code: string): Promise<DiscountLookup> {
-  const normalized = code.trim().toUpperCase();
+  const normalized = discountCodeKey(code);
   if (!normalized) {
     return { reason: "Enter a discount code." };
   }
 
-  const records = await findRecords("discount-codes", (record) => String(record.values.code ?? "").trim().toUpperCase() === normalized);
+  const records = await findRecords("discount-codes", (record) => discountCodeKey(record.values.code) === normalized);
+  if (records.length > 1) return { reason: "That discount code is unavailable. Contact the store for help." };
   const record = records[0];
   if (!record) {
     return { reason: "That discount code doesn't exist." };
