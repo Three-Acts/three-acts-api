@@ -10,7 +10,7 @@ export type PrivateAsset = {
 
 export type PrivateAssetPage =
   | { available: false }
-  | { available: true; assets: PrivateAsset[]; nextCursor?: string };
+  | { available: true; assets: PrivateAsset[]; nextCursor?: string; downloadAccess?: "administrators" | "editors" };
 
 export type PrivateAssetUpload = { name: string; size: number; data: string };
 

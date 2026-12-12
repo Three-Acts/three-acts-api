@@ -183,7 +183,7 @@ const faqLd = {
     ],
     [
       "How do updates work after I've forked the template?",
-      "You own the fork — pull specific commits or releases from the template repository when you want them. Nothing phones home."
+      "All three licences include updates for 12 months from purchase. Keep using your sites afterwards and renew only if you want new updates."
     ]
   ].map(([name, text]) => ({ "@type": "Question", name, acceptedAnswer: { "@type": "Answer", text } }))
 };
@@ -248,7 +248,7 @@ const pages: Record<(typeof staticPagePaths)[number], PageInput> = {
     path: "/contact",
     name: "Contact",
     metaTitle: "Contact us",
-    metaDescription: "Questions about a licence, an order or the API bridge? Email hello@threeacts.dev — we usually reply within a day.",
+    metaDescription: "Contact us about a licence, an order or the API.",
     schemaMarkup: { "@context": "https://schema.org", "@type": "ContactPage", name: "Contact Three Acts", url: `${origin}/contact` }
   },
   "/faq": {
@@ -278,7 +278,7 @@ const pages: Record<(typeof staticPagePaths)[number], PageInput> = {
     path: "/licenses",
     name: "Licences",
     metaTitle: "Licences",
-    metaDescription: "Single-site, agency and complete-bundle licences for Three Acts, explained in plain language."
+    metaDescription: "Compare Single-Site, Agency and Unlimited licences, updates and support."
   },
   "/refunds": {
     path: "/refunds",
@@ -442,8 +442,8 @@ const redirectInputs: RedirectInput[] = [
   },
   { source: "black-friday", target: "/shop?campaign=black-friday-2026", code: "302", hits: 0, notes: "Campaign vanity URL for social posts. Switch off in December." },
   { source: "quickstart-guide", target: "https://cdn.threeacts.dev/downloads/three-acts-quickstart-guide.pdf", code: "302", hits: 3_318, notes: "QR code in the repo README. External CDN target." },
-  { source: "agencies/apply", target: "/agency-application", code: "302", hits: 58, notes: "LOOP RISK: /agency-application points back here. Keep only one of the pair." },
-  { source: "agency-application", target: "/agencies/apply", code: "302", hits: 61, notes: "LOOP RISK: pairs with /agencies/apply. Delete once the new form URL is confirmed." },
+  { source: "agencies/apply", target: "/agency-application", code: "302", hits: 58 },
+  { source: "agency-application", target: "/contact", code: "302", hits: 61, notes: "Direct agency enquiries to the contact page." },
   {
     source: "old/pricing/legacy/2024/agency/very/deep/path",
     target: `${origin}/shop/category/licenses?utm_source=legacy&utm_medium=redirect&utm_campaign=pricing-page-2024-reprint`,

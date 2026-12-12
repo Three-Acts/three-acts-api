@@ -110,7 +110,7 @@ const categoryCopy: Record<(typeof productCategorySlugs)[number], { name: string
   },
   integrations: {
     name: "Integrations",
-    description: "Provider implementations for the Data Store, Blob Store, deploy hook, payments and email interfaces — Supabase, Neon, Vercel, Stripe, PayFast, Cloudflare R2, Resend and more."
+    description: "Example integrations for storage, deployments, payments and email. Availability depends on the adapters configured for each site."
   },
   licenses: {
     name: "Licenses",
@@ -688,9 +688,9 @@ const integrationDefs: ProductDef[] = [
     sku: "TA-INT-STRIPE",
     category: "integrations",
     price: 79,
-    short: "A PaymentProvider implementation for card, Apple Pay and other Stripe-supported methods at checkout.",
+    short: "An example of a hosted payment integration using Stripe.",
     description:
-      "Implements the `PaymentProvider` interface checkout charges through, backed by Stripe. Card and Apple Pay settle immediately server-side; the checkout route stays the same regardless of which provider is wired in.\n\nRequires a Stripe account and its API keys in `apps/api/.env`.\n\nWhat you get: a private GitHub repo invite scoped to the Stripe adapter, the setup docs, and updates for the version line you're on. Current version: 2.0.0.",
+      "The API includes a Stripe adapter for `HostedPaymentProvider` sessions. The site selects and configures its adapter separately. Checkout shows the methods available for each order.",
     tags: "stripe,payments",
     popularity: 3,
     createdDaysAgo: 300,
@@ -698,13 +698,13 @@ const integrationDefs: ProductDef[] = [
   }),
   def({
     slug: "payfast-integration",
-    title: "PayFast Payments Integration",
+    title: "PayFast Integration Example",
     sku: "TA-INT-PAYFAST",
     category: "integrations",
     price: 69,
-    short: "A PaymentProvider implementation for PayFast, for a fork selling into the South African market.",
+    short: "A PayFast concept for developers. Hosted checkout would require a new adapter and sandbox testing.",
     description:
-      "Implements the `PaymentProvider` interface against PayFast's redirect + ITN webhook flow, for a fork whose customers are primarily in South Africa.\n\nRequires a PayFast merchant account and its credentials in `apps/api/.env`.\n\nWhat you get: a private GitHub repo invite scoped to the PayFast adapter, the setup docs, and updates for the version line you're on. Current version: 1.1.0.",
+      "This sample illustrates the local `PaymentProvider.charge` interface. Hosted checkout uses `HostedPaymentProvider` sessions, redirects and verified callbacks.\n\nPayFast still needs an implementation and sandbox acceptance. See `docs/payment-adapters.md` in the API. This listing does not enable PayFast at checkout.",
     images: 1,
     tags: "payfast,payments",
     popularity: 1,
@@ -754,9 +754,9 @@ const licenseDefs: ProductDef[] = [
     sku: "TA-LIC-SINGLE",
     category: "licenses",
     price: 249,
-    short: "Use the template for one production site — your own project, or one client's.",
+    short: "One production site. Includes updates for 12 months from purchase.",
     description:
-      "Covers a single production deployment. Fork it, rebrand it, ship it — the license doesn't expire and there's no recurring fee for that one site.\n\nDelivered as a signed license record and a receipt — no separate download; it governs the use of everything else you buy from Three Acts.",
+      "Use the template on one production site, yours or a client’s, with no recurring fee.\n\nUpdates to the version you bought are included for 12 months from purchase. Keep using your sites afterwards and renew only if you want new updates.\n\nCheck your email for a GitHub invitation after payment clears. For missing access, send your order number through the Contact page.",
     images: 1,
     tags: "license,single-site",
     popularity: 4,
@@ -769,9 +769,9 @@ const licenseDefs: ProductDef[] = [
     sku: "TA-LIC-AGENCY",
     category: "licenses",
     price: 799,
-    short: "Use the template across unlimited client projects for one agency — the license most studios on this catalogue actually buy.",
+    short: "Unlimited client sites for one agency. Includes updates for 12 months from purchase.",
     description:
-      "Covers every client project one agency ships, with no per-site fee. Pays for itself after two or three client builds for most studios.\n\nDelivered as a signed license record and a receipt — no separate download; it governs the use of everything else the agency buys from Three Acts.",
+      "Use the template on unlimited client sites for one agency, with no per-site fee.\n\nUpdates to the version you bought are included for 12 months from purchase. Keep using your sites afterwards and renew only if you want new updates.\n\nCheck your email for a GitHub invitation after payment clears. For missing access, send your order number through the Contact page.",
     images: 1,
     tags: "license,agency",
     featured: true,
@@ -785,9 +785,9 @@ const licenseDefs: ProductDef[] = [
     sku: "TA-LIC-UNLIMITED",
     category: "licenses",
     price: 1_999,
-    short: "Unlimited sites, unlimited seats, plus a year of priority support baked in.",
+    short: "Unlimited sites and seats. Includes updates for 12 months from purchase and a year of priority support.",
     description:
-      "The top tier: unlimited sites under any number of brands, unlimited team seats, and a year of priority support included (equivalent to the Support Retainer, at no extra cost).\n\nDelivered as a signed license record and a receipt — no separate download.",
+      "Use the template across brands with unlimited sites and team seats. A year of priority support is included.\n\nUpdates to the version you bought are included for 12 months from purchase. Keep using your sites afterwards and renew only if you want new updates.\n\nCheck your email for a GitHub invitation after payment clears. For missing access, send your order number through the Contact page.",
     images: 1,
     tags: "license,unlimited,support",
     popularity: 1,
@@ -1147,7 +1147,6 @@ type DiscountDef = {
   /** Probability an eligible order uses it. */
   uptake: number;
   resellerOnly?: boolean;
-  firstOrderOnly?: boolean;
 };
 
 /** Days before seedNow for a UTC calendar date. */
@@ -1156,7 +1155,7 @@ function daysBefore(y: number, m: number, d: number): number {
 }
 
 const discountDefs: DiscountDef[] = [
-  { code: "WELCOME10", description: "Evergreen 10% off a first order — shown in the newsletter sign-up popup.", discountType: "percentage", amount: 10, minimumSubtotal: 0, usageLimit: 0, startsDaysAgo: 540, endsDaysAgo: null, active: true, uptake: 0.35, firstOrderOnly: true },
+  { code: "WELCOME10", description: "General 10% discount on merchandise.", discountType: "percentage", amount: 10, minimumSubtotal: 0, usageLimit: 0, startsDaysAgo: 540, endsDaysAgo: null, active: true, uptake: 0.35 },
   { code: "BLACKFRIDAY25", description: "Black Friday → Cyber Monday 2025, 25% off sitewide.", discountType: "percentage", amount: 25, minimumSubtotal: 0, usageLimit: 0, startsDaysAgo: daysBefore(2025, 11, 28), endsDaysAgo: daysBefore(2025, 12, 2), active: false, uptake: 0.75 },
   { code: "FESTIVE100", description: "$100 off orders over $400 — December 2025 year-end licensing push.", discountType: "fixed_amount", amount: 100, minimumSubtotal: 400, usageLimit: 0, startsDaysAgo: daysBefore(2025, 12, 2), endsDaysAgo: daysBefore(2025, 12, 25), active: true, uptake: 0.35 },
   { code: "FREESHIP", description: "Legacy free-shipping code from before delivery was digital-only. Still redeemable; changes nothing at checkout now.", discountType: "free_shipping", amount: 0, minimumSubtotal: 75, usageLimit: 0, startsDaysAgo: 400, endsDaysAgo: null, active: true, uptake: 0.08 },
@@ -1278,7 +1277,6 @@ function pickItems(customer: Customer, d: number): LineItem[] {
 const orders: Order[] = (() => {
   const result: Order[] = [];
   const uses = new Map<string, number>();
-  const ordersByCustomer = new Map<string, number>();
   const zeroValueIndex = orderPlacements.findIndex((ms) => ms >= nowMs - daysBefore(2026, 4, 8) * DAY);
   const buyers = customers.filter((c) => c.weight > 0);
   const buyerEntries = buyers.map((c) => [c, c.weight] as const);
@@ -1295,8 +1293,6 @@ const orders: Order[] = (() => {
     const d = (nowMs - placedMs) / DAY;
     const isGiveaway = index === zeroValueIndex;
     const customer = isGiveaway ? giveawayWinner : assignments[index];
-    const priorOrders = ordersByCustomer.get(customer.email) ?? 0;
-    ordersByCustomer.set(customer.email, priorOrders + 1);
 
     const items = isGiveaway ? [{ slug: "complete-template-bundle", qty: 1, unitCents: 49_900 }] : pickItems(customer, d);
     const grossCents = items.reduce((sum, item) => sum + item.unitCents * item.qty, 0);
@@ -1315,7 +1311,6 @@ const orders: Order[] = (() => {
         if (c.resellerOnly !== customer.reseller && c.resellerOnly) continue;
         if (c.resellerOnly && d < 90) continue; // paused in June
         if (!c.resellerOnly && customer.reseller) continue;
-        if (c.firstOrderOnly && priorOrders > 0) continue;
         if (subtotal < c.minimumSubtotal * 100) continue;
         if (c.usageLimit > 0 && (uses.get(c.code) ?? 0) >= c.usageLimit) continue;
         if (chance(c.uptake)) {

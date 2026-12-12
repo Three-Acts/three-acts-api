@@ -1,0 +1,188 @@
+-- Billing is optional. Digital and already reserved orders keep their previous address.
+alter table public.orders
+  add column if not exists billing_name text,
+  add column if not exists billing_address text,
+  add column if not exists billing_city text,
+  add column if not exists billing_postal_code text,
+  add column if not exists billing_country text;
+
+-- Preserve finance settlement and its privileges, inserting both addresses in the
+-- same transaction. Only the billing address may fill gaps in a customer's profile.
+create or replace function public.finance_settle_checkout(
+  p_site_key text, p_id uuid, p_provider text, p_reference text, p_amount_minor bigint,
+  p_currency text, p_status text
+) returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  attempt public.finance_checkout_attempts%rowtype;
+  pending_order public.orders%rowtype;
+  product public.products%rowtype;
+  line jsonb;
+  quantity numeric;
+  live_inventory numeric;
+  draft_inventory numeric;
+  live_availability text;
+  draft_availability text;
+  low_stock numeric;
+  normalized_email text;
+  customer_id uuid;
+  paid_at timestamptz := now();
+begin
+  if p_status is null or p_status not in ('paid', 'failed', 'expired') then
+    raise sqlstate 'PT400' using message = 'Invalid terminal payment state.';
+  end if;
+  select * into attempt from public.finance_checkout_attempts where id = p_id and site_key = p_site_key for update;
+  if not found then
+    raise sqlstate 'PT404' using message = 'Finance attempt not found.';
+  end if;
+  if attempt.provider is distinct from p_provider or attempt.currency is distinct from p_currency
+    or attempt.amount_minor is distinct from p_amount_minor
+  then
+    raise sqlstate 'PT409' using message = 'The verified payment does not match the checkout attempt.';
+  end if;
+  if p_reference is null then
+    -- Only the API's authenticated absence check can request expiry without
+    -- a reference. A recorded session or active creation window wins the race.
+    if p_status <> 'expired'
+      or attempt.status not in ('reserved', 'expired')
+      or attempt.provider_reference is not null
+      or attempt.created_at > now() - interval '60 minutes'
+    then
+      raise sqlstate 'PT409' using message = 'This checkout cannot be expired without a provider reference.';
+    end if;
+  elsif length(p_reference) not between 1 and 255
+    or (attempt.provider_reference is not null and attempt.provider_reference <> p_reference)
+  then
+    raise sqlstate 'PT409' using message = 'The verified payment does not match the checkout attempt.';
+  end if;
+  if attempt.status = p_status then
+    return to_jsonb(attempt);
+  end if;
+  if attempt.status in ('paid', 'failed', 'expired') then
+    raise sqlstate 'PT409' using message = 'This payment already reached a different terminal state.';
+  end if;
+
+  -- This also associates the provider reference when a verified callback
+  -- arrived before the response that created the payment session.
+  if p_status = 'paid' then
+    pending_order := jsonb_populate_record(null::public.orders, attempt.checkout_payload->'order');
+    customer_id := pending_order.shop_customer_id;
+    if customer_id is not null then
+      perform 1 from public.customers where id = customer_id for key share;
+      if not found then
+        -- A closed shopper account must not block verified settlement, and
+        -- its checkout must never fall through to matching an email.
+        pending_order.shop_customer_id := null;
+      end if;
+    end if;
+
+    update public.finance_checkout_attempts
+      set status = 'paid', provider_reference = p_reference, updated_at = paid_at
+      where id = p_id;
+
+    insert into public.orders (
+      payment_attempt_id, order_number, customer_email, customer_name, shop_customer_id, shop_ownership_required,
+      status, payment_status, payment_method, item_count, items, subtotal, discount_total,
+      discount_code, tax_total, shipping_total, total, currency, placed_at, shipping_name,
+      shipping_address, shipping_city, shipping_postal_code, shipping_country,
+      billing_name, billing_address, billing_city, billing_postal_code, billing_country,
+      customer_phone, tracking_number, notes
+    ) values (
+      attempt.id, attempt.order_number, pending_order.customer_email, pending_order.customer_name, pending_order.shop_customer_id, true,
+      'paid', 'paid', pending_order.payment_method, pending_order.item_count, pending_order.items, pending_order.subtotal,
+      pending_order.discount_total, pending_order.discount_code, pending_order.tax_total, pending_order.shipping_total,
+      pending_order.total, pending_order.currency, paid_at, pending_order.shipping_name, pending_order.shipping_address,
+      pending_order.shipping_city, pending_order.shipping_postal_code, pending_order.shipping_country,
+      pending_order.billing_name, pending_order.billing_address, pending_order.billing_city,
+      pending_order.billing_postal_code, pending_order.billing_country,
+      pending_order.customer_phone, '', pending_order.notes
+    );
+
+    normalized_email := lower(btrim(pending_order.customer_email));
+    if customer_id is null and (attempt.checkout_payload->'customer'->>'updateProfile')::boolean then
+      -- Legacy isolated sites aggregate guest profiles by email. Shared shop
+      -- realms pass updateProfile=false, so guest email never links an order
+      -- or profile update to an existing authenticated account.
+      perform pg_advisory_xact_lock(hashtextextended('finance-customer:' || normalized_email, 0));
+      select id into customer_id from public.customers where lower(btrim(email)) = normalized_email
+        order by created_at, id limit 1 for update;
+      if not found then
+        -- An ordinary sign-up may have created this profile after the read.
+        -- The unique email index turns that race into a retryable settlement.
+        insert into public.customers (
+          name, email, phone, address, city, postal_code, country, marketing_opt_in
+        ) values (
+          pending_order.customer_name, normalized_email, pending_order.customer_phone, coalesce(pending_order.billing_address, pending_order.shipping_address),
+          coalesce(pending_order.billing_city, pending_order.shipping_city), coalesce(pending_order.billing_postal_code, pending_order.shipping_postal_code), coalesce(pending_order.billing_country, pending_order.shipping_country),
+          (attempt.checkout_payload->'customer'->>'marketingOptIn')::boolean
+        ) returning id into customer_id;
+      end if;
+    end if;
+
+    if customer_id is not null then
+      -- Settlement remains valid if an account is deleted after reservation.
+      -- The trusted owner id will never be replaced by an email match.
+      update public.customers set
+        total_orders = coalesce(total_orders, 0) + 1,
+        lifetime_value = coalesce(lifetime_value, 0) + pending_order.total,
+        first_order_at = coalesce(first_order_at, paid_at),
+        last_order_at = greatest(last_order_at, paid_at),
+        phone = coalesce(nullif(btrim(phone), ''), pending_order.customer_phone),
+        address = coalesce(nullif(btrim(address), ''), coalesce(pending_order.billing_address, pending_order.shipping_address)),
+        city = coalesce(nullif(btrim(city), ''), coalesce(pending_order.billing_city, pending_order.shipping_city)),
+        postal_code = coalesce(nullif(btrim(postal_code), ''), coalesce(pending_order.billing_postal_code, pending_order.shipping_postal_code)),
+        country = coalesce(nullif(btrim(country), ''), coalesce(pending_order.billing_country, pending_order.shipping_country))
+      where id = customer_id;
+    end if;
+  else
+    low_stock := coalesce((attempt.checkout_payload->>'lowStockThreshold')::numeric, 5);
+    for line in
+      select item from jsonb_array_elements(attempt.products) as item
+        where not (item->>'preorder')::boolean order by item->>'id'
+    loop
+      select * into product from public.products where id = (line->>'id')::uuid for update;
+      if not found then
+        continue;
+      end if;
+      quantity := (line->>'quantity')::numeric;
+      draft_inventory := coalesce(product.inventory, 0) + quantity;
+      draft_availability := product.availability;
+      if draft_availability in ('low_stock', 'in_stock')
+        or (draft_availability = 'out_of_stock' and product.inventory = 0)
+      then
+        draft_availability := case when draft_inventory <= low_stock then 'low_stock' else 'in_stock' end;
+      end if;
+      if product.published_data is not null then
+        live_inventory := coalesce((product.published_data->>'inventory')::numeric, 0) + quantity;
+        live_availability := product.published_data->>'availability';
+        if live_availability in ('low_stock', 'in_stock')
+          or (live_availability = 'out_of_stock' and live_inventory = quantity)
+        then
+          live_availability := case when live_inventory <= low_stock then 'low_stock' else 'in_stock' end;
+        end if;
+        product.published_data := product.published_data ||
+          jsonb_build_object('inventory', live_inventory, 'availability', live_availability);
+      end if;
+      update public.products set
+        inventory = draft_inventory, availability = draft_availability, published_data = product.published_data
+        where id = product.id;
+    end loop;
+
+    if attempt.discount_id is not null then
+      update public.discount_codes set times_used = greatest(coalesce(times_used, 0) - 1, 0)
+        where id = attempt.discount_id;
+    end if;
+  end if;
+
+  -- Terminal idempotency survives while the extra checkout copy of customer
+  -- information and the now-unusable redirect URL are discarded.
+  update public.finance_checkout_attempts set
+    provider_reference = p_reference, status = p_status, updated_at = paid_at, redirect_url = null,
+    checkout_payload = '{}'::jsonb, products = '[]'::jsonb, discount_id = null
+  where id = p_id returning * into attempt;
+  return to_jsonb(attempt);
+end;
+$$;
+
+revoke all on function public.finance_settle_checkout(text, uuid, text, text, bigint, text, text) from public;

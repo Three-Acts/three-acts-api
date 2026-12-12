@@ -22,6 +22,92 @@ export function referencingFields(targetCollectionId: string, registry: CmsColle
 /** A record that points at a value, in its working values or its live snapshot. */
 export type ReferenceUse = { collectionId: string; collectionLabel: string; id: string; title: string };
 
+export type TypedReferenceUse = ReferenceUse & {
+  targetId: string;
+  field: string;
+  fieldLabel: string;
+  live: boolean;
+  working: boolean;
+};
+
+function referencesTarget(field: CmsField, target: string): boolean {
+  if (field.type === "reference") return field.collectionId === target;
+  return field.type === "object" && field.fields.some((child) => referencesTarget(child, target));
+}
+
+export function typedReferenceSources(registry: readonly CmsCollection[], target: string): CmsCollection[] {
+  return registry.filter(({ fields }) => fields.some((field) => referencesTarget(field, target)));
+}
+
+export function hasTypedReference(field: CmsField): boolean {
+  return field.type === "reference" || (field.type === "object" && field.fields.some(hasTypedReference));
+}
+
+const pendingChanges = new WeakMap<object, Promise<void>>();
+
+/** Local stores share a queue across *both* ends of a link. Check and commit in one turn of it. */
+export async function withTypedReferenceLock<T>(
+  store: object, registry: readonly CmsCollection[], collection: CmsCollection, change: () => Promise<T>
+): Promise<T> {
+  if (!collection.fields.some(hasTypedReference) && !typedReferenceSources(registry, collection.id).length) return change();
+  const previous = pendingChanges.get(store) ?? Promise.resolve();
+  const result = previous.then(change);
+  // Keep the failure on the caller's promise. A refusal never blocks the next edit.
+  pendingChanges.set(store, result.then(() => undefined, () => undefined));
+  return result;
+}
+
+/** One entry per referring record, field path and target, even if both versions point there. */
+export function typedReferenceDetails(collection: CmsCollection, records: readonly CmsRecord[], target: string, ids: ReadonlySet<string>): TypedReferenceUse[] {
+  const uses = new Map<string, TypedReferenceUse>();
+  for (const record of records) {
+    function visit(fields: CmsField[], values: CmsRecord["values"], live: boolean, path = "", label = "") {
+      for (const field of fields) {
+        if (!referencesTarget(field, target)) continue;
+        const key = path + field.key;
+        const name = label + field.label;
+        const raw = values[field.key];
+        const items = field.cardinality === "multiple" ? parseMultipleValue(raw) : [raw];
+        for (const item of items) {
+          if (field.type === "object") {
+            const object = parseObjectValue(item);
+            if (object) visit(field.fields, object.values, live, key + ".", name + " › ");
+          } else if (typeof item === "string" && ids.has(item)) {
+            const index = JSON.stringify([record.id, key, item]);
+            const use = uses.get(index) ?? {
+              collectionId: collection.id, collectionLabel: collection.label, id: record.id,
+              title: String((collection.titleField ? record.values[collection.titleField] : "") || "Untitled"),
+              field: key, fieldLabel: name, targetId: item, live: false, working: false
+            };
+            if (live) use.live = true;
+            else use.working = true;
+            uses.set(index, use);
+          }
+        }
+      }
+    }
+    visit(collection.fields, record.values, false);
+    if (record.liveValues) visit(collection.fields, record.liveValues, true);
+  }
+  return [...uses.values()];
+}
+
+/** Recheck the actual stored records on every delete, including each member of a bulk request. */
+export async function assertTypedDeleteAllowed(
+  registry: readonly CmsCollection[], target: string, id: string,
+  load: (collection: CmsCollection) => Promise<CmsRecord[]> | CmsRecord[]
+): Promise<void> {
+  const groups = await Promise.all(typedReferenceSources(registry, target).map(async (collection) =>
+    typedReferenceDetails(collection, await load(collection), target, new Set([id]))));
+  const references = groups.flat().filter((use) => use.live || use.collectionId !== target || use.id !== id);
+  if (!references.length) return;
+  const first = references[0];
+  const next = references.some((use) => use.live)
+    ? "Replace the references and publish the changes, or unpublish the referring records first."
+    : "Replace the references before deleting.";
+  throw new CmsError("validation", `Used by “${first.title}” in ${first.fieldLabel}. ${next}`, { details: { references } });
+}
+
 /** Records of `collection` whose `fieldKey` (working or live) equals `value`. */
 export function referenceUses(collection: CmsCollection, records: CmsRecord[], fieldKey: string, value: string): ReferenceUse[] {
   return records

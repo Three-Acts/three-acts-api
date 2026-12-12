@@ -1,5 +1,6 @@
 import { parseFileValue, parseImageGallery, parseImageValue, parseVideoValue, type CmsRecord } from "../cms/index.js";
 import type { ImageRef, Product, ProductAvailability, ProductCategory } from "./models.js";
+import { isSellingPrice } from "./presentation.js";
 
 function stringValue(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -60,6 +61,8 @@ export function toProduct(record: CmsRecord, defaultCurrency = "USD"): Product {
     tags,
     featured: boolValue(v.featured)
   };
+  // The numeric fallback is for display. Never treat a missing price as a free offer.
+  if (!isSellingPrice(v.price) && product.availability !== "discontinued") product.availability = "out_of_stock";
   if (compareAtPrice > 0) {
     product.compareAtPrice = compareAtPrice;
   }

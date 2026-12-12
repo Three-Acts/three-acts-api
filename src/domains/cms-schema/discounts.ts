@@ -1,5 +1,10 @@
 import type { CmsRecordValue, ListColumnTone } from "./types.js";
 
+/** The stored redemption key. Keep the database check in sellable_products.sql in sync. */
+export function discountCodeKey(code: CmsRecordValue): string {
+  return String(code ?? "").trim().toUpperCase();
+}
+
 /**
  * Where a discount code stands right now, from the fields checkout reads:
  * turned off, out of redemptions, not started, past its end, or live.

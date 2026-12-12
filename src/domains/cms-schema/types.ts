@@ -82,6 +82,8 @@ type FieldBase<TType extends FieldType> = {
 };
 
 export type PrimitiveField = FieldBase<Exclude<FieldType, "object" | "reference" | "select" | "slug" | "asset" | "image" | "image-gallery" | "video" | "file" | "link">> & {
+  /** Rules shared by the catalogue, editor and CSV importer. */
+  commerce?: "selling-price" | "inventory" | "discount-code";
   /**
    * Optional editor metadata for a text value that identifies a record in
    * another collection. The stored value remains the target field's string
@@ -103,7 +105,7 @@ export type PrimitiveField = FieldBase<Exclude<FieldType, "object" | "reference"
    * fields the site renders that way. `"tags"` marks a comma-separated list
    * that editors manage as tokens; the stored value stays plain text.
    */
-  format?: "json-ld" | "json" | "rich-text" | "tags";
+  format?: "json-ld" | "json" | "rich-text" | "tags" | "locale" | "locale-list";
   /**
    * A value derived on every save (API and mock adapter alike) from another
    * field, never typed by editors — so it is always read-only in the editor
@@ -318,6 +320,12 @@ export type CmsCollection = {
 };
 
 export type CmsCollectionSummary = CmsCollection & {
+  /** Only present on an authorised inbox. Managers can export, import and delete. */
+  submissionAccess?: "read" | "manage";
+  /** Shared queue, present only for a site with an enabled inbox pilot. */
+  unreadSubmissions?: number;
+  /** The one configured form this site's manager can revise, when the pilot is enabled. */
+  formBuilder?: string;
   count: number;
   /** Records currently `queued_to_publish`; drives whether "Publish site" is offered. */
   queuedCount: number;
@@ -332,6 +340,12 @@ export type AssetUploadResult = {
 
 /** Query options for `listRecords`. Adapters may ignore `search` and filter client-side. */
 export type ListRecordsOptions = {
+  /** Read the site's deployed route defaults alongside page-settings. */
+  pageRoutes?: boolean;
+  /** Explicitly request the export permission check on submission downloads. */
+  purpose?: "export";
+  /** Opt into the local Articles pilot's editorial search and ordering. */
+  articlePage?: boolean;
   search?: string;
   /** Only records with this publish status (used by the public content API). */
   publishStatus?: PublishStatus;
@@ -341,11 +355,28 @@ export type ListRecordsOptions = {
   offset?: number;
 };
 
+export type PageRouteManifest = {
+  builtAt: string;
+  /** Validated HTML and sharing origin. The serving website address may differ. */
+  canonicalOrigin?: string;
+  titleTemplate: string;
+  routes: Array<{ path: string; title: string; description: string }>;
+};
+
 export type ListRecordsResult = {
+  /** Only available on an explicit page-settings request. Null means no configured deployment. */
+  pageRoutes?: PageRouteManifest | null;
+  /** All articles before search and status filtering, only for articlePage. */
+  articleCount?: number;
   records: CmsRecord[];
   /** Total matching records ignoring `limit`/`offset`. */
   total: number;
 };
+
+/** A committed write may still need a rebuild on another site. A missing slug means the binding needs repair. */
+export type JournalRebuildFailure = { name: string; slug?: string };
+export type ReportJournalFailures = (readers: JournalRebuildFailure[]) => void;
+export type JournalWriteResult<T> = T | { committed: T; journalRebuildFailures: JournalRebuildFailure[] };
 
 export type SaveRecordOptions = {
   /**
@@ -353,6 +384,7 @@ export type SaveRecordOptions = {
    * `conflict` error if the stored record's `modifiedAt` no longer matches.
    */
   expectedModifiedAt?: string;
+  onJournalRebuildFailure?: ReportJournalFailures;
 };
 
 /**
@@ -361,7 +393,12 @@ export type SaveRecordOptions = {
  * an image field is downloaded into the media library (Assets) and the record
  * points at the stored copy.
  */
-export type ImportRecordsOptions = { onExisting?: "skip"; downloadImages?: boolean };
+export type ImportRecordsOptions = {
+  onExisting?: "skip";
+  downloadImages?: boolean;
+  /** Submission restores only. Check with empty rows and the original count, without writing. */
+  restore?: { id: string; count: number; checkOnly?: boolean };
+};
 /** What an update import changed: the records updated, and how many rows matched none. */
 export type ImportUpdateResult = { records: CmsRecord[]; unmatched: number };
 
@@ -371,13 +408,14 @@ export type ImportUpdateResult = { records: CmsRecord[]; unmatched: number };
  * UI can distinguish not-found, validation, conflict and permission problems.
  */
 export type CmsDataAdapter = {
+  markSubmissionRead?: (recordId: string) => Promise<CmsRecord>;
   listCollections: () => Promise<CmsCollectionSummary[]>;
   listRecords: (collectionId: string, options?: ListRecordsOptions) => Promise<ListRecordsResult>;
   getRecord: (collectionId: string, recordId: string) => Promise<CmsRecord>;
   /** The server owns ids and timestamps; optional initial values seed the row. */
   createRecord: (collectionId: string, values?: Partial<Record<string, CmsRecordValue>>) => Promise<CmsRecord>;
   saveRecord: (collectionId: string, record: CmsRecord, options?: SaveRecordOptions) => Promise<CmsRecord>;
-  deleteRecord: (collectionId: string, recordId: string) => Promise<void>;
+  deleteRecord: (collectionId: string, recordId: string, report?: ReportJournalFailures) => Promise<void>;
   importRecords: (collectionId: string, rows: Array<Record<string, CmsRecordValue>>, options?: ImportRecordsOptions) => Promise<CmsRecord[]>;
   /** Updates the records the rows match by `matchField` (page settings by URL); rows matching none are skipped. */
   importUpdates: (collectionId: string, matchField: string, rows: Array<Record<string, CmsRecordValue>>) => Promise<ImportUpdateResult>;
@@ -386,13 +424,13 @@ export type CmsDataAdapter = {
    * collection) to `published`. The deploy/rebuild is step 2 and lives outside
    * the data adapter.
    */
-  publishQueued: (collectionId?: string, reviewed?: ReviewedRecord[], target?: PublishTarget) => Promise<{ published: number; revision?: string }>;
+  publishQueued: (collectionId?: string, reviewed?: ReviewedRecord[], target?: PublishTarget) => Promise<{ published: number; revision?: string; journalRebuildFailures?: JournalRebuildFailure[] }>;
   /**
    * Bulk status override for the selection toolbar ("Update items"). Only
    * `queued_to_publish` and `not_published` are valid targets: `published` is
    * reached solely through `publishQueued` + a site deploy.
    */
-  setPublishStatus: (collectionId: string, recordIds: string[], status: Exclude<PublishStatus, "published">) => Promise<CmsRecord[]>;
+  setPublishStatus: (collectionId: string, recordIds: string[], status: Exclude<PublishStatus, "published">, report?: ReportJournalFailures) => Promise<CmsRecord[]>;
 };
 
 /** File storage. Independent from data so Postgres data can pair with R2/Supabase Storage. */
@@ -442,12 +480,27 @@ export type SitePersonImport = { name: string; email: string; phone?: string; jo
 export type ImportPeopleResult = { people: SitePerson[]; skipped: number };
 export type InvitePeopleResult = { sent: number; delivery: SitePersonDelivery };
 
+/** Exact match on this site, optionally pinned to a previously reviewed customer. */
+export type CustomerReviewQuery = { email: string; customerId?: string };
+
+/** Null means inaccessible or disabled. Revisions guard against confirming a stale review. */
+export type CustomerDataReview = {
+  customerId: string;
+  email: string;
+  disabledAccountId: string | null;
+  profile: { modifiedAt: string; fields: { label: string; value: string }[] };
+  submissions: { id: string; modifiedAt: string; form: string; submittedAt: string; fields: string[] }[] | null;
+  orders: Pick<CmsRecord, "id" | "modifiedAt">[] | null;
+};
+
 /** The site's people (accounts), outside the collection registry. */
 export type CmsPeopleAdapter = {
   listPeople: () => Promise<SitePerson[]>;
   getPerson: (personId: string) => Promise<SitePerson>;
   /** Removes the account; the customer record and its orders stay. */
   deletePerson: (personId: string) => Promise<void>;
+  /** A read-only scope check, available even after removing the login. */
+  reviewCustomerData?: (query: CustomerReviewQuery) => Promise<CustomerDataReview>;
   /** `disable`/`enable` change who can sign in; `password-reset` (active people) and `invite` (invited people) send an email. */
   personAction: (personId: string, action: SitePersonAction) => Promise<SitePersonActionResult>;
   /** Pre-creates Invited accounts; nothing is emailed. Emails already on the site are skipped. */
@@ -462,6 +515,23 @@ export type SiteDeployState = "QUEUED" | "INITIALIZING" | "BUILDING" | "READY" |
 /** `POST /api/deploy`: the rebuild that was requested, and what to poll for. */
 export type PublishTarget = "staging" | "production";
 export type ReviewedRecord = { collectionId: string; id: string; modifiedAt: string };
+
+/** Local memory CMS only. A scheduled revision is independent of article dates. */
+export type LocalReleaseZone = "Africa/Johannesburg" | "UTC";
+export type LocalReleaseAction =
+  | { action: "stage"; reviewed: ReviewedRecord[] }
+  | { action: "schedule"; revision: string; localTime: string; zone: LocalReleaseZone }
+  | { action: "cancel" | "rebuild" | "download"; revision: string };
+export type LocalRelease = {
+  revision: string;
+  status: "staged" | "scheduled" | "cancelled" | "stale" | "denied" | "superseded" | "built" | "build_failed";
+  titles: string[];
+  changed?: string[];
+  scheduledAt?: string;
+  zone?: LocalReleaseZone;
+  publishedAt?: string;
+};
+export type LocalReleaseStatus = { instance: string; release?: LocalRelease; artifact?: string };
 
 export type SiteDeployTrigger = {
   revision?: string;
@@ -502,6 +572,19 @@ export type SiteStagingStatus = "live" | "building" | "failed" | "none";
 
 /** Where the site is published: the Vercel project behind it. */
 export type SitePublishing = {
+  /** Operator-only origins for reviewing a domain change. Never include raw configuration. */
+  domainSettings?: {
+    siteUrl: string | null;
+    directory: "agency" | "environment";
+    verificationOrigin?: string | null;
+    paymentReturnOrigin?: string | null;
+    canonicalOverride?: string | null;
+    syncFailed?: boolean;
+  };
+  /** The current live revision still advertises a different canonical. */
+  rebuildCanonical?: string;
+  prepareDeployment?: boolean;
+  localSchedule?: true;
   /** Only confirmed, independently deployable destinations. Never accept an address from the client. */
   destinations?: Record<PublishTarget, string | null>;
   managesDomains?: boolean;
@@ -521,12 +604,17 @@ export type SiteDomainAction = "primary" | "verify";
 
 /** The site's publishing setup, outside the collection registry. */
 export type CmsPublishingAdapter = {
+  /** Read-only server time and expected build revision for a recoverable trigger. */
+  prepareDeploy?: (target: PublishTarget, revision?: string) => Promise<Pick<SiteDeployTrigger, "triggeredAt" | "revision">>;
+  localRelease?: (command?: LocalReleaseAction) => Promise<LocalReleaseStatus>;
   get: () => Promise<SitePublishing>;
   /** Adds a custom domain to the project; it starts out pending until its DNS points to Vercel. */
   addDomain: (name: string) => Promise<SitePublishing>;
   /** `primary` makes it the site's address (other domains redirect to it); `verify` checks its DNS again. */
   domainAction: (name: string, action: SiteDomainAction) => Promise<SitePublishing>;
   removeDomain: (name: string) => Promise<SitePublishing>;
+  /** Reconcile a retired address after hosting succeeded and the directory write failed. */
+  reconcileAddress?: (name: string) => Promise<SitePublishing>;
   /** Starts a rebuild of the site with the content already published. */
   deploy: (revision?: string, target?: PublishTarget) => Promise<SiteDeployTrigger>;
   deployStatus: (query: SiteDeployStatusQuery) => Promise<SiteDeployStatus>;

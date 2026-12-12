@@ -9,6 +9,11 @@ export type FormType = "contact" | "newsletter" | "inquiry";
 /** Canonical order — also the order shown in the registry's `form` select. */
 export const formTypes: readonly FormType[] = ["contact", "newsletter", "inquiry"];
 
+/** Optional, private PDF carried in one enquiry request. */
+export const INQUIRY_BRIEF_MAX_BYTES = 512 * 1024;
+export type InquiryBrief = { name: string; type: "application/pdf"; size: number; data: string };
+export type InquiryBriefDownload = Pick<InquiryBrief, "name" | "data">;
+
 export const formLabels: Record<FormType, string> = {
   contact: "Contact",
   newsletter: "Newsletter",
@@ -27,7 +32,10 @@ export type FormSubmission = {
   message?: string;
   company?: string;
   phone?: string;
+  brief?: InquiryBrief;
   consent?: boolean;
+  /** Identifies the checkbox wording shown. Omitted by legacy integrations. */
+  formRevision?: string;
   website?: string;
 };
 

@@ -56,7 +56,12 @@ export type ProductReview = {
   submittedAt: string;
 };
 
-export type CartLine = { slug: string; quantity: number };
+/** One basket represents one checkout. Existing lines do not consume additional slots. */
+export const MAX_CART_LINES = 50;
+export const MAX_CART_QUANTITY = 99;
+
+/** Option selections carry both the expected local record and SKU. Older baskets use only the slug. */
+export type CartLine = { slug: string; quantity: number; productId?: string; sku?: string };
 
 export type Cart = { lines: CartLine[]; discountCode?: string; updatedAt: string };
 
@@ -107,6 +112,8 @@ export type PaymentMethod = "card" | "eft" | "paypal" | "apple_pay" | "gift_card
 export type Order = PriceBreakdown & {
   id: string;
   orderNumber: string;
+  /** Verified amount returned in the order currency. Total remains the original purchase. */
+  refundedTotal?: number;
   customerEmail: string;
   customerName: string;
   status: OrderStatus;
@@ -120,6 +127,8 @@ export type Order = PriceBreakdown & {
   shippingCity: string;
   shippingPostalCode: string;
   shippingCountry: string;
+  /** Present for physical delivery. Older and digital orders use shipping as their billing address. */
+  billing?: { name: string; address: string; city: string; postalCode: string; country: string };
   trackingNumber: string;
 };
 

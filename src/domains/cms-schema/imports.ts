@@ -1,5 +1,5 @@
 import type { CmsCollection, CmsRecord, CmsRecordValue, PublishStatus } from "./types.js";
-import { isUniqueField } from "./columns.js";
+import { isUniqueField, uniqueFieldValue } from "./columns.js";
 
 /**
  * Rules the CSV imports outside the CMS's collections share between the
@@ -116,7 +116,7 @@ export function withoutExistingUniqueValues<T extends { values: Record<string, C
 ): { kept: T[]; skipped: number } {
   const fields = collection.fields.filter(isUniqueField);
   if (fields.length === 0) return { kept: [...candidates], skipped: 0 };
-  const taken = new Map(fields.map((field) => [field.key, new Set(existing.map((record) => record.values[field.key]).filter((value) => value !== "" && value !== null && value !== undefined))]));
-  const kept = candidates.filter((candidate) => !fields.some((field) => taken.get(field.key)?.has(candidate.values[field.key])));
+  const taken = new Map(fields.map((field) => [field.key, new Set(existing.map((record) => uniqueFieldValue(field, record.values[field.key])).filter((value) => value !== "" && value !== null && value !== undefined))]));
+  const kept = candidates.filter((candidate) => !fields.some((field) => taken.get(field.key)?.has(uniqueFieldValue(field, candidate.values[field.key]))));
   return { kept, skipped: candidates.length - kept.length };
 }

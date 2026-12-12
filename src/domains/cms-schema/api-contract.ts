@@ -9,6 +9,7 @@ import type { AssetUploadResult, CmsRecord, CmsRecordValue, ListRecordsOptions, 
  *   GET    /api/cms/collections/:collectionId/records?search&sortKey&sortDirection&limit&offset -> ListRecordsResult
  *   POST   /api/cms/collections/:collectionId/records             body CreateRecordBody   -> CmsRecord
  *   GET    /api/cms/collections/:collectionId/records/:recordId   -> CmsRecord
+ *   POST   /api/cms/collections/form-submissions/records/:recordId  body { action: "mark-read" } -> CmsRecord
  *   PUT    /api/cms/collections/:collectionId/records/:recordId   body SaveRecordBody     -> CmsRecord (409 on conflict)
  *   DELETE /api/cms/collections/:collectionId/records/:recordId   -> { deleted: true }
  *   POST   /api/cms/collections/:collectionId/import              body ImportRecordsBody  -> CmsRecord[]
@@ -22,15 +23,20 @@ import type { AssetUploadResult, CmsRecord, CmsRecordValue, ListRecordsOptions, 
  *   DELETE /api/cms/people/:personId                              -> { deleted: true }
  *   POST   /api/cms/people/import                                 body ImportPeopleBody   -> ImportPeopleResult
  *   POST   /api/cms/people/invite                                 body InvitePeopleBody   -> InvitePeopleResult
+ *   POST   /api/cms/people/data-review                            body CustomerReviewQuery -> CustomerDataReview
  *   POST   /api/cms/people/:personId/(disable|enable|password-reset|invite) -> SitePersonActionResult
  *   GET    /api/cms/publishing                                    -> SitePublishing
  *   POST   /api/cms/publishing/domains                            body AddDomainBody      -> SitePublishing
  *   POST   /api/cms/publishing/domains/:name/(primary|verify)     -> SitePublishing
  *   DELETE /api/cms/publishing/domains/:name                      -> SitePublishing
+ *   POST   /api/cms/publishing/domains/:name/reconcile            -> SitePublishing
+ *   GET    /api/deploy?target&revision                             -> { triggeredAt, revision? }
  *   POST   /api/deploy                                            -> SiteDeployTrigger
  *   GET    /api/deploy-status?id|after&since                      -> SiteDeployStatus
  *
  * All routes require the same bearer auth as /api/deploy.
+ * PUT/DELETE record and POST status accept ?journalDelivery=1 for a JournalWriteResult<T>.
+ * Only a committed write with an unconfirmed reader rebuild has the extended shape.
  */
 export const cmsApiPaths = {
   collections: () => "/cms/collections" as const,
@@ -42,11 +48,13 @@ export const cmsApiPaths = {
     `/cms/collections/${encodeURIComponent(collectionId)}/assets/${encodeURIComponent(fieldKey)}` as const,
   status: (collectionId: string) => `/cms/collections/${encodeURIComponent(collectionId)}/status` as const,
   publish: () => "/cms/publish" as const,
+  localRelease: () => "/cms/local-release" as const,
   people: () => "/cms/people" as const,
   person: (personId: string) => `/cms/people/${encodeURIComponent(personId)}` as const,
   personAction: (personId: string, action: SitePersonAction) => `/cms/people/${encodeURIComponent(personId)}/${action}` as const,
   importPeople: () => "/cms/people/import" as const,
   invitePeople: () => "/cms/people/invite" as const,
+  reviewCustomerData: () => "/cms/people/data-review" as const,
   publishing: () => "/cms/publishing" as const,
   domains: () => "/cms/publishing/domains" as const,
   domain: (name: string) => `/cms/publishing/domains/${encodeURIComponent(name)}` as const,
@@ -69,7 +77,7 @@ export type SaveRecordBody = { record: CmsRecord; expectedModifiedAt?: string };
  * whose `match` field has the same value, and rows that match none are skipped.
  * `downloadImages` stores linked images in Assets (see ImportRecordsOptions).
  */
-export type ImportRecordsBody = { rows: Array<Record<string, CmsRecordValue>>; onExisting?: "skip"; match?: string; downloadImages?: boolean };
+export type ImportRecordsBody = import("./types.js").ImportRecordsOptions & { rows: Array<Record<string, CmsRecordValue>>; match?: string };
 export type ImportPeopleBody = { people: SitePersonImport[] };
 export type InvitePeopleBody = { ids: string[] };
 export type PublishBody = { target?: import("./types.js").PublishTarget; collectionId?: string; reviewed?: import("./types.js").ReviewedRecord[] };
@@ -86,7 +94,11 @@ export const MAX_DIRECT_ASSET_UPLOAD_BYTES = 100 * 1024 * 1024;
 
 export function listRecordsQuery(options?: ListRecordsOptions): string {
   const params = new URLSearchParams();
+  if (options?.pageRoutes) params.set("pageRoutes", "1");
+  if (options?.purpose) params.set("purpose", options.purpose);
   if (options?.search) params.set("search", options.search);
+  if (options?.publishStatus) params.set("publishStatus", options.publishStatus);
+  if (options?.articlePage) params.set("articlePage", "1");
   if (options?.sort) {
     params.set("sortKey", options.sort.key);
     params.set("sortDirection", options.sort.direction);

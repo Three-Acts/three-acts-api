@@ -34,6 +34,7 @@ export type ImageRef = {
 export type Article = {
   id: string;
   slug: string;
+  previousSlugs?: string[];
   title: string;
   excerpt: string;
   body: string;
@@ -75,6 +76,9 @@ export type Faq = {
   id: string;
   question: string;
   answer: string;
+  /** Translations are independent FAQ records linked to the original question. */
+  translationOf?: string;
+  language?: string;
   topic: string;
   sortOrder: number;
 };
@@ -100,6 +104,8 @@ export type SiteSettings = {
   favicon?: ImageRef;
   twitterHandle: string;
   locale: string;
+  /** Additional FAQ languages in switcher order. No entries disables the pilot. */
+  faqLanguages?: string[];
   allowIndexing: boolean;
   schemaMarkup: unknown[];
   /** Null when tracking is off (no provider, or no ID). */
