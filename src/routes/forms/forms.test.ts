@@ -4,7 +4,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { MemoryDataStore } from "../../services/cms/memory-store.js";
 import { setDataStoreForTests } from "../../services/cms/resolve-store.js";
 import { findRecords, importRecords, listCollections } from "../../services/cms/service.js";
-import type { FormDefinition } from "../../contracts/forms/index.js";
+import { validateConfiguredSubmission, type FormDefinition } from "../../contracts/forms/index.js";
 import type { ApiFailure, ApiSuccess } from "../../services/http.js";
 import { environmentPrefix, withWorkspace } from "../../services/workspaces.js";
 import definitions from "./definitions.js";
@@ -99,8 +99,8 @@ test("POST /api/forms/submit — contact form stores the right form and score", 
   assert.equal(record.values.form, "contact");
   assert.equal(record.values.submittedBy, "Ada Lovelace");
   assert.equal(record.values.submissionId, data.submissionId);
-  // contact base score (30) + consent bonus (5) + a short message length bonus (0).
-  assert.equal(record.values.score, 35);
+  assert.equal(record.values.score, 30);
+  assert.equal(record.values.marketingConsent, "unconfirmed");
 });
 
 test("POST /api/forms/submit — inquiry form stores company/phone and a higher score", async (t) => {
@@ -122,12 +122,12 @@ test("POST /api/forms/submit — inquiry form stores company/phone and a higher 
   assert.equal(record.values.form, "inquiry");
   assert.equal(record.values.company, "Roast Co");
   assert.equal(record.values.phone, "+27 21 555 0100");
-  // inquiry base score (60) + company (15) + phone (10) + consent (5) = 90.
-  assert.equal(record.values.score, 90);
+  // inquiry base score (60) + company (15) + phone (10).
+  assert.equal(record.values.score, 85);
   assert.equal((body as ApiSuccess<unknown>).ok, true);
 });
 
-test("POST /api/forms/submit — newsletter form without a name stores 'Newsletter subscriber'", async (t) => {
+test("POST /api/forms/submit — newsletter records a request without asserting subscription", async (t) => {
   freshStore(t);
 
   const { status } = await submitForm({
@@ -138,7 +138,7 @@ test("POST /api/forms/submit — newsletter form without a name stores 'Newslett
   assert.equal(status, 201);
   const [record] = await findRecords("form-submissions", (candidate) => candidate.values.email === "subscriber@example.com");
   assert.ok(record);
-  assert.equal(record.values.submittedBy, "Newsletter subscriber");
+  assert.equal(record.values.submittedBy, "Newsletter signup request");
   assert.equal(record.values.form, "newsletter");
   // newsletter base score (10), no company/phone/message/consent bonuses.
   assert.equal(record.values.score, 10);
@@ -254,10 +254,12 @@ test("configured forms keep definitions scoped and enforce the revision before c
   }
 
   const valid = { ...request, revision: main.body.data.revision };
-  const invalid = await submitForm({ ...valid, fields: { time: "id-not-in-definition", acceptTerms: false } }, headers("main"));
+  const incorrect = { ...valid, fields: { time: "id-not-in-definition", acceptTerms: false } };
+  const invalid = await submitForm(incorrect, headers("main"));
   assert.equal(invalid.status, 400);
   assert.ok(!invalid.body.ok);
   assert.deepEqual(Object.keys(invalid.body.error.details as object).sort(), ["fields.acceptTerms", "fields.groupSize", "fields.time"]);
+  assert.deepEqual(validateConfiguredSubmission(main.body.data, incorrect), { ok: false, errors: invalid.body.error.details });
   const injected = await submitForm({ ...valid, fields: JSON.parse('{"__proto__":{"spoof":"1"}}') }, headers("main"));
   assert.equal(injected.status, 400);
   const disabled = await submitForm(valid, headers("closed"));
@@ -279,6 +281,44 @@ test("configured forms keep definitions scoped and enforce the revision before c
       { key: "acceptTerms", label: "Tour terms", value: true }
     ]
   });
+});
+
+test("only a committed exact retry gets its receipt across a definition change", async (t) => {
+  freshStore(t);
+  setEnvironment(t, { PLATFORM_FORMS: JSON.stringify([configuredForm]) });
+  const original = await readDefinition(configuredForm.id);
+  assert.ok(original.body.ok);
+  const request = {
+    form: configuredForm.id, revision: original.body.data.revision, email: "retry@example.test",
+    fields: { groupSize: "4", time: "am", acceptTerms: true }
+  };
+  const accepted = { "idempotency-key": crypto.randomUUID() };
+  const lost = await submitForm(request, accepted);
+  assert.equal(lost.status, 201);
+
+  process.env.PLATFORM_FORMS = JSON.stringify([{ ...configuredForm, label: "Updated tour" }]);
+  const updated = await readDefinition(configuredForm.id);
+  assert.ok(updated.body.ok);
+  assert.notEqual(request.revision, updated.body.data.revision);
+  assert.deepEqual(await submitForm(request, accepted), lost);
+  const changed = await submitForm({ ...request, email: "other@example.test" }, accepted);
+  assert.ok(!changed.body.ok);
+  assert.equal(changed.body.error.code, "submission_conflict");
+
+  const unsaved = { "idempotency-key": crypto.randomUUID() };
+  for (const revision of [request.revision, undefined]) {
+    const stale = await submitForm({ ...request, revision }, unsaved);
+    assert.equal(stale.status, 409);
+    assert.ok(!stale.body.ok);
+    assert.equal(stale.body.error.code, "form_changed");
+  }
+  const records = () => findRecords("form-submissions", (record) => record.values.email === request.email);
+  assert.equal((await records()).length, 1);
+  // A rejection never reserved the key. Even a low-level caller can submit the reviewed revision.
+  const second = await submitForm({ ...request, revision: updated.body.data.revision }, unsaved);
+  assert.equal(second.status, 201);
+  assert.notDeepEqual(second.body, lost.body);
+  assert.equal((await records()).length, 2);
 });
 
 test("retired form backups restore their answers and malformed configuration leaves built-in forms usable", async (t) => {

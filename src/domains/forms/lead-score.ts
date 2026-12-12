@@ -1,4 +1,5 @@
 import type { FormSubmission, FormType } from "./models.js";
+import { submissionPermissions } from "./permissions.js";
 
 const BASE_SCORE_BY_FORM: Record<FormType, number> = {
   inquiry: 60,
@@ -35,7 +36,7 @@ export function leadScore(submission: FormSubmission): number {
     score += Math.min(MESSAGE_LENGTH_BONUS_CAP, Math.floor(submission.message.length / MESSAGE_LENGTH_BONUS_DIVISOR));
   }
 
-  if (submission.consent) {
+  if (submissionPermissions(submission.form, submission.formRevision, submission.consent).marketingConsent === "yes") {
     score += CONSENT_BONUS;
   }
 
