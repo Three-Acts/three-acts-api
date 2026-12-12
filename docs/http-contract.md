@@ -18,11 +18,19 @@ One deployment serves platform and legacy enquiries under `/api/*`. Use `@three-
 | `GET /api/site/features` | `{ features, managesShopAccounts?, managesAnalytics? }` for the resolved website. A linked order portal reports `managesShopAccounts: false`. A site with analytics explicitly disabled reports `managesAnalytics: false`. The API enforces capabilities on the applicable routes. |
 | `GET /api/content/collections/:collectionId/records` | Reads published editorial snapshots as `{records,total}`. Supports `limit` (1–500), `offset`, `sortKey` and `sortDirection` (`asc` or `desc`). |
 | `GET /api/content/project/collections/:collectionId/records` | Reads a configured project-wide published collection using the same query and response contract. The project and source site come from the API registry. |
-| `GET /api/content/redirects` | Reads public redirects as `{redirects}`. |
+| `GET /api/content/redirects` | Reads independent rules as `{redirects}`. Saved rules appear here before the next static rebuild. |
+
+For an article rename, include its current live slug in the `previousSlugs` JSON array stored as text on that article. The API preserves earlier aliases, drops the new slug from the list and rejects unrelated paths. Omit the current live slug to decline the new redirect. The SDK exposes the published array on `Article.previousSlugs`. Web compiles these addresses with the article in the same revision and verifies both generated files before writing the release marker. Install `20261212105857_article_redirects.sql` on each site before enabling the updated API.
 
 A project can opt in to shared published content with `WORKSPACE_<WORKSPACE_KEY>__PROJECT_<PROJECT_KEY>_SHARED_CONTENT` such as `{"sourceSite":"store","collections":["articles"]}`. Use uppercase keys with underscores for hyphens. Both sites must be assigned to the same explicit project. The shared route returns `404 project_content_unavailable` when the requested collection is unavailable to that project. An invalid source configuration returns `503 project_content_unconfigured`. These snapshots are public under the source site's published content contract. Sharing published content grants no shopper or private-data access. Project commerce has a separate opt-in and authorization policy.
 
 Build ordinary editorial pages from these public snapshots. Make authenticated and operational requests at runtime. Source publishes updates to live snapshots before requesting a rebuild. A failed build leaves the previously shipped static deployment available.
+
+### Static page settings
+
+An authorised editor can request `GET /api/cms/collections/page-settings/records?pageRoutes=1&limit=1`. Alongside the usual records, `pageRoutes` returns the live build's UTC timestamp, canonical origin, site title template and public defaults as `{builtAt,canonicalOrigin,titleTemplate,routes:[{path,title,description}]}`. Discovery reads only `/three-acts-pages.json` on the site's configured `PUBLISH_VERIFY_ORIGIN`. The built canonical origin must match `PUBLISH_CANONICAL_ORIGIN` when configured, otherwise the verified serving origin. Discovery returns null if unconfigured and 503 for an unreachable, invalid, oversized (over 256 KiB) or wrong-site manifest. Ordinary record reads remain independent.
+
+Creating page settings verifies the exact path again against that deployment. Updates cannot change the path. CSV import uses `match: "pagePath"` to update existing settings only. To hand off a new path, deploy the website route first and then initialise its settings in Source.
 
 
 ### Website capability settings
@@ -38,12 +46,18 @@ The public feature response is served without CDN caching. Hosted API instances 
 | Request | Contract |
 | --- | --- |
 | `GET /api/forms/definitions?form=:id` | Reads the approved public field definition for a custom form on the selected website. |
-| `POST /api/forms/submit` | Validates and saves a contact, newsletter, inquiry, or site-configured form. Legacy built-in inputs remain supported. |
+| `POST /api/forms/submit` | Validates and saves a contact, newsletter, inquiry, or site-configured form. The receipt confirms storage only. Legacy built-in inputs remain supported. |
+| `GET /api/cms/collections/form-submissions/records` | Inbox readers receive private submissions. Pass `purpose=export` for downloads. Only submission managers can export, import or delete. |
+| `POST /api/cms/collections/form-submissions/records/:recordId` | An inbox reader can send `{"action":"mark-read"}` to acknowledge a shared unread item. Returns the submission. |
+| `GET /api/forms/brief/:recordId` | Downloads a [private enquiry PDF](cms/inquiry-briefs.md) for an authorised inbox reader with a signed editor session. |
 | `POST /api/auth/sign-up` | Creates a site shopper and returns a signed session. |
 | `POST /api/auth/sign-in` | Takes `{email,password,scope?}` and returns a session. The default scope is `shop`. Source requests `cms`. |
 | `GET /api/auth/session` | Returns `{user}` for a valid bearer token or `{user:null}` when no session is active. |
 | `POST /api/auth/sign-out` | The SDK drops its local token. Current bearer tokens expire according to the configured lifetime. |
 | `GET, PUT /api/auth/account` | Reads or updates the signed-in shopper's profile. |
+| `POST /api/auth/password-reset` | Takes `{token,password}` from a site-specific shopper reset or invitation link. Shoppers ask support via `/contact` and an authorised People operator requests delivery. |
+| `POST /api/auth/editor-recovery` | Takes `{email}`. With agency mail configured, acknowledges every address with `{requested:true}`. Only existing editor password holders receive a link at their stored address. |
+| `POST /api/auth/editor-password` | Takes `{token,password}` from the single-use editor link. Returns `{updated:true,editorId}`, replaces the password and invalidates earlier editor sessions. Membership and invitations remain unchanged. |
 | `GET /api/shop/products` and `GET /api/shop/products/:slug` | Reads the live catalogue. |
 | `GET, POST /api/shop/products/:slug/reviews` | Reads approved reviews and accepts new reviews for moderation. |
 | `POST /api/shop/discounts/validate` | Checks a code for the current cart. A rejected code returns `{valid:false,reason}`. |

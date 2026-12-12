@@ -7,25 +7,29 @@ import { requireAuth } from "../services/auth.js";
 import { deployHookConfigured, triggerDeploy } from "../services/vercel.js";
 
 /**
+ * GET /api/deploy?target=... — read the server time and expected revision
+ * before sending a trigger, so a lost response can be checked by time.
  * POST /api/deploy — trigger a Vercel deploy hook to rebuild the static site
  * after content is published. Requires publish auth (see `requireAuth`).
  * Returns the initial job/state plus a baseline deployment id and trigger
  * timestamp; poll /api/deploy-status?after=<baselineDeploymentId>&since=<triggeredAt>
  * for progress on the deployment this call started specifically.
  */
-export default withApi(["POST"], async (request, response) => {
+export default withApi(["GET", "POST"], async (request, response) => {
   requireAuth(request);
-  const body = readJsonBody<{ target?: unknown; revision?: unknown }>(request);
+  const prepare = request.method === "GET";
+  const body = prepare ? request.query : readJsonBody<{ target?: unknown; revision?: unknown }>(request);
   const target = parseTarget(body?.target);
-  if (target) await requireDestination(target);
+  if (target && !prepare) await requireDestination(target);
+  let revision: string | undefined;
   if (target === "staging") {
-    const { revision } = await readStaging();
+    revision = (await readStaging()).revision;
     if (body.revision !== undefined && body.revision !== revision) {
       throw new ApiError(409, "publication_changed", "Staging changed. Review the latest queue before publishing.");
     }
-    ok(response, { ...await triggerDeploy(target), revision });
-    return;
+  } else if (verifyDeployments() && deployHookConfigured()) {
+    revision = await deploymentRevision(body?.revision);
   }
-  const revision = verifyDeployments() && deployHookConfigured() ? await deploymentRevision(body?.revision) : undefined;
-  ok(response, { ...await triggerDeploy(target), ...(revision ? { revision } : {}) });
+  const result = prepare ? { triggeredAt: new Date().toISOString() } : await triggerDeploy(target);
+  ok(response, { ...result, ...(revision ? { revision } : {}) });
 }, "required");

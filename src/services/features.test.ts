@@ -112,6 +112,7 @@ test("configured sites expose only their features over public and editor routes"
     CMS_EDITORS: `${email}:fixture-pass`,
     WORKSPACE_FEATURES_TEST_PLATFORM_FEATURES: undefined,
     WORKSPACE_FEATURES_TEST__SITE_LANDING_PLATFORM_FEATURES: "forms, forms,",
+    WORKSPACE_FEATURES_TEST__SITE_LANDING_FORM_RESPONDERS: email,
     WORKSPACE_FEATURES_TEST__SITE_PORTAL_PLATFORM_FEATURES: "auth"
   });
 
@@ -131,6 +132,9 @@ test("configured sites expose only their features over public and editor routes"
   const visible = result(await request<Array<{ id: string }>>(collections, { ...site, token })).map(({ id }) => id);
   assert.ok(visible.includes("articles"));
   assert.ok(visible.includes("form-submissions"));
+  const main = result(await request<Array<{ id: string }>>(collections, { workspace, token }));
+  assert.ok(main.some(({ id }) => id === "articles"));
+  assert.ok(!main.some(({ id }) => id === "form-submissions"), "the landing site's responder does not read the main inbox");
   for (const id of ["products", "product-categories", "product-reviews", "orders", "discount-codes", "customers"]) {
     assert.ok(!visible.includes(id), id);
   }

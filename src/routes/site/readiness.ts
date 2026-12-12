@@ -1,7 +1,7 @@
 import { getAuthSecret } from "../../services/auth/config.js";
 import { checkEditorLimits } from "../../services/request-limit.js";
 import { siteFeatures } from "../../services/features.js";
-import { hostedPaymentOptions } from "../../services/finance/checkout.js";
+import { publicPaymentOptions } from "../../services/finance/checkout.js";
 import { ApiError, ok, withApi } from "../../services/http.js";
 import { publicationMarker, verificationOrigin } from "../../services/publishing/revision.js";
 import { sitePricing } from "../../services/shop/checkout.js";
@@ -23,7 +23,7 @@ export default withApi(["GET"], async (_request, response) => {
     const features = siteFeatures();
     if (features.includes("commerce")) {
       sitePricing();
-      hostedPaymentOptions();
+      publicPaymentOptions();
     }
     if (isHosted() && workspaceEnv("VERCEL_DEPLOY_HOOK_URL")) {
       verificationOrigin(workspaceEnv("PUBLISH_VERIFY_ORIGIN"));
@@ -36,7 +36,8 @@ export default withApi(["GET"], async (_request, response) => {
       ]);
     }
     ok(response, { ready: true });
-  } catch {
-    throw new ApiError(503, "site_unavailable", "Site dependencies are not ready.");
+  } catch (error) {
+    const check = error instanceof ApiError && error.code === "payment_unavailable" ? { check: "payment" } : undefined;
+    throw new ApiError(503, "site_unavailable", "Site dependencies are not ready.", check);
   }
 }, "required");

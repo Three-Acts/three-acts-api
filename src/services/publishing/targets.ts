@@ -47,12 +47,23 @@ export function stagingDestination(domains: StagingDomain[]): string | null {
   return address ? localAddress("staging") ?? "https://" + address.name : null;
 }
 
-export function productionDestination(domains: SiteDomain[]): string | null {
+export function primaryOrigin(domains: SiteDomain[]): string | null {
   const primary = domains.find((d) => d.primary && !d.redirectTo && d.status === "valid");
-  if (!primary || !projectHookReady("production")) return null;
+  if (!primary) return null;
   try {
     if (normalizeDomainName(primary.name) !== primary.name) return null;
-    const url = "https://" + primary.name;
+    return verificationOrigin("https://" + primary.name).origin;
+  } catch {
+    return null;
+  }
+}
+
+export function productionDestination(domains: SiteDomain[]): string | null {
+  const url = primaryOrigin(domains);
+  if (!url || !projectHookReady("production")) return null;
+  try {
+    const alternate = workspaceEnv("PUBLISH_CANONICAL_ORIGIN");
+    if (alternate !== undefined) verificationOrigin(alternate);
     if (verifyDeployments() && verificationOrigin(workspaceEnv("PUBLISH_VERIFY_ORIGIN")).origin !== url) return null;
     return localAddress("production") ?? url;
   } catch {
