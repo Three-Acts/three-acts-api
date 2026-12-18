@@ -40,7 +40,6 @@ export const collectionRegistry: CmsCollection[] = [
     group: "Content",
     titleField: "title",
     description: "Blog articles rendered on the public site at /blog/:slug. Only published records reach the site.",
-    preview: { title: "title", lede: "excerpt", image: "coverImage", body: "body" },
     fields: [
       { key: "title", label: "Title", type: "text", required: true },
       { key: "slug", label: "Slug", type: "slug", required: true, urlPrefix: "threeacts.dev/blog/" },
@@ -120,7 +119,6 @@ export const collectionRegistry: CmsCollection[] = [
     group: "Content",
     titleField: "question",
     description: "Frequently asked questions shown on /faq and product pages, grouped by topic.",
-    preview: { title: "question", body: "answer" },
     fields: [
       { key: "question", label: "Question", type: "text", required: true },
       { key: "answer", label: "Answer", type: "textarea", format: "rich-text", required: true },
@@ -184,7 +182,6 @@ export const collectionRegistry: CmsCollection[] = [
     group: "Shop",
     titleField: "title",
     description: "Storefront products at /shop/:slug with pricing, stock and media. Only published products are listed in the shop.",
-    preview: { title: "title", lede: "shortDescription", image: "images", body: "description" },
     fields: [
       { key: "title", label: "Title", type: "text", required: true },
       { key: "slug", label: "Slug", type: "slug", required: true, urlPrefix: "threeacts.dev/shop/" },

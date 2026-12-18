@@ -308,13 +308,6 @@ export type CmsCollection = {
   singleton?: boolean;
   /** Rendered by a dedicated settings screen instead of the generic collection table; hidden from the Collections sidebar list. */
   settingsView?: "site" | "pages" | "redirects" | "media";
-  /**
-   * Field keys the editor's content preview reads (Write / Preview tabs).
-   * Omit for collections without a public detail view worth previewing.
-   * `body` must be a `format: "rich-text"` field; `image` may be an image or
-   * image-gallery field (its first image is shown).
-   */
-  preview?: { title: string; lede?: string; image?: string; body: string };
 };
 
 export type CmsCollectionSummary = CmsCollection & {
