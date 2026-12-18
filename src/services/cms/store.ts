@@ -54,6 +54,13 @@ export type NewRecordRow = { id?: string; publishStatus: PublishStatus; values: 
 /** Table names come from the site registry. Include empty queues to catch newly queued rows. */
 export type PublicationQueues = Record<string, { id: string; modifiedAt: string }[]>;
 
+/** Mirrors the migration backfill for older local files and seed fixtures. */
+export function articlePublicationTime(record: CmsRecord): string {
+  if (record.publishStatus === "published") return record.modifiedAt;
+  const date = record.liveValues?.publishedAt;
+  return typeof date === "string" && Number.isFinite(Date.parse(date)) ? date : record.createdAt;
+}
+
 export interface CmsDataStore {
   readonly name: string;
 
@@ -100,7 +107,10 @@ export interface CmsDataStore {
   deleteRecord(collection: CmsCollection, recordId: string, expectedModifiedAt?: string): Promise<boolean>;
 
   /** Persistent stores promote the exact preflight snapshots and advance one site revision atomically. */
-  publishReviewed?(queues: PublicationQueues): Promise<{ published: number; revision: string }>;
+  publishReviewed?(queues: PublicationQueues, liveRevision?: string): Promise<{ published: number; revision: string }>;
+
+  /** Promote only these saved versions. Refuse stale reviews without touching other queued rows. */
+  publishSelected?(collections: CmsCollection[], queues: PublicationQueues, liveRevision?: string): Promise<{ published: number; revision?: string }>;
 
   /** Flips every `queued_to_publish` record in this collection to `published`; returns the count changed. */
   publishQueued(collection: CmsCollection): Promise<number>;

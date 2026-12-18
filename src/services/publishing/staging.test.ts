@@ -39,6 +39,15 @@ test("staging snapshots hold reviewed and live content only, with a site-specifi
     const path = req.url?.split("?")[0];
     res.setHeader("content-type", "application/json");
     if (path === "/rest/v1/cms_publication") return res.end(JSON.stringify({ revision: liveRevision }));
+    if (path === "/rest/v1/rpc/cms_apply_selection") {
+      let text = "";
+      for await (const chunk of req) text += chunk;
+      const { queues, live_revision, content } = JSON.parse(text);
+      assert.equal(live_revision, liveRevision);
+      assert.deepEqual(queues, { article_categories: [{ id: "unreleased", modifiedAt }] });
+      staged = content;
+      return res.end(JSON.stringify({ published: 1, revision: content.revision }));
+    }
     if (path === "/rest/v1/rpc/cms_stage_reviewed") {
       let text = "";
       for await (const chunk of req) text += chunk;
@@ -113,6 +122,14 @@ test("staging snapshots hold reviewed and live content only, with a site-specifi
     assert.deepEqual(snapshot.collections.products, undefined);
     assert.deepEqual(snapshot.collections.orders, undefined);
     assert.doesNotMatch(JSON.stringify(snapshot), /private|previous|secret/);
+    const subset = await stageReviewed([{ collectionId, id: "unreleased", modifiedAt }], "selected");
+    assert.equal(subset.published, 1);
+    const selected = await readStaging();
+    assert.equal(selected.revision, subset.revision);
+    assert.deepEqual(selected.collections[collectionId].map(row => row.values.name), ["previous", "unchanged", "unreleased", "public"]);
+    assert.deepEqual(await listPublishedRecords(collectionId, {}), previous);
+    assert.equal((await getRecord(collectionId, "rewrite")).publishStatus, "queued_to_publish");
+    assert.equal((await getRecord(collectionId, "unreleased")).publishStatus, "draft");
     if (staged) staged.site = "alpha/main";
     assert.equal((await read()).status, 503);
   });

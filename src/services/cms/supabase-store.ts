@@ -15,7 +15,7 @@ import {
 } from "../../domains/cms-schema/index.js";
 import { getServiceClient } from "../supabase.js";
 import type { RecordVersion, VersionQuery } from "./versions.js";
-import { cmsBuckets, type CmsBlobStore, type CmsDataStore, type FileDeletionQuery, type NewRecordRow, type PublicationQueues, type QueuedFileDeletion, type StoredBlob, type UpdateRecordOptions } from "./store.js";
+import { articlePublicationTime, cmsBuckets, type CmsBlobStore, type CmsDataStore, type FileDeletionQuery, type NewRecordRow, type PublicationQueues, type QueuedFileDeletion, type StoredBlob, type UpdateRecordOptions } from "./store.js";
 
 /** Field types whose backing column is free text and safe to `ilike` search over. */
 const SEARCHABLE_FIELD_TYPES = new Set<CmsField["type"]>(["text", "textarea", "slug"]);
@@ -149,12 +149,16 @@ export class SupabaseDataStore implements CmsDataStore {
     let offset = options.offset ?? 0;
     let total = 0;
     const requested = options.limit ?? Number.POSITIVE_INFINITY;
+    const articleTimes = live && collection.id === "articles";
 
     // PostgREST caps each response (normally 1,000). The no-limit store
     // contract means all matching rows, notably for whole-queue preflight.
     // Advance by actual response size so a lower configured cap is safe too.
     while (rows.length < requested) {
-      let query = client.from(collection.tableName).select("*", { count: "exact" });
+      const table = client.from(collection.tableName);
+      let query = articleTimes
+        ? table.select("*,cms_article_publication_times(modified_at)", { count: "exact" })
+        : table.select("*", { count: "exact" });
       if (live) {
         query = query.not(sys.liveValues, "is", null).in(sys.publishStatus, ["published", "draft", "queued_to_publish"]);
       } else if (options.publishStatus) {
@@ -171,7 +175,8 @@ export class SupabaseDataStore implements CmsDataStore {
       // across page boundaries during a static build.
       const key = options.sort?.key ?? (live ? "createdAt" : "modifiedAt");
       const field = collection.fields.find((item) => item.key === key);
-      const sortColumn = live && field ? `${sys.liveValues}->${field.key}` : resolveSortColumn(collection, key);
+      const sortColumn = articleTimes && key === "modifiedAt" ? "cms_article_publication_times(modified_at)"
+        : live && field ? `${sys.liveValues}->${field.key}` : resolveSortColumn(collection, key);
       query = query.order(sortColumn, { ascending: options.sort?.direction === "asc" });
       // Stable ties are essential when crossing response pages.
       if (sortColumn !== sys.id) query = query.order(sys.id, { ascending: true });
@@ -207,6 +212,10 @@ export class SupabaseDataStore implements CmsDataStore {
     return {
       records: rows.map((row) => {
         const record = mapRowToRecord(collection, row);
+        if (collection.id === "articles") {
+          const clock = row.cms_article_publication_times as { modified_at: string } | null;
+          record.modifiedAt = clock?.modified_at ?? articlePublicationTime(record);
+        }
         // Never fall back to working values for a public response.
         return { ...record, values: { ...record.liveValues }, liveValues: undefined };
       }),
@@ -298,7 +307,10 @@ export class SupabaseDataStore implements CmsDataStore {
       ...mapRecordToRow(collection, record.values),
       [sys.publishStatus]: status,
       [sys.modifiedAt]: new Date().toISOString(),
-      ...(hasPublishWorkflow(collection) ? { [sys.liveValues]: liveValues } : {})
+      // A normal article edit (including reverting to the live copy) must
+      // not rewrite published_data and stamp a new publication time.
+      ...(hasPublishWorkflow(collection) && (collection.id !== "articles" || !liveValues || options?.liveValuesPatch)
+        ? { [sys.liveValues]: liveValues } : {})
     };
     // Always condition on the snapshot we read, including system writes.
     // A concurrent promotion/edit must not be overwritten by this request.
@@ -324,13 +336,35 @@ export class SupabaseDataStore implements CmsDataStore {
     return (data?.length ?? 0) > 0;
   }
 
-  async publishReviewed(queues: PublicationQueues): Promise<{ published: number; revision: string }> {
-    const { data, error } = await this.getClient().rpc("cms_publish_reviewed", { queues });
-    if (error?.code === "PT409") throw new CmsError("conflict", "The queue changed. Review the current items before publishing.");
+  async publishReviewed(queues: PublicationQueues, liveRevision?: string): Promise<{ published: number; revision: string }> {
+    if (!liveRevision) throw new CmsError("unavailable", "Cannot verify the site's current publication.");
+    const { data, error } = await this.getClient().rpc("cms_publish_reviewed_at", { queues, live_revision: liveRevision });
+    if (error?.code === "PT423") throw new CmsError("conflict", "Cancel the schedule in Publish → Schedules before publishing these items now.");
+    if (error?.code === "PT409") throw new CmsError("conflict", "The queue or published content changed. Review the current items before publishing.");
     if (error || !Number.isSafeInteger(data?.published) || data.published < 0 || typeof data.revision !== "string") {
       throw new CmsError("unavailable", "Could not confirm publication. Refresh the queue and check the site database.");
     }
     return { published: data.published, revision: data.revision };
+  }
+
+  async publishSelected(collections: CmsCollection[], queues: PublicationQueues, liveRevision?: string) {
+    if (!liveRevision) throw new CmsError("unavailable", "Cannot verify the site's current publication.");
+    // Resolve keys from the trusted site registry. The database reads the
+    // actual columns under lock. The request cannot supply snapshot values.
+    const columns = Object.fromEntries(collections.map(collection => [
+      collection.tableName,
+      Object.fromEntries(collection.fields.map(field => [field.key, columnForField(collection, field)]))
+    ]));
+    const { data, error } = await this.getClient().rpc("cms_apply_selection", {
+      queues, live_revision: liveRevision, columns_by_table: columns
+    });
+    if (error?.code === "PT423") throw new CmsError("conflict", "Cancel the schedule in Publish → Schedules before publishing these items now.");
+    if (error?.code === "PT409") throw new CmsError("conflict", "Selected or published content changed. Review the items again.");
+    const expected = Object.values(queues).reduce((sum, items) => sum + items.length, 0);
+    if (error || !expected || data?.published !== expected || typeof data.revision !== "string") {
+      throw new CmsError("unavailable", "Could not confirm the selected publication. Check the site database migration.");
+    }
+    return { published: expected, revision: data.revision };
   }
 
   async publishQueued(collection: CmsCollection): Promise<number> {

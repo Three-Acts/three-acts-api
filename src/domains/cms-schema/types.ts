@@ -379,7 +379,7 @@ export type CmsDataAdapter = {
    * collection) to `published`. The deploy/rebuild is step 2 and lives outside
    * the data adapter.
    */
-  publishQueued: (collectionId?: string, reviewed?: ReviewedRecord[], target?: PublishTarget, version?: string) => Promise<{ published: number; revision?: string }>;
+  publishQueued: (collectionId?: string, reviewed?: ReviewedRecord[], target?: PublishTarget, version?: string, scope?: "selected") => Promise<{ published: number; revision?: string }>;
   /**
    * Bulk status override for the selection toolbar ("Update items"). Only
    * `queued_to_publish` and `not_published` are valid targets: `published` is

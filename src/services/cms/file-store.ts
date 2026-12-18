@@ -5,7 +5,7 @@ import type { CmsCollection, CmsRecord, ListRecordsOptions, ListRecordsResult, P
 import type { SeedCollections } from "../../domains/cms-schema/seed/index.js";
 import { cloneRecord, RecordCollectionEngine } from "./collection-engine.js";
 import type { RecordVersion, VersionQuery } from "./versions.js";
-import { cmsBuckets, markPublished, selectFileDeletions, type CmsBlobStore, type CmsDataStore, type FileDeletionQuery, type NewRecordRow, type QueuedFileDeletion, type StoredBlob, type UpdateRecordOptions } from "./store.js";
+import { cmsBuckets, markPublished, selectFileDeletions, type CmsBlobStore, type CmsDataStore, type FileDeletionQuery, type NewRecordRow, type PublicationQueues, type QueuedFileDeletion, type StoredBlob, type UpdateRecordOptions } from "./store.js";
 
 /** Directory holding the API package.json, resolved from this module's own location (not `process.cwd()`). */
 function resolvePackageDir(): string {
@@ -33,9 +33,10 @@ type StoredFile = {
   collectionId: string;
   records: CmsRecord[];
   history?: Record<string, RecordVersion[]>;
+  publicationTimes?: Record<string, string>;
 };
 
-type CollectionMetadata = { history: Map<string, RecordVersion[]> };
+type CollectionMetadata = { history: Map<string, RecordVersion[]>; publicationTimes: Map<string, string> };
 
 function isEnoent(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && (error as NodeJS.ErrnoException).code === "ENOENT");
@@ -88,7 +89,7 @@ export class FileDataStore implements CmsDataStore {
 
   private async readOrSeed(collection: CmsCollection): Promise<CollectionState> {
     let records: CmsRecord[] | undefined;
-    const metadata: CollectionMetadata = { history: new Map() };
+    const metadata: CollectionMetadata = { history: new Map(), publicationTimes: new Map() };
     let justSeeded = false;
 
     try {
@@ -96,6 +97,7 @@ export class FileDataStore implements CmsDataStore {
       const parsed = JSON.parse(raw) as Partial<StoredFile>;
       records = Array.isArray(parsed.records) ? parsed.records.map(cloneRecord) : [];
       metadata.history = new Map(Object.entries(parsed.history ?? {}));
+      if (collection.id === "articles") metadata.publicationTimes = new Map(Object.entries(parsed.publicationTimes ?? {}));
     } catch (error) {
       if (!isEnoent(error)) {
         throw error;
@@ -115,7 +117,7 @@ export class FileDataStore implements CmsDataStore {
 
     const liveRecords = records;
     const persist = () => this.queuePersist(collection.id, liveRecords, metadata);
-    const engine = new RecordCollectionEngine(collection, liveRecords, persist, metadata.history);
+    const engine = new RecordCollectionEngine(collection, liveRecords, persist, metadata.history, metadata.publicationTimes);
 
     // Write the freshly seeded file to disk right away (not only on the next
     // mutation), so a read-only session against a brand new CMS_DATA_DIR
@@ -137,12 +139,13 @@ export class FileDataStore implements CmsDataStore {
     return next;
   }
 
-  private async writeFile(collectionId: string, records: CmsRecord[], { history }: CollectionMetadata): Promise<void> {
+  private async writeFile(collectionId: string, records: CmsRecord[], { history, publicationTimes }: CollectionMetadata): Promise<void> {
     await mkdir(this.dir, { recursive: true });
     const filePath = this.filePathFor(collectionId);
     const tmpPath = `${filePath}.tmp`;
     const payload: StoredFile = {
-      collectionId, records, history: history.size ? Object.fromEntries(history) : undefined
+      collectionId, records, history: history.size ? Object.fromEntries(history) : undefined,
+      publicationTimes: publicationTimes.size ? Object.fromEntries(publicationTimes) : undefined
     };
     await writeFile(tmpPath, JSON.stringify(payload, null, 2), "utf8");
     await rename(tmpPath, filePath);
@@ -199,6 +202,13 @@ export class FileDataStore implements CmsDataStore {
 
   async deleteRecord(collection: CmsCollection, recordId: string, expectedModifiedAt?: string): Promise<boolean> {
     return this.mutate(collection, (engine) => engine.delete(recordId, expectedModifiedAt));
+  }
+
+  async publishSelected(collections: CmsCollection[], queues: PublicationQueues) {
+    const states = await Promise.all(collections.map(collection => this.loadState(collection)));
+    const result = RecordCollectionEngine.publishSelected(states.map(({ engine }) => engine), queues);
+    await Promise.all(collections.map(collection => this.writeQueues.get(collection.id)));
+    return result;
   }
 
   async publishQueued(collection: CmsCollection): Promise<number> {

@@ -3,6 +3,8 @@ import test, { type TestContext } from "node:test";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import type { SitePublishing } from "../../domains/cms-schema/index.js";
 import { cloneSeedCollections } from "../../domains/cms-schema/seed/index.js";
+import publish from "../../routes/cms/publish.js";
+import { createRecord, getRecord, setPublishStatus } from "../cms/service.js";
 import publishing from "../../routes/cms/publishing.js";
 import publishingRoute from "../../routes/cms/publishing/[...path].js";
 import type { ApiHandler, ApiResponse } from "../http.js";
@@ -358,4 +360,26 @@ test("staging alone supports custom domains, ranked DNS and TXT challenges, and 
   assert.equal(data(await request("/news.shop.co.za", "DELETE")).destinations?.staging, "https://preview.vercel.app");
   assert.deepEqual(writes, ["POST /v10/projects/prj_review/domains", "POST /v9/projects/prj_review/domains/news.shop.co.za/verify",
     "PATCH /v9/projects/prj_review/domains/news.shop.co.za", "DELETE /v9/projects/prj_review/domains/news.shop.co.za"]);
+});
+
+test("the selected HTTP publish path requires a reviewed destination and isolates one draft from the queue", async t => {
+  const token = await setup(t);
+  fakeVercel(t);
+  process.env.VERCEL_DEPLOY_HOOK_URL = "https://api.vercel.com/v1/integrations/deploy/prj_1/test";
+  const version = data<SitePublishing>(await call(publishing, { token })).environments?.production?.version;
+  const collectionId = "article-categories";
+  const item = await createRecord(collectionId, { name: "New", slug: "selected-http" });
+  const [draft] = await setPublishStatus(collectionId, [item.id], "draft");
+  const other = await createRecord(collectionId, { name: "Other", slug: "queued-http" });
+  const [waiting] = await setPublishStatus(collectionId, [other.id], "queued_to_publish");
+  const reviewed = [{ collectionId, id: item.id, modifiedAt: draft.modifiedAt }];
+  const body = { target: "production", version, reviewed, scope: "selected" };
+  const post = (changes: object) => call<{ published: number }>(publish, { token, method: "POST", body: { ...body, ...changes } });
+  refused(await post({ scope: "wrong" }), 400, "validation");
+  refused(await post({ version: undefined }), 400, "validation");
+  refused(await post({ version: "old" }), 409, "conflict");
+  refused(await post({ scope: undefined }), 409, "conflict");
+  assert.deepEqual(data(await post({})), { published: 1 });
+  assert.equal((await getRecord(collectionId, item.id)).publishStatus, "published");
+  assert.deepEqual(await getRecord(collectionId, other.id), waiting);
 });

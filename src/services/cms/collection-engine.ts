@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { CmsError, hasPublishWorkflow, resolveSavedStatus, sameRecordValues, validateUniqueFieldValues } from "../../domains/cms-schema/index.js";
 import type { CmsCollection, CmsRecord, CmsRecordValue, ListRecordsOptions, ListRecordsResult, PublishStatus } from "../../domains/cms-schema/index.js";
-import type { NewRecordRow } from "./store.js";
+import { articlePublicationTime, type NewRecordRow, type PublicationQueues } from "./store.js";
 import { supportsVersions, versionValues, type RecordVersion, type VersionQuery } from "./versions.js";
 
 /** Two writes in one clock tick must still produce distinct optimistic versions. */
@@ -62,8 +62,15 @@ export class RecordCollectionEngine {
     private readonly collection: CmsCollection,
     private readonly records: CmsRecord[],
     private readonly onChange?: () => void,
-    private readonly history = new Map<string, RecordVersion[]>()
-  ) {}
+    private readonly history = new Map<string, RecordVersion[]>(),
+    private readonly publicationTimes = new Map<string, string>()
+  ) {
+    if (collection.id === "articles") {
+      for (const row of records) {
+        if (row.liveValues && !publicationTimes.has(row.id)) publicationTimes.set(row.id, articlePublicationTime(row));
+      }
+    }
+  }
 
   list(options: ListRecordsOptions): ListRecordsResult {
     return this.query(this.records.map(cloneRecord), options);
@@ -80,7 +87,9 @@ export class RecordCollectionEngine {
     }
     const live = this.records
       .filter((record) => LIVE_STATUSES.has(record.publishStatus) && record.liveValues)
-      .map(({ liveValues, ...record }): CmsRecord => ({ ...record, values: { ...(liveValues ?? {}) } }));
+      .map(({ liveValues, ...record }): CmsRecord => ({
+        ...record, modifiedAt: this.publicationTimes.get(record.id) ?? record.modifiedAt, values: { ...(liveValues ?? {}) }
+      }));
     return this.query(live, {
       ...options, publishStatus: undefined, sort: options.sort ?? { key: "createdAt", direction: "desc" }
     });
@@ -152,6 +161,13 @@ export class RecordCollectionEngine {
 
     if (rows.some((row) => row.id && this.records.some(({ id }) => id === row.id))) throw new Error("Duplicate record ID.");
     validateUniqueFieldValues(this.collection, inserted, this.records);
+    if (this.collection.id === "articles") {
+      for (const record of inserted) {
+        if (record.publishStatus !== "published") continue;
+        record.liveValues = { ...record.values };
+        this.publicationTimes.set(record.id, now);
+      }
+    }
     this.records.unshift(...inserted);
     this.onChange?.();
     return inserted.map(cloneRecord);
@@ -188,6 +204,7 @@ export class RecordCollectionEngine {
       }
     }
     this.records[index] = updated;
+    if (!updated.liveValues) this.publicationTimes.delete(record.id);
     this.onChange?.();
     return cloneRecord(updated);
   }
@@ -207,8 +224,34 @@ export class RecordCollectionEngine {
     }
     this.records.splice(index, 1);
     this.history.delete(recordId);
+    this.publicationTimes.delete(recordId);
     this.onChange?.();
     return true;
+  }
+
+  private promote(record: CmsRecord) {
+    record.publishStatus = "published";
+    record.liveValues = { ...record.values };
+    record.modifiedAt = nextModifiedAt(record);
+    if (this.collection.id === "articles") this.publicationTimes.set(record.id, record.modifiedAt);
+  }
+
+  /** Recheck every reviewed version before changing any local collection.
+   * No asynchronous work can interleave validation and promotion. */
+  static publishSelected(engines: RecordCollectionEngine[], queues: PublicationQueues) {
+    const selected: { engine: RecordCollectionEngine; row: CmsRecord }[] = [];
+    for (const engine of engines) {
+      const expected = new Map(queues[engine.collection.tableName].map(row => [row.id, row.modifiedAt]));
+      for (const row of engine.records) {
+        if (expected.get(row.id) !== row.modifiedAt || !["draft", "queued_to_publish"].includes(row.publishStatus)) continue;
+        expected.delete(row.id);
+        selected.push({ engine, row });
+      }
+      if (expected.size) throw new CmsError("conflict", "Selected content changed. Review the items again.");
+    }
+    for (const { engine, row } of selected) engine.promote(row);
+    for (const engine of engines) engine.onChange?.();
+    return { published: selected.length };
   }
 
   publishQueued(): number {
@@ -216,9 +259,7 @@ export class RecordCollectionEngine {
 
     for (const record of this.records) {
       if (record.publishStatus === "queued_to_publish") {
-        record.publishStatus = "published";
-        record.liveValues = { ...record.values };
-        record.modifiedAt = new Date().toISOString();
+        this.promote(record);
         count += 1;
       }
     }
@@ -241,6 +282,7 @@ export class RecordCollectionEngine {
       record.publishStatus = status;
       if (status === "not_published") {
         record.liveValues = null;
+        this.publicationTimes.delete(id);
       }
       record.modifiedAt = nextModifiedAt(record);
       updated.push(cloneRecord(record));

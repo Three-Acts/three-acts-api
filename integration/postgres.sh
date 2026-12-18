@@ -223,6 +223,8 @@ printf 'Verified that a second site can publish the same collection ID and slug 
 db fixture_courses --file=integration/finance-postgres.sql
 db fixture_courses --file=integration/record-versions.sql
 printf 'Verified version history, rollback, permissions and protected fields.\n'
+db fixture_courses --file=integration/article-publication-time.sql
+printf 'Verified article publication times across drafts and full and selected publication.\n'
 db fixture_courses --file=integration/atomic-publish.sql
 db fixture_courses --file=src/services/finance/recovery.test.sql
 printf 'Verified payment recovery leases and retry isolation.\n'

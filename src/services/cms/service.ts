@@ -50,6 +50,7 @@ import { deployHookConfigured, vercelProject } from "../vercel.js";
 import { workspacesEnabled } from "../workspaces.js";
 import { getBlobStore, getDataStore } from "./resolve-store.js";
 import { assetUses, fileUrl, requireAvailableFiles, requireUnusedAsset } from "./asset-uses.js";
+import { validatePublicationProjection } from "./selected-publication.js";
 import { siteCollectionRegistry } from "./site-registry.js";
 import { isLinkedRedirect, linkedPaths } from "./redirect-policy.js";
 import type { CmsBlobStore, PublicationQueues, StoredBlob } from "./store.js";
@@ -1161,7 +1162,10 @@ function reviewedVersions(reviewed: ReviewedRecord[]): Set<string> {
 }
 
 /** Staging and production must approve the exact same collection, version and field checks. */
-export async function validatedQueue(collectionId?: string, reviewed?: ReviewedRecord[]) {
+export async function validatedQueue(collectionId?: string, reviewed?: ReviewedRecord[], scope?: "selected") {
+  if (scope === "selected" && (!Array.isArray(reviewed) || !reviewed.length)) {
+    throw new CmsError("validation", "Review at least one saved change before publishing.");
+  }
   const collections = (collectionId
     ? [getCollectionOrThrow(collectionId)]
     : siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id))).filter(hasPublishWorkflow);
@@ -1171,29 +1175,51 @@ export async function validatedQueue(collectionId?: string, reviewed?: ReviewedR
   const queued = new Map<string, CmsRecord[]>();
   const stale = () => new CmsError("conflict", "The queue changed. Review the current items before publishing.");
 
-  // Check both directions. A newly queued row, a changed row or a removed
-  // row invalidates the whole review, even when the count stays the same.
+  // Full reviews match in both directions, including newly queued rows.
+  // Selected reviews name exact versions and ignore every unrelated row.
+  const selection = scope === "selected" ? new Set(reviewed!.map(row => row.collectionId)) : undefined;
   for (const collection of collections) {
-    const { records } = await store.listRecords(collection, { publishStatus: "queued_to_publish" });
+    if (selection && !selection.has(collection.id)) continue;
+    const { records: rows } = await store.listRecords(collection, selection ? {} : { publishStatus: "queued_to_publish" });
+    const key = (row: CmsRecord) => JSON.stringify([collection.id, row.id, row.modifiedAt]);
+    const records = selection ? rows.filter(row => remaining!.has(key(row)) &&
+      (row.publishStatus === "draft" || row.publishStatus === "queued_to_publish")) : rows;
     queued.set(collection.id, records);
-    queues[collection.tableName] = records.map(({ id, modifiedAt }) => {
-      if (remaining && !remaining.delete(JSON.stringify([collection.id, id, modifiedAt]))) throw stale();
-      return { id, modifiedAt };
+    queues[collection.tableName] = records.map(row => {
+      if (remaining && !remaining.delete(key(row))) throw stale();
+      return { id: row.id, modifiedAt: row.modifiedAt };
     });
     await validatePublishRecords(collection, records, "published");
-    if (records.length) await assertUniqueValues(collection, records);
+    if (records.length) {
+      if (selection) validateUniqueFieldValues(collection, records, rows);
+      else await assertUniqueValues(collection, records);
+    }
   }
   if (remaining?.size) throw stale();
+  await validatePublicationProjection(collections, queued, async id => {
+    const collection = getCollectionOrThrow(id);
+    // Operational product reviews point at live slugs but have no snapshots.
+    return hasPublishWorkflow(collection)
+      ? (await listPublishedRecords(id, {})).records
+      : (await store.listRecords(collection, {})).records;
+  });
   return { collections, queues, queued };
 }
 
-export async function publishQueued(collectionId?: string, reviewed?: ReviewedRecord[]): Promise<{ published: number; revision?: string }> {
+export async function publishQueued(collectionId?: string, reviewed?: ReviewedRecord[], scope?: "selected"): Promise<{ published: number; revision?: string }> {
   const store = getDataStore();
-  const { collections, queues } = await validatedQueue(collectionId, reviewed);
+  // Pin the live data used for dependency and uniqueness checks. The SQL
+  // transaction compares this marker and all selected modification times.
+  const liveRevision = store.publishReviewed
+    ? await (await import("../publishing/revision.js")).readRevision() : undefined;
+  const { collections, queues } = await validatedQueue(collectionId, reviewed, scope);
 
   let result: { published: number; revision?: string };
-  if (store.publishReviewed) {
-    result = await store.publishReviewed(queues);
+  if (scope === "selected") {
+    if (!store.publishSelected) throw new CmsError("unavailable", "This store cannot publish individual items.");
+    result = await store.publishSelected(collections.filter(c => queues[c.tableName]?.length), queues, liveRevision);
+  } else if (store.publishReviewed) {
+    result = await store.publishReviewed(queues, liveRevision);
   } else {
     // Single-process development stores have no cross-table transaction.
     let published = 0;

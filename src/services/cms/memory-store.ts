@@ -2,7 +2,7 @@ import type { CmsCollection, CmsRecord, ListRecordsOptions, ListRecordsResult, P
 import type { SeedCollections } from "../../domains/cms-schema/seed/index.js";
 import { cloneRecord, RecordCollectionEngine } from "./collection-engine.js";
 import type { VersionQuery } from "./versions.js";
-import { cmsBuckets, markPublished, selectFileDeletions, type CmsBlobStore, type CmsDataStore, type FileDeletionQuery, type NewRecordRow, type QueuedFileDeletion, type StoredBlob, type UpdateRecordOptions } from "./store.js";
+import { cmsBuckets, markPublished, selectFileDeletions, type CmsBlobStore, type CmsDataStore, type FileDeletionQuery, type NewRecordRow, type PublicationQueues, type QueuedFileDeletion, type StoredBlob, type UpdateRecordOptions } from "./store.js";
 
 /**
  * In-process `CmsDataStore`/`CmsBlobStore` for local dev without Supabase.
@@ -107,6 +107,11 @@ export class MemoryDataStore implements CmsDataStore {
   async deleteRecord(collection: CmsCollection, recordId: string, expectedModifiedAt?: string): Promise<boolean> {
     await this.init();
     return this.engineFor(collection).delete(recordId, expectedModifiedAt);
+  }
+
+  async publishSelected(collections: CmsCollection[], queues: PublicationQueues) {
+    await this.init();
+    return RecordCollectionEngine.publishSelected(collections.map(collection => this.engineFor(collection)), queues);
   }
 
   async publishQueued(collection: CmsCollection): Promise<number> {

@@ -210,12 +210,21 @@ test("the HTTP CMS serves a different editorial schema and published snapshot fo
   data(await request(`/cms/collections/${lessons.id}/status`, {
     token, body: { recordIds: [lesson.id], publishStatus: "queued_to_publish" }
   }));
+  // The pending course exists in this site but has no public version yet.
+  const blocked = await request("/cms/publish", { token, body: { collectionId: lessons.id } });
+  assert.equal(blocked.status, 400);
+  assert.ok(!blocked.envelope.ok);
+  assert.match(blocked.envelope.error.message, /Related courses/);
+  assert.deepEqual(data(await request<ListRecordsResult>(publishedLessons)).records, []);
+  assert.deepEqual(data(await request<ListRecordsResult>(published)).records.map(row => row.id), [record.id]);
+  data(await request(`${cms}/status`, { token, body: { recordIds: [pending.id], publishStatus: "queued_to_publish" } }));
+  data(await request("/cms/publish", { token, body: { collectionId: extensionId } }));
   data(await request("/cms/publish", { token, body: { collectionId: lessons.id } }));
   const publicLesson = data(await request<ListRecordsResult>(publishedLessons)).records[0];
   assert.equal(publicLesson.values.course, record.id);
   assert.equal(publicLesson.values.relatedCourses, relatedCourses);
   const publicCourses = data(await request<ListRecordsResult>(published)).records;
-  assert.deepEqual(publicCourses.map(({ id }) => id), [record.id]);
+  assert.deepEqual(new Set(publicCourses.map(({ id }) => id)), new Set([pending.id, record.id]));
   assert.deepEqual(data(await request<ListRecordsResult>(publishedLessons, { site: "portal" })).records, []);
 
   // Editing or reordering the working relationship does not mutate the published relationship.
