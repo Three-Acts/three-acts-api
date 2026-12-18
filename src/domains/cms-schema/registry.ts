@@ -580,7 +580,7 @@ export const collectionRegistry: CmsCollection[] = [
     settingsView: "redirects",
     description: "Redirects with status codes, hit counts, and review notes.",
     fields: [
-      { key: "sourcePath", label: "Source path", type: "slug", required: true, urlPrefix: "threeacts.dev/" },
+      { key: "sourcePath", label: "Source path", type: "slug", required: true },
       { key: "targetUrl", label: "Target URL", type: "text", required: true },
       { key: "notes", label: "Notes", type: "textarea" },
       {
