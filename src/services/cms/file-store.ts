@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CmsCollection, CmsRecord, ListRecordsOptions, ListRecordsResult, PublishStatus } from "../../domains/cms-schema/index.js";
@@ -185,8 +185,8 @@ export class FileDataStore implements CmsDataStore {
     return this.mutate(collection, (engine) => engine.update(record, expectedModifiedAt, options?.liveValuesPatch));
   }
 
-  async deleteRecord(collection: CmsCollection, recordId: string): Promise<boolean> {
-    return this.mutate(collection, (engine) => engine.delete(recordId));
+  async deleteRecord(collection: CmsCollection, recordId: string, expectedModifiedAt?: string): Promise<boolean> {
+    return this.mutate(collection, (engine) => engine.delete(recordId, expectedModifiedAt));
   }
 
   async publishQueued(collection: CmsCollection): Promise<number> {
@@ -288,13 +288,26 @@ export class FileBlobStore implements CmsBlobStore {
     return cmsBuckets().has(bucket) && rest.length ? { bucket, path: rest.join("/") } : null;
   }
 
-  async delete(blob: StoredBlob): Promise<void> {
+  private filePath(blob: StoredBlob): string {
     const uploadsRoot = path.resolve(this.dir, "uploads", blob.bucket);
     const target = path.resolve(uploadsRoot, blob.path);
     // Never reach outside the bucket directory, whatever the URL said.
     if (!target.startsWith(uploadsRoot + path.sep)) {
       throw new Error(`Refusing to delete outside its bucket directory: ${blob.path}`);
     }
-    await rm(target, { force: true });
+    return target;
+  }
+
+  async delete(blob: StoredBlob): Promise<void> {
+    await rm(this.filePath(blob), { force: true });
+  }
+
+  async exists(blob: StoredBlob): Promise<boolean> {
+    try {
+      return (await stat(this.filePath(blob))).isFile();
+    } catch (error) {
+      if (isEnoent(error)) return false;
+      throw error;
+    }
   }
 }

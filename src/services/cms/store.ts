@@ -25,7 +25,7 @@ export type UpdateRecordOptions = { liveValuesPatch?: Record<string, CmsRecordVa
 export type QueuedFileDeletion = { url: string; requestedAt: string; publishedAt?: string };
 
 /** Which entries `listFileDeletions` returns: those published by a time (all when unset), at most `limit`. */
-export type FileDeletionQuery = { publishedBy?: string; limit?: number };
+export type FileDeletionQuery = { publishedBy?: string; limit?: number; urls?: string[] };
 
 /** Oldest first: by publish, then by request. */
 export function byPublishThenRequest(a: QueuedFileDeletion, b: QueuedFileDeletion): number {
@@ -34,7 +34,8 @@ export function byPublishThenRequest(a: QueuedFileDeletion, b: QueuedFileDeletio
 }
 
 /** `listFileDeletions` over entries held in memory or a file. */
-export function selectFileDeletions(entries: QueuedFileDeletion[], { limit, publishedBy }: FileDeletionQuery = {}): QueuedFileDeletion[] {
+export function selectFileDeletions(entries: QueuedFileDeletion[], { limit, publishedBy, urls }: FileDeletionQuery = {}): QueuedFileDeletion[] {
+  if (urls) entries = entries.filter(entry => urls.includes(entry.url));
   const by = publishedBy === undefined ? undefined : Date.parse(publishedBy);
   const selected = by === undefined ? entries : entries.filter(({ publishedAt }) => publishedAt !== undefined && Date.parse(publishedAt) <= by);
   return [...selected].sort(byPublishThenRequest).slice(0, limit);
@@ -92,7 +93,7 @@ export interface CmsDataStore {
   ): Promise<CmsRecord | "conflict" | null>;
 
   /** Returns whether a row was actually deleted. */
-  deleteRecord(collection: CmsCollection, recordId: string): Promise<boolean>;
+  deleteRecord(collection: CmsCollection, recordId: string, expectedModifiedAt?: string): Promise<boolean>;
 
   /** Persistent stores promote the exact preflight snapshots and advance one site revision atomically. */
   publishReviewed?(queues: PublicationQueues): Promise<{ published: number; revision: string }>;
@@ -148,6 +149,8 @@ export interface CmsBlobStore {
    * outside link, another site's file), which is never deleted.
    */
   locate(url: string): StoredBlob | null;
+  /** Check a site-owned file before restoring a historical reference to it. */
+  exists?(blob: StoredBlob): Promise<boolean>;
   /** Deletes a stored file. A file that's already gone counts as deleted. */
   delete(blob: StoredBlob): Promise<void>;
 }

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { hasPublishWorkflow, resolveSavedStatus, validateUniqueFieldValues } from "../../domains/cms-schema/index.js";
+import { CmsError, hasPublishWorkflow, resolveSavedStatus, validateUniqueFieldValues } from "../../domains/cms-schema/index.js";
 import type { CmsCollection, CmsRecord, CmsRecordValue, ListRecordsOptions, ListRecordsResult, PublishStatus } from "../../domains/cms-schema/index.js";
 import type { NewRecordRow } from "./store.js";
 
@@ -173,10 +173,13 @@ export class RecordCollectionEngine {
     return resolveSavedStatus(this.collection, stored, next.publishStatus, next.values);
   }
 
-  delete(recordId: string): boolean {
+  delete(recordId: string, expectedModifiedAt?: string): boolean {
     const index = this.records.findIndex((item) => item.id === recordId);
     if (index < 0) {
       return false;
+    }
+    if (expectedModifiedAt !== undefined && this.records[index].modifiedAt !== expectedModifiedAt) {
+      throw new CmsError("conflict", "This record changed while it was being checked. Reload and try again.");
     }
     this.records.splice(index, 1);
     this.onChange?.();

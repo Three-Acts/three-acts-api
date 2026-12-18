@@ -1,4 +1,4 @@
-import { DeleteObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client, S3ServiceException } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { CmsError } from "../../domains/cms-schema/index.js";
 import { MAIN_SITE_SLUG, currentSite, currentWorkspace } from "../workspaces.js";
@@ -104,6 +104,16 @@ export class R2BlobStore implements CmsBlobStore {
     if (!key.startsWith(prefix) || key.split("/").includes("..")) return null;
     const [bucket, ...rest] = key.slice(prefix.length).split("/");
     return cmsBuckets().has(bucket) && rest.length && rest.every(Boolean) ? { bucket: this.bucket, path: key } : null;
+  }
+
+  async exists(blob: StoredBlob): Promise<boolean> {
+    try {
+      await this.client.send(new HeadObjectCommand({ Bucket: blob.bucket, Key: blob.path }));
+      return true;
+    } catch (error) {
+      if (error instanceof S3ServiceException && error.$metadata.httpStatusCode === 404) return false;
+      throw error;
+    }
   }
 
   async delete(blob: StoredBlob): Promise<void> {

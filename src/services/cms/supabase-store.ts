@@ -289,12 +289,17 @@ export class SupabaseDataStore implements CmsDataStore {
     return await this.getRecord(collection, record.id) ? "conflict" : null;
   }
 
-  async deleteRecord(collection: CmsCollection, recordId: string): Promise<boolean> {
+  async deleteRecord(collection: CmsCollection, recordId: string, expectedModifiedAt?: string): Promise<boolean> {
     const client = this.getClient();
     const sys = systemColumnsFor(collection);
-    const { data, error } = await client.from(collection.tableName).delete().eq(sys.id, recordId).select(sys.id);
+    let deletion = client.from(collection.tableName).delete().eq(sys.id, recordId);
+    if (expectedModifiedAt !== undefined) deletion = deletion.eq(sys.modifiedAt, expectedModifiedAt);
+    const { data, error } = await deletion.select(sys.id);
     if (error?.code === "PT409" && collection.id === "orders") throw new CmsError("conflict", error.message);
     if (error) throw error;
+    if (expectedModifiedAt !== undefined && !data?.length && await this.getRecord(collection, recordId)) {
+      throw new CmsError("conflict", "This record changed while it was being checked. Reload and try again.");
+    }
     return (data?.length ?? 0) > 0;
   }
 
@@ -349,9 +354,10 @@ export class SupabaseDataStore implements CmsDataStore {
     if (error) throw error;
   }
 
-  async listFileDeletions({ limit = 1000, publishedBy }: FileDeletionQuery = {}): Promise<QueuedFileDeletion[]> {
+  async listFileDeletions({ limit = 1000, publishedBy, urls }: FileDeletionQuery = {}): Promise<QueuedFileDeletion[]> {
     let query = this.getClient().from(FILE_DELETIONS_TABLE).select("url, requested_at, published_at");
     if (publishedBy !== undefined) query = query.lte("published_at", publishedBy);
+    if (urls) query = query.in("url", urls);
     const { data, error } = await query.order("published_at", { nullsFirst: false }).order("requested_at").limit(limit);
     if (error) throw error;
     return (data ?? []).map((row: { url: string; requested_at: string; published_at: string | null }) => ({
@@ -404,6 +410,11 @@ export class SupabaseBlobStore implements CmsBlobStore {
       }
     }
     return null;
+  }
+
+  async exists(blob: StoredBlob): Promise<boolean> {
+    const { data } = await requireClient().storage.from(blob.bucket).exists(blob.path);
+    return data;
   }
 
   async delete(blob: StoredBlob): Promise<void> {

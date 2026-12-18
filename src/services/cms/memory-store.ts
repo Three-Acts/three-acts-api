@@ -98,9 +98,9 @@ export class MemoryDataStore implements CmsDataStore {
     return this.engineFor(collection).update(record, expectedModifiedAt, options?.liveValuesPatch);
   }
 
-  async deleteRecord(collection: CmsCollection, recordId: string): Promise<boolean> {
+  async deleteRecord(collection: CmsCollection, recordId: string, expectedModifiedAt?: string): Promise<boolean> {
     await this.init();
-    return this.engineFor(collection).delete(recordId);
+    return this.engineFor(collection).delete(recordId, expectedModifiedAt);
   }
 
   async publishQueued(collection: CmsCollection): Promise<number> {
@@ -166,6 +166,10 @@ export class MemoryBlobStore implements CmsBlobStore {
     if (!url.startsWith(DEV_STORAGE)) return null;
     const [bucket, ...rest] = url.slice(DEV_STORAGE.length).split("/");
     return cmsBuckets().has(bucket) && rest.length ? { bucket, path: rest.join("/") } : null;
+  }
+
+  async exists(blob: StoredBlob): Promise<boolean> {
+    return this.stored.has(`${DEV_STORAGE}${blob.bucket}/${blob.path}`);
   }
 
   async delete(blob: StoredBlob): Promise<void> {

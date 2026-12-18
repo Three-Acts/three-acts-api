@@ -410,6 +410,10 @@ test("the deletion queue moves a re-queued URL to its new time, marks publishes,
   assert.equal(requests.at(-1)?.url.searchParams.get("published_at"), "lte.2026-12-09T00:00:00.000Z");
   assert.equal(requests.at(-1)?.url.searchParams.get("limit"), "120");
 
+  await supabase.listFileDeletions({ urls: ["https://cdn.example/a.jpg", "https://cdn.example/b.jpg"], limit: 1 });
+  assert.equal(requests.at(-1)?.url.searchParams.get("url"), "in.(https://cdn.example/a.jpg,https://cdn.example/b.jpg)");
+  assert.equal(requests.at(-1)?.url.searchParams.get("limit"), "1");
+
   // One request for many entries, each matched by its URL and the time that was listed.
   const many = Array.from({ length: 41 }, (_, index) => ({ url: `https://cdn.example/${index}.jpg`, requestedAt: `2026-12-01T00:00:${String(index % 60).padStart(2, "0")}.000Z` }));
   const before = requests.length;

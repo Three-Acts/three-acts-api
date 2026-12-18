@@ -23,6 +23,7 @@ const routes = {
   "/api/auth/invitation": () => import("../routes/auth/invitation.js"),
   "/api/auth/password-reset": () => import("../routes/auth/password-reset.js"),
   "/api/cms/media/private": () => import("../routes/cms/media/private.js"),
+  "/api/cms/media/uses": () => import("../routes/cms/media/uses.js"),
   "/api/cms/media/private/[fileId]": () => import("../routes/cms/media/private/[fileId].js"),
   "/api/cms/workspaces": () => import("../routes/cms/workspaces.js"),
   "/api/cms/agency/[...path]": () => import("../routes/cms/agency/[...path].js"),

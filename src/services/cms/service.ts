@@ -49,6 +49,7 @@ import { normalizeAnswerSnapshot } from "../forms/answers.js";
 import { deployHookConfigured, vercelProject } from "../vercel.js";
 import { workspacesEnabled } from "../workspaces.js";
 import { getBlobStore, getDataStore } from "./resolve-store.js";
+import { assetUses, fileUrl, requireAvailableFiles, requireUnusedAsset } from "./asset-uses.js";
 import { siteCollectionRegistry } from "./site-registry.js";
 import type { CmsBlobStore, PublicationQueues, StoredBlob } from "./store.js";
 
@@ -315,6 +316,7 @@ export async function createRecord(collectionId: string, values?: Partial<Record
   await assertSingletonCapacity(collection, 1);
   const normalizedValues = await buildRecordValues(collection, { ...collection.createDefaults, ...values }, undefined);
   await assertUniqueValues(collection, [{ values: normalizedValues }]);
+  await requireAvailableFiles([normalizedValues]);
   const [record] = await getDataStore().insertRecords(collection, [{ publishStatus: "not_published", values: normalizedValues }]);
   return record;
 }
@@ -438,7 +440,11 @@ export async function saveRecord(
 
   await assertUniqueValues(collection, [nextRecord]);
   await assertReferencesKept(collection, existing.values, normalizedValues, async (referencing) => (await store.listRecords(referencing, {})).records);
-  const result = await store.updateRecord(collection, nextRecord, expectedModifiedAt);
+  const replacing = collection.id === MEDIA_LIBRARY && existing.values.file !== normalizedValues.file;
+  if (replacing) await requireUnusedAsset(existing);
+  await requireAvailableFiles([normalizedValues], existing.values);
+  const guardVersion = replacing;
+  const result = await store.updateRecord(collection, nextRecord, expectedModifiedAt ?? (guardVersion ? existing.modifiedAt : undefined));
 
   if (result === "conflict") {
     throw new CmsError("conflict", "This record was changed elsewhere. Reload and try again.");
@@ -446,6 +452,7 @@ export async function saveRecord(
   if (result === null) {
     throw new CmsError("not_found", `Unknown record: ${recordId}`);
   }
+  if (replacing) await queueAssetFile(existing).catch((error: unknown) => console.error("[cms] couldn’t queue the replaced asset file", error));
   return result;
 }
 
@@ -454,13 +461,14 @@ export async function deleteRecord(collectionId: string, recordId: string): Prom
   const store = getDataStore();
   // An asset leaves the library at once; its stored file waits for the next live publish.
   const asset = collection.id === MEDIA_LIBRARY ? await store.getRecord(collection, recordId) : null;
+  if (asset) await requireUnusedAsset(asset);
   if (collection.id === "orders") {
     const order = await store.getRecord(collection, recordId);
     if (order) requireOrderDeletionAllowed(order.values);
   }
   // Intentionally not gated by assertWritable: readonly collections still
   // allow delete ("view, export, delete only" — see CollectionMode in types.ts).
-  const deleted = await store.deleteRecord(collection, recordId);
+  const deleted = await store.deleteRecord(collection, recordId, asset?.modifiedAt);
   if (!deleted) {
     throw new CmsError("not_found", `Unknown record: ${recordId}`);
   }
@@ -478,9 +486,6 @@ function optionalBlobStore(): CmsBlobStore | null {
     return null;
   }
 }
-
-/** A stored file's URL without any query or fragment, so two spellings of one file queue and match as one. */
-const fileUrl = (url: string) => url.replace(/[?#].*$/, "");
 
 /** A stored file's place. Null for outside links. */
 function locateFile(blobs: CmsBlobStore, url: string): StoredBlob | null {
@@ -517,8 +522,8 @@ const FILE_DELETE_CONCURRENCY = 8;
 /**
  * Deletes the stored files of assets whose first publish after the delete
  * started by `liveSince`, the time the content now live was read. Until then
- * the live site keeps showing them; afterwards pages that still use one show
- * a missing file, as the delete confirmation says. A rebuild or deploy with
+ * the old live site keeps showing them. Recheck references that may have
+ * appeared since the original deletion. A rebuild or deploy with
  * no publish since the delete leaves them. A file an asset uses again leaves
  * the queue and stays.
  *
@@ -540,6 +545,10 @@ export async function collectDeletedFiles(liveSince: string): Promise<CollectedF
   if (!blobs) return { ...result, failed: due.length };
 
   const used = await libraryFileKeys(blobs);
+  for (const { assetUrl } of await assetUses(due.map(entry => entry.url))) {
+    const blob = locateFile(blobs, assetUrl);
+    if (blob) used.add(blobKey(blob));
+  }
   for (let start = 0; start < due.length; start += FILE_DELETE_CONCURRENCY) {
     const batch = due.slice(start, start + FILE_DELETE_CONCURRENCY);
     const failed: string[] = [];
@@ -685,6 +694,7 @@ export async function importRecords(
     const rowsToInsert = collection.id === FORM_SUBMISSIONS
       ? kept.map((row) => ({ ...row, createdAt: importedDate(row.values.submittedAt), values: { ...row.values, submissionId: `sub_${randomUUID()}` } }))
       : kept;
+    await requireAvailableFiles(rowsToInsert.map(row => row.values));
     return rowsToInsert.length ? await getDataStore().insertRecords(collection, rowsToInsert) : [];
   } catch (error) {
     // The images go with the failed import, entries and files, so Assets and storage don't fill with strays.
