@@ -14,6 +14,7 @@ import {
   type PublishStatus
 } from "../../domains/cms-schema/index.js";
 import { getServiceClient } from "../supabase.js";
+import type { RecordVersion, VersionQuery } from "./versions.js";
 import { cmsBuckets, type CmsBlobStore, type CmsDataStore, type FileDeletionQuery, type NewRecordRow, type PublicationQueues, type QueuedFileDeletion, type StoredBlob, type UpdateRecordOptions } from "./store.js";
 
 /** Field types whose backing column is free text and safe to `ilike` search over. */
@@ -235,6 +236,26 @@ export class SupabaseDataStore implements CmsDataStore {
       throw error;
     }
     return data ? mapRowToRecord(collection, data as Record<string, unknown>) : null;
+  }
+
+  /** The history trigger captures old column values in the same transaction as the edit. */
+  async listVersions(collection: CmsCollection, recordId: string, query: VersionQuery): Promise<RecordVersion[]> {
+    let lookup = this.getClient().from("cms_record_versions").select("id, saved_at, snapshot")
+      .eq("collection_table", collection.tableName).eq("record_id", recordId).order("sequence_id", { ascending: false });
+    lookup = "versionId" in query
+      ? lookup.eq("id", query.versionId).limit(1)
+      : lookup.range(query.offset, query.offset + query.limit - 1);
+    const { data, error } = await lookup;
+    if (error) throw new CmsError("unavailable", "Version history is unavailable. Check the site database migration.");
+    return (data ?? []).map(({ id, saved_at, snapshot }) => {
+      const values: CmsRecord["values"] = {};
+      for (const field of collection.fields) {
+        const column = columnForField(collection, field);
+        // Don't reset fields added to this schema after the version was saved.
+        if (Object.hasOwn(snapshot, column)) values[field.key] = toRecordValue(field, snapshot[column]);
+      }
+      return { id, createdAt: saved_at, values };
+    });
   }
 
   async insertRecords(

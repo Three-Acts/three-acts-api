@@ -1,6 +1,7 @@
 import type { CmsCollection, CmsRecord, ListRecordsOptions, ListRecordsResult, PublishStatus } from "../../domains/cms-schema/index.js";
 import type { SeedCollections } from "../../domains/cms-schema/seed/index.js";
 import { cloneRecord, RecordCollectionEngine } from "./collection-engine.js";
+import type { VersionQuery } from "./versions.js";
 import { cmsBuckets, markPublished, selectFileDeletions, type CmsBlobStore, type CmsDataStore, type FileDeletionQuery, type NewRecordRow, type QueuedFileDeletion, type StoredBlob, type UpdateRecordOptions } from "./store.js";
 
 /**
@@ -78,6 +79,11 @@ export class MemoryDataStore implements CmsDataStore {
   async getRecord(collection: CmsCollection, recordId: string): Promise<CmsRecord | null> {
     await this.init();
     return this.engineFor(collection).get(recordId);
+  }
+
+  async listVersions(collection: CmsCollection, recordId: string, query: VersionQuery) {
+    await this.init();
+    return this.engineFor(collection).listVersions(recordId, query);
   }
 
   async insertRecords(

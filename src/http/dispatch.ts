@@ -31,6 +31,8 @@ const routes = {
   "/api/cms/collections/[collectionId]/records": () => import("../routes/cms/collections/[collectionId]/records.js"),
   "/api/cms/collections/[collectionId]/records/[recordId]": () =>
     import("../routes/cms/collections/[collectionId]/records/[recordId].js"),
+  "/api/cms/collections/[collectionId]/records/[recordId]/history": () =>
+    import("../routes/cms/collections/[collectionId]/records/[recordId]/history.js"),
   "/api/cms/collections/[collectionId]/import": () => import("../routes/cms/collections/[collectionId]/import.js"),
   "/api/cms/collections/[collectionId]/assets/[fieldKey]": () =>
     import("../routes/cms/collections/[collectionId]/assets/[fieldKey].js"),

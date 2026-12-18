@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { CmsError, hasPublishWorkflow, resolveSavedStatus, validateUniqueFieldValues } from "../../domains/cms-schema/index.js";
+import { CmsError, hasPublishWorkflow, resolveSavedStatus, sameRecordValues, validateUniqueFieldValues } from "../../domains/cms-schema/index.js";
 import type { CmsCollection, CmsRecord, CmsRecordValue, ListRecordsOptions, ListRecordsResult, PublishStatus } from "../../domains/cms-schema/index.js";
 import type { NewRecordRow } from "./store.js";
+import { supportsVersions, versionValues, type RecordVersion, type VersionQuery } from "./versions.js";
+
+/** Two writes in one clock tick must still produce distinct optimistic versions. */
+function nextModifiedAt(record: CmsRecord): string {
+  const previous = Date.parse(record.modifiedAt);
+  return new Date(Math.max(Date.now(), Number.isFinite(previous) ? previous + 1 : 0)).toISOString();
+}
 
 /** Field types whose values are matched against a free-text search term. */
 const SEARCHABLE_FIELD_TYPES = new Set(["text", "textarea", "slug"]);
@@ -54,7 +61,8 @@ export class RecordCollectionEngine {
   constructor(
     private readonly collection: CmsCollection,
     private readonly records: CmsRecord[],
-    private readonly onChange?: () => void
+    private readonly onChange?: () => void,
+    private readonly history = new Map<string, RecordVersion[]>()
   ) {}
 
   list(options: ListRecordsOptions): ListRecordsResult {
@@ -121,6 +129,14 @@ export class RecordCollectionEngine {
     return record ? cloneRecord(record) : null;
   }
 
+  listVersions(recordId: string, query: VersionQuery): RecordVersion[] {
+    const versions = this.history.get(recordId) ?? [];
+    const selected = "versionId" in query
+      ? versions.filter(version => version.id === query.versionId)
+      : versions.slice(query.offset, query.offset + query.limit);
+    return selected.map(version => ({ ...version, values: { ...version.values } }));
+  }
+
   insert(rows: NewRecordRow[]): CmsRecord[] {
     const now = new Date().toISOString();
     const inserted = rows.map(
@@ -160,9 +176,17 @@ export class RecordCollectionEngine {
     const updated: CmsRecord = {
       ...cloneRecord(record),
       ...this.resolveSnapshot(base, record),
-      modifiedAt: new Date().toISOString()
+      modifiedAt: nextModifiedAt(stored)
     };
     validateUniqueFieldValues(this.collection, [updated], this.records);
+    if (supportsVersions(this.collection)) {
+      const values = versionValues(this.collection, stored.values, "capture");
+      if (!sameRecordValues(values, versionValues(this.collection, updated.values, "capture"))) {
+        const versions = this.history.get(stored.id) ?? [];
+        versions.unshift({ id: randomUUID(), createdAt: stored.modifiedAt, values });
+        this.history.set(stored.id, versions);
+      }
+    }
     this.records[index] = updated;
     this.onChange?.();
     return cloneRecord(updated);
@@ -182,6 +206,7 @@ export class RecordCollectionEngine {
       throw new CmsError("conflict", "This record changed while it was being checked. Reload and try again.");
     }
     this.records.splice(index, 1);
+    this.history.delete(recordId);
     this.onChange?.();
     return true;
   }
@@ -206,7 +231,6 @@ export class RecordCollectionEngine {
 
   setPublishStatus(recordIds: string[], status: PublishStatus): CmsRecord[] {
     const byId = new Map(this.records.map((record) => [record.id, record]));
-    const now = new Date().toISOString();
     const updated: CmsRecord[] = [];
 
     for (const id of recordIds) {
@@ -218,7 +242,7 @@ export class RecordCollectionEngine {
       if (status === "not_published") {
         record.liveValues = null;
       }
-      record.modifiedAt = now;
+      record.modifiedAt = nextModifiedAt(record);
       updated.push(cloneRecord(record));
     }
 

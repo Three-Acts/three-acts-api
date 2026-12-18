@@ -11,6 +11,7 @@ import type { ApiResponse } from "../http.js";
 import type { CmsCollectionSummary, CmsRecord, ListRecordsResult } from "../../domains/cms-schema/index.js";
 import { fullSchemaSql } from "../../../scripts/schema/sql.js";
 import { parseEditorialCollections } from "./site-registry.js";
+import type { RecordVersion } from "./versions.js";
 
 const extensionId = "custom-courses";
 const descriptor = {
@@ -226,4 +227,21 @@ test("the HTTP CMS serves a different editorial schema and published snapshot fo
   }));
   assert.equal(updated.publishStatus, "draft");
   assert.equal(data(await request<ListRecordsResult>(publishedLessons)).records[0].values.relatedCourses, relatedCourses);
+
+  const history = `${lessonRecords}/${lesson.id}/history`;
+  assert.equal((await request(history)).status, 401);
+  assert.equal((await request(history, { token, workspace: "beta" })).status, 403);
+  assert.equal((await request(history, { token, site: "portal" })).status, 404);
+  const { versions, hasMore } = data(await request<{ versions: RecordVersion[]; hasMore: boolean }>(history, { token }));
+  assert.equal(hasMore, false);
+  assert.equal(versions.length, 1);
+  assert.equal(versions[0].values.relatedCourses, relatedCourses);
+  assert.equal(versions[0].createdAt, editing.modifiedAt);
+  const body = { versionId: versions[0].id, expectedModifiedAt: updated.modifiedAt };
+  assert.equal((await request(history, { token, body: { ...body, expectedModifiedAt: editing.modifiedAt } })).status, 409);
+  assert.equal((await request(history, { token, body, site: "portal" })).status, 404);
+  const restored = data(await request<{ record: CmsRecord }>(history, { token, body }));
+  assert.equal(restored.record.values.relatedCourses, relatedCourses);
+  assert.deepEqual(restored.record.liveValues, updated.liveValues);
+  assert.equal((await request(history, { token, body })).status, 409);
 });

@@ -1,3 +1,4 @@
+import type { RecordVersion, VersionQuery } from "./versions.js";
 import { collectionRegistry, type CmsCollection, type CmsRecord, type CmsRecordValue, type ListRecordsOptions, type ListRecordsResult, type PublishStatus } from "../../domains/cms-schema/index.js";
 
 /**
@@ -71,6 +72,9 @@ export interface CmsDataStore {
   countRecords(collection: CmsCollection, filter?: { publishStatus?: PublishStatus }): Promise<number>;
 
   getRecord(collection: CmsCollection, recordId: string): Promise<CmsRecord | null>;
+
+  /** Kept atomically with successful edits. Scope every lookup to this collection and record. */
+  listVersions?(collection: CmsCollection, recordId: string, query: VersionQuery): Promise<RecordVersion[]>;
 
   /** The store owns ids and timestamps for new rows; a row may give its creation date (a restored submission). */
   insertRecords(collection: CmsCollection, rows: NewRecordRow[]): Promise<CmsRecord[]>;

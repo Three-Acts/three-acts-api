@@ -221,6 +221,8 @@ printf 'Verified that a second site can publish the same collection ID and slug 
 
 # Finance shares this temporary site database and its service-role grants.
 db fixture_courses --file=integration/finance-postgres.sql
+db fixture_courses --file=integration/record-versions.sql
+printf 'Verified version history, rollback, permissions and protected fields.\n'
 db fixture_courses --file=integration/atomic-publish.sql
 db fixture_courses --file=src/services/finance/recovery.test.sql
 printf 'Verified payment recovery leases and retry isolation.\n'

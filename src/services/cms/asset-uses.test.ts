@@ -9,6 +9,7 @@ import { collectionRegistry, type CmsRecord } from "../../domains/cms-schema/ind
 import { assetUses, assertRestorableAssets } from "./asset-uses.js";
 import { MemoryBlobStore, MemoryDataStore } from "./memory-store.js";
 import { setBlobStoreForTests, setDataStoreForTests } from "./resolve-store.js";
+import { listRecordVersions, restoreRecordVersion } from "./history.js";
 import { collectDeletedFiles, createRecord, deleteRecord, getRecord, saveRecord } from "./service.js";
 
 const row = (id: string, values: CmsRecord["values"], liveValues?: CmsRecord["values"]): CmsRecord => ({
@@ -100,6 +101,46 @@ test("collection rechecks restored references and history cannot restore a missi
   await blobs.delete(blobs.locate(url)!);
   await assert.rejects(assertRestorableAssets(values), /file used by this version is missing/);
   await assertRestorableAssets({ image: "https://external.example/cms-assets/example.png" });
+});
+
+test("restores and edits reject a queued file while its physical deletion is suspended", async t => {
+  const { url, asset, store, blobs } = await setup(t, file => ({
+    articles: [row("intro", { title: "Draft", coverImage: file })]
+  }));
+  const article = await getRecord("articles", "intro");
+  const current = await saveRecord("articles", article.id, {
+    ...article, values: { ...article.values, coverImage: "" }
+  });
+  const { versions } = await listRecordVersions("articles", article.id);
+  assert.equal(versions[0].values.coverImage, url);
+  await deleteRecord("media-library", asset.id);
+  const at = new Date(Date.now() + 60_000).toISOString();
+  await store.markFileDeletionsPublished(at);
+  let entered!: () => void, release!: () => void;
+  const deleting = new Promise<void>(resolve => { entered = resolve; });
+  const resume = new Promise<void>(resolve => { release = resolve; });
+  const remove = blobs.delete.bind(blobs);
+  blobs.delete = async blob => {
+    entered();
+    await resume;
+    await remove(blob);
+  };
+  blobs.exists = async () => assert.fail("The deletion queue must be checked before storage");
+  const collecting = collectDeletedFiles(at);
+  await deleting;
+  try {
+    assert.ok(blobs.has(url));
+    await assert.rejects(restoreRecordVersion("articles", article.id, versions[0].id, current.modifiedAt), /queued for deletion/);
+    await assert.rejects(saveRecord("articles", article.id, {
+      ...current, values: { ...current.values, body: "[Download](" + url + "?v=2)" }
+    }), /queued for deletion/);
+    await assert.rejects(createRecord("media-library", asset.values), /queued for deletion/);
+  } finally {
+    release();
+    await collecting;
+  }
+  assert.equal(blobs.has(url), false);
+  assert.equal((await getRecord("articles", article.id)).modifiedAt, current.modifiedAt);
 });
 
 test("a legacy queued file still in use does not block editing an unrelated field", async t => {

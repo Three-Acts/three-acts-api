@@ -11,6 +11,8 @@ import type { AssetUploadResult, CmsRecord, CmsRecordValue, ListRecordsOptions, 
  *   GET    /api/cms/collections/:collectionId/records/:recordId   -> CmsRecord
  *   PUT    /api/cms/collections/:collectionId/records/:recordId   body SaveRecordBody     -> CmsRecord (409 on conflict)
  *   DELETE /api/cms/collections/:collectionId/records/:recordId   -> { deleted: true }
+ *   GET    /api/cms/collections/:collectionId/records/:recordId/history?offset -> VersionPage
+ *   POST   /api/cms/collections/:collectionId/records/:recordId/history body RestoreVersionBody -> { record: CmsRecord }
  *   POST   /api/cms/collections/:collectionId/import              body ImportRecordsBody  -> CmsRecord[]
  *          (with `match`: updates the records each row matches     -> ImportUpdateResult)
  *   POST   /api/cms/collections/:collectionId/assets/:fieldKey    body UploadAssetBody    -> AssetUploadResult
@@ -44,6 +46,8 @@ export const cmsApiPaths = {
   records: (collectionId: string) => `/cms/collections/${encodeURIComponent(collectionId)}/records` as const,
   record: (collectionId: string, recordId: string) =>
     `/cms/collections/${encodeURIComponent(collectionId)}/records/${encodeURIComponent(recordId)}` as const,
+  history: (collectionId: string, recordId: string) =>
+    `/cms/collections/${encodeURIComponent(collectionId)}/records/${encodeURIComponent(recordId)}/history` as const,
   import: (collectionId: string) => `/cms/collections/${encodeURIComponent(collectionId)}/import` as const,
   asset: (collectionId: string, fieldKey: string) =>
     `/cms/collections/${encodeURIComponent(collectionId)}/assets/${encodeURIComponent(fieldKey)}` as const,
@@ -72,6 +76,10 @@ export const SITE_PERSON_ACTIONS: readonly SitePersonAction[] = ["disable", "ena
 
 export type CreateRecordBody = { values?: Partial<Record<string, CmsRecordValue>> };
 export type SaveRecordBody = { record: CmsRecord; expectedModifiedAt?: string };
+/** Previous working values. Never include live snapshots or publication state. */
+export type RecordVersion = { id: string; createdAt: string; values: CmsRecord["values"] };
+export type VersionPage = { versions: RecordVersion[]; hasMore: boolean };
+export type RestoreVersionBody = { versionId: string; expectedModifiedAt: string };
 /**
  * `onExisting: "skip"` leaves out rows whose unique values (a redirect's
  * source path, a slug) already belong to a record, instead of refusing the

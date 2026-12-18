@@ -73,7 +73,7 @@ const MAX_IMPORT_ROWS = 1000;
 const MAX_STATUS_RECORD_IDS = 1000;
 const STATUS_TARGETS: ReadonlyArray<PublishStatus> = ["queued_to_publish", "draft", "not_published"];
 
-function getCollectionOrThrow(collectionId: string): CmsCollection {
+export function getCollectionOrThrow(collectionId: string): CmsCollection {
   const collection = siteCollectionRegistry().find((item) => item.id === collectionId);
   if (!collection) {
     throw new CmsError("not_found", `Unknown collection: ${collectionId}`);
