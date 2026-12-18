@@ -27,6 +27,13 @@ begin
   update public.shop_identities set disabled_at=now() where customer_id=shopper;
   update public.shop_identities set disabled_at=null where customer_id=shopper;
   if exists(select from public.shop_identities where customer_id=shopper and session_version=generation) then raise exception 'Session revived'; end if;
+  if has_column_privilege(current_user, 'public.shop_identities', 'access_history', 'UPDATE')
+    or not exists(select from public.shop_identities where customer_id=shopper
+      and jsonb_array_length(access_history)=2
+      and access_history->0->>'disabled'='false'
+      and access_history->1->>'disabled'='true'
+      and access_history->0->>'changedAt' is not null)
+    then raise exception 'Access events must be recorded in reverse order by the trigger alone'; end if;
   insert into public.orders(order_number,customer_email) values ('LEGACY-ORDER','protected@example.test');
   begin
     perform public.register_shop_customer('Blocked','protected@example.test','password',false);

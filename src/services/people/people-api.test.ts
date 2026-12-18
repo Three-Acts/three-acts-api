@@ -125,6 +125,29 @@ test("a disabled account can't sign in or keep using its session, and enabling r
   assert.ok(again.token);
   const after = data<SitePerson>(await call(person, { path: identity.id, token: editor }));
   assert.ok(after.lastSignedInAt, "signing in stamps the account");
+  assert.deepEqual(after.accessHistory?.map((event) => event.disabled), [false, true]);
+  for (const change of after.accessHistory ?? []) {
+    assert.deepEqual(Object.keys(change).sort(), ["changedAt", "disabled"]);
+    assert.ok(Number.isFinite(Date.parse(change.changedAt)));
+  }
+  assert.equal(data<SitePerson[]>(await call(people, { token: editor }))[0].accessHistory, undefined);
+  refused(await call(person, { path: identity.id, token: again.token }), 401, "unauthorized");
+});
+
+test("access history keeps only the latest 50 changes and is removed with the account", async (t) => {
+  const { editor } = await setup(t);
+  const store = getIdentityStore();
+  const { id } = await store.create({ email: "nia@example.com", passwordHash: null, customerId: "customer-0001" });
+  for (let i = 0; i < 52; i++) {
+    await store.update(id, { disabledAt: i % 2 ? null : new Date(2026, 0, i + 1).toISOString() });
+  }
+  const account = data<SitePerson>(await call(person, { path: id, token: editor }));
+  assert.equal(account.accessHistory?.length, 50);
+  assert.equal(account.accessHistory?.[49].changedAt, new Date(2026, 0, 3).toISOString());
+  data(await call(person, { method: "DELETE", path: id, token: editor }));
+  refused(await call(person, { path: id, token: editor }), 404);
+  const fresh = await store.create({ email: "nia@example.com", passwordHash: null, customerId: "customer-0001" });
+  assert.deepEqual(data<SitePerson>(await call(person, { path: fresh.id, token: editor })).accessHistory, []);
 });
 
 test("a reset email is never handed to the editor, and its link sets a password once", async (t) => {

@@ -399,6 +399,8 @@ export type CmsStorageAdapter = {
  */
 export type SitePerson = {
   id: string;
+  /** Detail only. Newest first, limited to the last 50 editor access changes. */
+  accessHistory?: Array<{ changedAt: string; disabled: boolean }>;
   name: string;
   email: string;
   phone?: string;
