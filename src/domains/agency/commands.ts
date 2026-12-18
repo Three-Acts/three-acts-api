@@ -493,6 +493,35 @@ export const renameProject: Command<{ key: unknown; projectKey: unknown; name: u
   return registered;
 };
 
+/** A site outside a project takes its own slug as its implicit project key. */
+function checkSiteKey(site: Site, projects: Project[] = []) {
+  if (projects.some(({ key }) => key === site.slug)) {
+    throw conflict("address_taken", `Move ${site.name} to another project first. Its site key is already used by a project.`, "projectKey");
+  }
+}
+
+export const deleteProject: Command<{
+  key: unknown;
+  projectKey: unknown;
+  validateMove?: (workspace: Workspace, site: Site) => void;
+}, Project> = (doc, context, input) => {
+  const workspace = workspaceFor(doc, context, input.key);
+  if (!workspaceCapabilities(doc, context.actorId, workspace).manageSites) throw forbidden();
+  const projects = workspace.projects ?? [];
+  const project = projects.find(({ key }) => key === input.projectKey);
+  if (!project) throw notFound("This project no longer exists.");
+  const remaining = projects.filter(item => item !== project);
+  const members = workspace.sites.filter(site => site.projectKey === project.key);
+  // Check all bindings against the original membership before detaching any site.
+  for (const site of members) {
+    checkSiteKey(site, remaining);
+    input.validateMove?.(workspace, site);
+  }
+  for (const site of members) delete site.projectKey;
+  workspace.projects = remaining;
+  return project;
+};
+
 export type CreateSiteInput = { key: unknown; name: unknown; slug: unknown; siteUrl?: unknown; projectKey?: unknown };
 
 export const createSite: Command<CreateSiteInput, Site> = (doc, context, input) => {
@@ -517,6 +546,28 @@ export const createSite: Command<CreateSiteInput, Site> = (doc, context, input) 
   const site: Site = { slug, name, features: [], ...(siteUrl ? { siteUrl } : {}), ...(project ? { projectKey: project.key } : {}), createdAt: context.now };
   workspace.sites.push(site);
   recordActivity(doc, context, { kind: "site_added", workspaceKey: workspace.key, siteSlug: slug });
+  return site;
+};
+
+/** A move changes membership only. Keep the site's permanent data and deployment identity. */
+export const moveSite: Command<{
+  key: unknown;
+  siteSlug: unknown;
+  projectKey: unknown;
+  validateMove?: (workspace: Workspace, site: Site) => void;
+}, Site> = (doc, context, input) => {
+  const workspace = workspaceFor(doc, context, input.key);
+  if (!workspaceCapabilities(doc, context.actorId, workspace).manageSites) throw forbidden();
+  const site = requireSite(workspace, input.siteSlug);
+  const project = workspace.projects?.find(({ key }) => key === input.projectKey);
+  if (input.projectKey !== null && !project) {
+    throw invalid("projectKey", "Choose a project in this workspace or select Standalone sites.");
+  }
+  if (site.projectKey === project?.key) return site;
+  if (!project) checkSiteKey(site, workspace.projects);
+  input.validateMove?.(workspace, site);
+  if (project) site.projectKey = project.key;
+  else delete site.projectKey;
   return site;
 };
 

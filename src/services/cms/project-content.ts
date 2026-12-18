@@ -12,7 +12,7 @@ export function requireUnboundContentSite(workspace: Workspace, site: Site) {
   if (!site.projectKey) return;
   const raw = process.env[`WORKSPACE_${asEnvName(workspace.key)}__PROJECT_${asEnvName(site.projectKey)}_SHARED_CONTENT`];
   if (raw && config(raw).sourceSite === site.slug) {
-    throw new ApiError(409, "project_content_bound", "Move the shared collections and rebuild dependent websites before retiring the source.");
+    throw new ApiError(409, "project_content_bound", "Move the shared collections and rebuild dependent websites before moving or retiring the source.");
   }
 }
 

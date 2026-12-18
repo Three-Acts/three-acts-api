@@ -208,6 +208,8 @@ test("linked portals and shop owners reject incompatible capability settings", a
     WORKSPACE_CEDAR_HOUSE__SITE_SHOP_PLATFORM_FEATURES: undefined
   });
 
+  refused(await api("PATCH", "workspaces/cedar-house/sites/journal/project", hannah, { projectKey: null }), 409, "project_shop_site_bound");
+  refused(await api("DELETE", "workspaces/cedar-house/projects/joined-shop", hannah), 409, "project_shop_site_bound");
   const portalPath = "workspaces/cedar-house/sites/journal/features";
   const shopPath = "workspaces/cedar-house/sites/shop/features";
   const portalScope = { workspace: "cedar-house", site: "journal" };
@@ -331,6 +333,19 @@ test("project management follows workspace membership and preserves legacy site 
   const withSite = data<WorkspaceView>(await api("POST", sites, hannah, { name: "Storefront", slug: "storefront", projectKey: "storefront" }));
   assert.equal(withSite.sites.find(({ slug }) => slug === "storefront")?.projectKey, "storefront");
 
+  const move = `${sites}/journal/project`;
+  refused(await api("PATCH", move, daniel, { projectKey: "storefront" }), 403, "forbidden");
+  refused(await api("PATCH", move, hannah, { projectKey: "northline-retail" }), 422, "invalid");
+  refused(await api("PATCH", move, hannah, {}), 422, "invalid");
+  refused(await api("PATCH", `${sites}/missing/project`, hannah, { projectKey: "storefront" }), 404, "not_found");
+  refused(await api("PATCH", `${sites}/storefront/project`, hannah, { projectKey: null }), 409, "address_taken");
+  const original = initial.sites.find(site => site.slug === "journal");
+  const grouped = data<WorkspaceView>(await api("PATCH", move, hannah, { projectKey: "storefront" }));
+  assert.deepEqual(grouped.sites.find(site => site.slug === "journal"), { ...original, projectKey: "storefront" });
+  assert.ok(!grouped.projects.some(project => project.key === "journal"));
+  const restored = data<WorkspaceView>(await api("PATCH", move, hannah, { projectKey: null }));
+  assert.deepEqual(restored.sites.find(site => site.slug === "journal"), original);
+
   const renamed = data<WorkspaceView>(await api("PATCH", `${projects}/main`, hannah, { name: "Main presence" }));
   assert.deepEqual(renamed.projects.find(({ key }) => key === "main"), { key: "main", name: "Main presence", legacy: false });
   assert.deepEqual(renamed.sites.find(({ slug }) => slug === "main"), initial.sites.find(({ slug }) => slug === "main"));
@@ -345,6 +360,24 @@ test("project management follows workspace membership and preserves legacy site 
     api("POST", sites, hannah, { name: "Launch", slug: "launch" })
   ]);
   assert.deepEqual(races.map(({ status }) => status).sort(), [200, 409]);
+});
+
+test("deleting a project detaches its sites in one workspace and leaves implicit projects alone", async t => {
+  await useAgency(t);
+  const root = "workspaces/cedar-house";
+  const projects = root + "/projects";
+  const initial = data<WorkspaceView>(await api("GET", root, hannah));
+  refused(await api("DELETE", projects + "/journal", hannah), 404, "not_found");
+  data(await api("POST", projects, hannah, { name: "Launch", slug: "launch" }));
+  assert.deepEqual(data(await api("DELETE", projects + "/launch", hannah)), initial);
+  data(await api("PATCH", projects + "/shop", hannah, { name: "Retail" }));
+  const grouped = data(await api("PATCH", root + "/sites/journal/project", hannah, { projectKey: "shop" }));
+  refused(await api("DELETE", projects + "/shop", daniel), 403, "forbidden");
+  refused(await api("DELETE", "workspaces/northline-goods/projects/shop", hannah), 404, "not_found");
+  assert.deepEqual(data(await api("GET", root, hannah)), grouped);
+  assert.deepEqual(data(await api("DELETE", projects + "/shop", hannah)), initial);
+  refused(await api("DELETE", projects + "/shop", hannah), 404, "not_found");
+  assert.deepEqual(data(await api("GET", root, hannah)), initial);
 });
 
 test("project content opt-in shares only the source's published editorial snapshots", async (t) => {
@@ -370,6 +403,9 @@ test("project content opt-in shares only the source's published editorial snapsh
     ...scope, site: "shop", token: hannah, method: "POST", query,
     body: { values: { name: "Shared navigation", slug: "shared-navigation" } }
   }));
+  data(await api("POST", `${root}/projects`, hannah, { name: "Campaigns", slug: "campaigns" }));
+  refused(await api("PATCH", `${root}/sites/shop/project`, hannah, { projectKey: "campaigns" }), 409, "project_content_bound");
+  refused(await api("DELETE", `${root}/projects/shop`, hannah), 409, "project_content_bound");
   const readThroughPortal = () => call<ListRecordsResult>(readProjectContent, { ...scope, site: "portal", query });
   assert.equal(data(await readThroughPortal()).total, 0);
   data(await call(setStatus, {

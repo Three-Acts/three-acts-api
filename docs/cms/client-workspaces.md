@@ -62,7 +62,7 @@ Remove the plaintext `CMS_EDITORS` passwords once the import has run. Sessions s
 | Address | Who sees it | What it does |
 | --- | --- | --- |
 | `/workspaces` | Everyone signed in | The workspaces you can open, as a grid or list. |
-| `/workspaces/<address>` | The workspace's members and agency owners and admins | The workspace's projects and sites. Admins create and rename projects and assign new sites; people who can invite get an **Invite** button. |
+| `/workspaces/<address>` | The workspace's members and agency owners and admins | The workspace's projects and sites. Admins can create, rename and delete projects and move sites between them. Deleting a project keeps its sites. People who can invite get an **Invite** button. |
 | `/workspaces/<address>/members` | The same people | Client members first, then agency people, with pending invitations. Workspace admins change roles, remove people, and resend, copy or revoke invitations; a workspace keeps at least one admin. Editors see the list without actions or invitations. |
 | `/workspaces/<address>/settings` | The same people | The workspace's name, address and logo, then **Delete workspace** for agency owners and admins. Workspace admins save changes; a new address asks first because saved links stop working. Editors see the settings read-only. Leaving with unsaved changes asks first. |
 | `/team` | Agency owners, admins and editors | Teammates and pending team invitations. Owners and admins invite people, change roles and workspace access, remove people, and resend, copy or revoke invitations. Editors see the list without actions or invitations. |
