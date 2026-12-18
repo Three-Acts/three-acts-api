@@ -76,7 +76,7 @@ export async function stageReviewed(reviewed: ReviewedRecord[]): Promise<{ publi
   }
   const rules = await listRecords("redirect-rules", { limit: remaining + 1 });
   if (rules.total > remaining) tooLarge();
-  snapshot.redirects = publicRedirects(rules.records);
+  snapshot.redirects = publicRedirects(rules.records, snapshot.collections);
   if (Buffer.byteLength(JSON.stringify(snapshot)) > maxBytes) tooLarge();
 
   const { error } = await db.rpc("cms_stage_reviewed", {

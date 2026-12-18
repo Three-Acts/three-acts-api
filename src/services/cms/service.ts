@@ -51,6 +51,7 @@ import { workspacesEnabled } from "../workspaces.js";
 import { getBlobStore, getDataStore } from "./resolve-store.js";
 import { assetUses, fileUrl, requireAvailableFiles, requireUnusedAsset } from "./asset-uses.js";
 import { siteCollectionRegistry } from "./site-registry.js";
+import { isLinkedRedirect, linkedPaths } from "./redirect-policy.js";
 import type { CmsBlobStore, PublicationQueues, StoredBlob } from "./store.js";
 
 /** How long a CDN may serve a content API answer outside workspaces: s-maxage=60 plus stale-while-revalidate=300. */
@@ -147,6 +148,11 @@ async function buildRecordValues(
   const values: Record<string, CmsRecordValue> = {};
   const issues = createValidationCollector();
   const analyticsDisabled = siteSettingsAnalyticsDisabled(collection.id);
+
+  if (!allowReadOnlyInput && existingValues && isLinkedRedirect(collection.id, existingValues) &&
+    linkedPaths.some(key => input && Object.hasOwn(input, key) && input[key] !== existingValues[key])) {
+    throw new CmsError("validation", "The item’s slug controls these paths. Delete this rule and add a manual redirect to change them.");
+  }
 
   for (const field of collection.fields) {
     if ((isReadOnlyField(field) && !allowReadOnlyInput) || (analyticsDisabled && analyticsSettingKeys.has(field.key))) {
@@ -371,7 +377,7 @@ export async function updateSystemRecord(
   collectionId: string,
   recordId: string,
   patch: Partial<Record<string, CmsRecordValue>>,
-  options: { live?: boolean } = {}
+  options: { live?: boolean; expectedModifiedAt?: string } = {}
 ): Promise<CmsRecord> {
   const collection = getCollectionOrThrow(collectionId);
   const store = getDataStore();
@@ -398,8 +404,9 @@ export async function updateSystemRecord(
       ? Object.fromEntries(Object.keys(patch).filter((key) => key in normalizedValues).map((key) => [key, normalizedValues[key]]))
       : undefined;
   await assertUniqueValues(collection, [nextRecord]);
-  const result = await store.updateRecord(collection, nextRecord, undefined, liveValuesPatch ? { liveValuesPatch } : undefined);
-  if (result === "conflict" || result === null) {
+  const result = await store.updateRecord(collection, nextRecord, options.expectedModifiedAt, liveValuesPatch ? { liveValuesPatch } : undefined);
+  if (result === "conflict") throw new CmsError("conflict", "This record changed. Review the latest version.");
+  if (result === null) {
     throw new CmsError("not_found", `Unknown record: ${recordId}`);
   }
   return result;
@@ -443,7 +450,7 @@ export async function saveRecord(
   const replacing = collection.id === MEDIA_LIBRARY && existing.values.file !== normalizedValues.file;
   if (replacing) await requireUnusedAsset(existing);
   await requireAvailableFiles([normalizedValues], existing.values);
-  const guardVersion = replacing;
+  const guardVersion = replacing || isLinkedRedirect(collection.id, existing.values);
   const result = await store.updateRecord(collection, nextRecord, expectedModifiedAt ?? (guardVersion ? existing.modifiedAt : undefined));
 
   if (result === "conflict") {

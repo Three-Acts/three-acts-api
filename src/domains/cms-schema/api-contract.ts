@@ -13,6 +13,7 @@ import type { AssetUploadResult, CmsRecord, CmsRecordValue, ListRecordsOptions, 
  *   DELETE /api/cms/collections/:collectionId/records/:recordId   -> { deleted: true }
  *   GET    /api/cms/collections/:collectionId/records/:recordId/history?offset -> VersionPage
  *   POST   /api/cms/collections/:collectionId/records/:recordId/history body RestoreVersionBody -> { record: CmsRecord }
+ *   POST   /api/cms/collections/:collectionId/records/:recordId/redirect -> CmsRecord (SlugRedirectBody)
  *   POST   /api/cms/collections/:collectionId/import              body ImportRecordsBody  -> CmsRecord[]
  *          (with `match`: updates the records each row matches     -> ImportUpdateResult)
  *   POST   /api/cms/collections/:collectionId/assets/:fieldKey    body UploadAssetBody    -> AssetUploadResult
@@ -48,6 +49,8 @@ export const cmsApiPaths = {
     `/cms/collections/${encodeURIComponent(collectionId)}/records/${encodeURIComponent(recordId)}` as const,
   history: (collectionId: string, recordId: string) =>
     `/cms/collections/${encodeURIComponent(collectionId)}/records/${encodeURIComponent(recordId)}/history` as const,
+  slugRedirect: (collectionId: string, recordId: string) =>
+    `/cms/collections/${encodeURIComponent(collectionId)}/records/${encodeURIComponent(recordId)}/redirect` as const,
   import: (collectionId: string) => `/cms/collections/${encodeURIComponent(collectionId)}/import` as const,
   asset: (collectionId: string, fieldKey: string) =>
     `/cms/collections/${encodeURIComponent(collectionId)}/assets/${encodeURIComponent(fieldKey)}` as const,
@@ -75,6 +78,7 @@ export type AddDomainBody = { name: string };
 export const SITE_PERSON_ACTIONS: readonly SitePersonAction[] = ["disable", "enable", "password-reset", "invite"];
 
 export type CreateRecordBody = { values?: Partial<Record<string, CmsRecordValue>> };
+export type SlugRedirectBody = { liveSlug: string; slug: string; replaceModifiedAt?: string };
 export type SaveRecordBody = { record: CmsRecord; expectedModifiedAt?: string };
 /** Previous working values. Never include live snapshots or publication state. */
 export type RecordVersion = { id: string; createdAt: string; values: CmsRecord["values"] };
