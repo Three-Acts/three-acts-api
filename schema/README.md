@@ -169,6 +169,25 @@ writing. Staging keeps the queue intact for a later production publish.
 A snapshot holds at most 3,000 records including redirects and 3.5 MiB of
 compact JSON. Analytical tracking settings are omitted.
 
+## Editorial publishing and recovery
+
+After the staging migration, apply the following files in order to each
+website database. Deploy the matching API, Web and Source revisions together.
+
+| Migration | Purpose |
+| --- | --- |
+| [091000](migrations/20261218091000_selected_publication.sql) | Publish selected versions against the reviewed live revision |
+| [092801](migrations/20261218092801_site-discovery.sql) | Store analytics and crawler settings |
+| [095000](migrations/20261218095000_publication_schedules.sql) | Reserve versions and run scheduled publications |
+| [103100](migrations/20261218103100_record_versions.sql) | Capture editable record history |
+| [104000](migrations/20261218104000_account_access_history.sql) | Record account access changes |
+| [105000](migrations/20261218105000_article_publication_time.sql) | Keep public article dates stable while editing drafts |
+
+Follow the [worker setup](../docs/cms/scheduled-publishing.md) to enable
+scheduling. Check the first heartbeat before offering scheduled publishing.
+See [record history](../docs/cms/record-history.md) for retention and restore
+behavior. Rebuild Web to apply published redirects and crawler settings.
+
 ## Agency store (Supabase)
 
 `schema/agency/agency-documents.sql` creates the one table the agency store
