@@ -55,7 +55,9 @@ export default withApi(["GET"], async (request, response) => {
   if (status.state === "READY") {
     const verify = verifyDeployments();
     const liveSince = verify
-      ? await verifiedLiveSince(status.id, readStringParam(request.query.revision))
+      ? await verifiedLiveSince(status.id, readStringParam(request.query.revision), {
+          address: target ? await requireDestination(target) : undefined
+        })
       : await getLiveDeploymentCreatedAt();
     if (verify && !liveSince) {
       ok(response, { state: "pending", id: status.id, message: "Waiting to confirm the published revision on the live site." });

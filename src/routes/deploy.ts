@@ -1,13 +1,13 @@
 import { deploymentRevision, verifyDeployments } from "../services/publishing/revision.js";
 import { parseTarget } from "../services/publishing/targets.js";
-import { requireDestination } from "../services/publishing/service.js";
+import { requireEnvironment } from "../services/publishing/service.js";
 import { readStaging } from "../services/publishing/staging.js";
 import { ApiError, ok, readJsonBody, withApi } from "../services/http.js";
 import { requireAuth } from "../services/auth.js";
 import { deployHookConfigured, triggerDeploy } from "../services/vercel.js";
 
 /**
- * POST /api/deploy — trigger a Vercel deploy hook to rebuild the static site
+ * POST /api/deploy — trigger a Vercel build to rebuild the static site
  * after content is published. Requires publish auth (see `requireAuth`).
  * Returns the initial job/state plus a baseline deployment id and trigger
  * timestamp; poll /api/deploy-status?after=<baselineDeploymentId>&since=<triggeredAt>
@@ -15,17 +15,17 @@ import { deployHookConfigured, triggerDeploy } from "../services/vercel.js";
  */
 export default withApi(["POST"], async (request, response) => {
   requireAuth(request);
-  const body = readJsonBody<{ target?: unknown; revision?: unknown }>(request);
+  const body = readJsonBody<{ target?: unknown; revision?: unknown; version?: unknown }>(request);
   const target = parseTarget(body?.target);
-  if (target) await requireDestination(target);
+  const destination = target ? await requireEnvironment(target, body.version) : null;
   if (target === "staging") {
     const { revision } = await readStaging();
     if (body.revision !== undefined && body.revision !== revision) {
       throw new ApiError(409, "publication_changed", "Staging changed. Review the latest queue before publishing.");
     }
-    ok(response, { ...await triggerDeploy(target), revision });
+    ok(response, { ...await triggerDeploy(target, destination?.git), revision });
     return;
   }
-  const revision = verifyDeployments() && deployHookConfigured() ? await deploymentRevision(body?.revision) : undefined;
-  ok(response, { ...await triggerDeploy(target), ...(revision ? { revision } : {}) });
+  const revision = verifyDeployments() && (destination || deployHookConfigured()) ? await deploymentRevision(body?.revision, destination?.address) : undefined;
+  ok(response, { ...await triggerDeploy(target, destination?.git), ...(revision ? { revision } : {}) });
 }, "required");

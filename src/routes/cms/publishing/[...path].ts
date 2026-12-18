@@ -1,7 +1,7 @@
-import { SITE_DOMAIN_ACTIONS, type AddDomainBody, type SiteDomainAction } from "../../../domains/cms-schema/index.js";
+import { SITE_DOMAIN_ACTIONS, type AddDomainBody, type SetBranchBody, type SiteDomainAction } from "../../../domains/cms-schema/index.js";
 import { ApiError, ok, readJsonBody, withApi } from "../../../services/http.js";
 import { requireOperator } from "../../../services/auth/operations.js";
-import { addDomain, domainAction, removeDomain } from "../../../services/publishing/service.js";
+import { addDomain, branches, domainAction, removeDomain, setBranch } from "../../../services/publishing/service.js";
 
 /** Vercel gives a catch-all segment as an array; accept a bare string too. */
 function segmentsFrom(raw: unknown): string[] {
@@ -11,29 +11,37 @@ function segmentsFrom(raw: unknown): string[] {
 
 const isAction = (value: string): value is SiteDomainAction => (SITE_DOMAIN_ACTIONS as readonly string[]).includes(value);
 
-/**
- * POST   /api/cms/publishing/domains                 body AddDomainBody -> SitePublishing
- * DELETE /api/cms/publishing/domains/:name           -> SitePublishing
- * POST   /api/cms/publishing/domains/:name/:action   -> SitePublishing (primary | verify)
- */
-export default withApi(["POST", "DELETE"], async (request, response) => {
+/** Environment-specific routes. Unscoped domain actions remain production-only for older clients. */
+export default withApi(["GET", "POST", "DELETE"], async (request, response) => {
   requireOperator(request, "domains");
-  const [resource, name, action, ...rest] = segmentsFrom(request.query.path);
+  const path = segmentsFrom(request.query.path);
+  const scoped = path[0] === "staging" || path[0] === "production";
+  const target = path[0] === "staging" ? "staging" : "production";
+  const [resource, name, action, ...rest] = scoped ? path.slice(1) : path;
+  if (resource === "branches" && scoped && !name) {
+    if (request.method === "GET") {
+      ok(response, await branches(target));
+    } else if (request.method === "POST") {
+      const body = readJsonBody<SetBranchBody>(request);
+      ok(response, await setBranch(target, body?.branch, body?.version));
+    } else throw new ApiError(405, "method_not_allowed", "Use GET or POST for branches.");
+    return;
+  }
   if (resource !== "domains" || rest.length > 0) throw new ApiError(404, "not_found", "No such publishing route.");
 
   if (name === undefined) {
     if (request.method !== "POST") throw new ApiError(405, "method_not_allowed", "Use POST to add a domain.");
-    ok(response, await addDomain(readJsonBody<AddDomainBody>(request).name));
+    ok(response, await addDomain(readJsonBody<AddDomainBody>(request)?.name, target));
     return;
   }
 
   if (action === undefined) {
     if (request.method !== "DELETE") throw new ApiError(405, "method_not_allowed", "Use DELETE to remove a domain.");
-    ok(response, await removeDomain(name));
+    ok(response, await removeDomain(name, target));
     return;
   }
 
   if (request.method !== "POST") throw new ApiError(405, "method_not_allowed", "Use POST to run a domain action.");
   if (!isAction(action)) throw new ApiError(404, "not_found", `Unknown action "${action}".`);
-  ok(response, await domainAction(name, action));
+  ok(response, await domainAction(name, action, target));
 }, "required");

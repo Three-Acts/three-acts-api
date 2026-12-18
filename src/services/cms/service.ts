@@ -46,7 +46,7 @@ import {
 import { hasSiteFeatureConfiguration, isCollectionEnabled, requireCollectionFeature, siteFeatures } from "../features.js";
 import { requireOrderDeletionAllowed, requireOrderUpdateAllowed } from "../finance/order-policy.js";
 import { normalizeAnswerSnapshot } from "../forms/answers.js";
-import { deployHookConfigured } from "../vercel.js";
+import { deployHookConfigured, vercelProject } from "../vercel.js";
 import { workspacesEnabled } from "../workspaces.js";
 import { getBlobStore, getDataStore } from "./resolve-store.js";
 import { siteCollectionRegistry } from "./site-registry.js";
@@ -1192,7 +1192,7 @@ export async function publishQueued(collectionId?: string, reviewed?: ReviewedRe
   // Elsewhere a CDN may serve an answer read up to s-maxage + stale-while-
   // revalidate ago, so only deletes published that long before can. With a
   // site, /api/deploy-status collects them once the rebuild is live.
-  if (!deployHookConfigured()) {
+  if (!deployHookConfigured() && !vercelProject()) {
     const cacheWindow = workspacesEnabled() ? 0 : CONTENT_CACHE_WINDOW_MS;
     await collectDeletedFilesQuietly(new Date(Date.parse(publishedAt) - cacheWindow).toISOString());
   }

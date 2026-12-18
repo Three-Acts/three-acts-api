@@ -14,6 +14,7 @@
  * un-provisioned previews degrade gracefully instead of erroring.
  */
 
+import type { ProjectGit } from "./publishing/git.js";
 import type { PublishTarget } from "../domains/cms-schema/index.js";
 import { ApiError } from "./http.js";
 import { workspaceEnv, workspacesEnabled } from "./workspaces.js";
@@ -32,6 +33,7 @@ export type DeploymentState =
 export type DeployTriggerResult = {
   triggered: boolean;
   state: DeploymentState;
+  deploymentId?: string;
   jobId?: string;
   baselineDeploymentId?: string;
   triggeredAt: string;
@@ -175,7 +177,25 @@ async function fetchLatestProductionDeploymentId(projectId: string): Promise<str
   }
 }
 
-export async function triggerDeploy(target?: PublishTarget): Promise<DeployTriggerResult> {
+/** A deploy hook is pinned to its original ref. Deploy the actual project branch instead. */
+export async function triggerDeploy(target?: PublishTarget, git?: ProjectGit | null): Promise<DeployTriggerResult> {
+  if (git) {
+    const project = vercelProject(target);
+    if (!project) throw new ApiError(409, "destination_unavailable", "Check the Vercel connection.");
+    const [org, repo] = git.repository.split("/");
+    const triggeredAt = new Date().toISOString();
+    const deployment = await vercelRequest<{ id?: string }>("/v13/deployments", {
+      method: "POST", params: { forceNew: "1" },
+      body: {
+        project: project.projectId, name: git.name, target: "production",
+        gitSource: { type: "github", ref: git.branch, ...(git.repoId ? { repoId: git.repoId } : { org, repo }) }
+      }
+    }).catch(() => null);
+    if (!deployment?.id || !DEPLOYMENT_ID_PATTERN.test(deployment.id)) {
+      throw new ApiError(502, "deploy_unconfirmed", "Check Vercel before retrying. The build may have started.");
+    }
+    return { triggered: true, deploymentId: deployment.id, state: "pending", triggeredAt };
+  }
   const hookUrl = hookFor(target);
   const triggeredAt = new Date().toISOString();
 

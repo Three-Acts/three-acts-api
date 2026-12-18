@@ -26,7 +26,7 @@ export default withApi(["GET"], async (_request, response) => {
       hostedPaymentOptions();
     }
     if (isHosted() && workspaceEnv("VERCEL_DEPLOY_HOOK_URL")) {
-      verificationOrigin(workspaceEnv("PUBLISH_VERIFY_ORIGIN"));
+      if (workspaceEnv("PUBLISH_VERIFY_ORIGIN")) verificationOrigin(workspaceEnv("PUBLISH_VERIFY_ORIGIN"));
       if (!workspaceEnv("VERCEL_PROJECT_ID") || !workspaceEnv("VERCEL_TOKEN")) throw new Error("Missing deployment checks");
     }
     if (isHosted() || getServiceClient()) {

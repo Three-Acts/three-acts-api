@@ -2,7 +2,7 @@ import { normalizeDomainName, type PublishTarget, type SiteDomain } from "../../
 import { ApiError } from "../http.js";
 import { getLiveDeploymentCreatedAt, hookFor, projectIdFor } from "../vercel.js";
 import { isHosted, siteKey, workspaceEnv } from "../workspaces.js";
-import { readLiveMarker, verificationOrigin, verifyDeployments } from "./revision.js";
+import { readLiveMarker, verificationOrigin } from "./revision.js";
 import { stagingConfigured } from "./staging.js";
 
 /** Legacy API clients can only omit the target on a site without split publishing. */
@@ -37,24 +37,16 @@ export function projectHookReady(target: PublishTarget): boolean {
   }
 }
 
-type StagingDomain = { name: string; verified: boolean; redirect?: string | null };
-
-/** Never use the production project's automatic alias as a staging destination. */
-export function stagingDestination(domains: StagingDomain[]): string | null {
-  if (!projectHookReady("staging") || domains.length >= 100 || domains.some(({ name }) => !name.endsWith(".vercel.app"))) return null;
-  const address = domains.find(({ name, verified, redirect }) =>
-    verified && !redirect && /^[a-z0-9][a-z0-9-]*\.vercel\.app$/.test(name));
-  return address ? localAddress("staging") ?? "https://" + address.name : null;
-}
-
-export function productionDestination(domains: SiteDomain[]): string | null {
+/** A verified, directly serving alias on the independently configured project. */
+export function publishingAddress(target: PublishTarget, domains: SiteDomain[], github: boolean): string | null {
+  if (target === "staging" && (!stagingConfigured() || projectIdFor("staging") === projectIdFor())) return null;
+  if (!github && !projectHookReady(target)) return null;
   const primary = domains.find((d) => d.primary && !d.redirectTo && d.status === "valid");
-  if (!primary || !projectHookReady("production")) return null;
+  if (!primary) return null;
   try {
-    if (normalizeDomainName(primary.name) !== primary.name) return null;
-    const url = "https://" + primary.name;
-    if (verifyDeployments() && verificationOrigin(workspaceEnv("PUBLISH_VERIFY_ORIGIN")).origin !== url) return null;
-    return localAddress("production") ?? url;
+    const host = primary.name;
+    if (!/^[a-z0-9][a-z0-9-]*\.vercel\.app$/.test(host) && normalizeDomainName(host) !== host) return null;
+    return localAddress(target) ?? verificationOrigin("https://" + host).origin;
   } catch {
     return null;
   }

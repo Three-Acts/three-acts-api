@@ -379,7 +379,7 @@ export type CmsDataAdapter = {
    * collection) to `published`. The deploy/rebuild is step 2 and lives outside
    * the data adapter.
    */
-  publishQueued: (collectionId?: string, reviewed?: ReviewedRecord[], target?: PublishTarget) => Promise<{ published: number; revision?: string }>;
+  publishQueued: (collectionId?: string, reviewed?: ReviewedRecord[], target?: PublishTarget, version?: string) => Promise<{ published: number; revision?: string }>;
   /**
    * Bulk status override for the selection toolbar ("Update items"). Only
    * `queued_to_publish` and `not_published` are valid targets: `published` is
@@ -460,6 +460,7 @@ export type SiteDeployTrigger = {
   revision?: string;
   triggered: boolean;
   state: SiteDeployState;
+  deploymentId?: string;
   jobId?: string;
   /** The production deployment live before the hook fired. */
   baselineDeploymentId?: string;
@@ -490,19 +491,30 @@ export type SiteDomain = {
   addedAt: string;
 };
 
-/** The staging address's latest production build. */
+/** The project’s latest production build. */
 export type SiteStagingStatus = "live" | "building" | "failed" | "none";
 
-/** Where the site is published: the Vercel project behind it. */
+export type PublishingEnvironment = {
+  /** Vercel project domains, including its managed vercel.app address. */
+  domains: SiteDomain[];
+  repository: string | null;
+  branch: string | null;
+  /** Opaque guard against changing the reviewed project, branch or address. */
+  version: string;
+  issue?: string;
+};
+
+/** The top-level domain list remains production-only for older clients. */
 export type SitePublishing = {
+  environments?: Partial<Record<PublishTarget, PublishingEnvironment>>;
   /** Only confirmed, independently deployable destinations. Never accept an address from the client. */
   destinations?: Record<PublishTarget, string | null>;
   managesDomains?: boolean;
   /** False until a Vercel project is connected (token and project id). Domains need it. */
   connected: boolean;
-  /** False when no deploy hook is set: publishing saves content but can't rebuild the site. */
+  /** False when no build trigger is available: publishing saves content but can't rebuild the site. */
   rebuild: boolean;
-  /** The address Vercel gives the project (`https://<project>.vercel.app`). */
+  /** The currently usable address of the separate staging project. */
   stagingUrl: string | null;
   status: SiteStagingStatus;
   /** When the live build finished, and how many records and pages are published. */
@@ -516,12 +528,14 @@ export type SiteDomainAction = "primary" | "verify";
 export type CmsPublishingAdapter = {
   get: () => Promise<SitePublishing>;
   /** Adds a custom domain to the project; it starts out pending until its DNS points to Vercel. */
-  addDomain: (name: string) => Promise<SitePublishing>;
+  addDomain: (name: string, target?: PublishTarget) => Promise<SitePublishing>;
   /** `primary` makes it the site's address (other domains redirect to it); `verify` checks its DNS again. */
-  domainAction: (name: string, action: SiteDomainAction) => Promise<SitePublishing>;
-  removeDomain: (name: string) => Promise<SitePublishing>;
+  domainAction: (name: string, action: SiteDomainAction, target?: PublishTarget) => Promise<SitePublishing>;
+  removeDomain: (name: string, target?: PublishTarget) => Promise<SitePublishing>;
+  branches: (target: PublishTarget) => Promise<string[]>;
+  setBranch: (target: PublishTarget, branch: string, version: string) => Promise<SitePublishing>;
   /** Starts a rebuild of the site with the content already published. */
-  deploy: (revision?: string, target?: PublishTarget) => Promise<SiteDeployTrigger>;
+  deploy: (revision?: string, target?: PublishTarget, version?: string) => Promise<SiteDeployTrigger>;
   deployStatus: (query: SiteDeployStatusQuery) => Promise<SiteDeployStatus>;
 };
 

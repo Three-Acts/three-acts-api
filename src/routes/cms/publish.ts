@@ -24,7 +24,7 @@ export default withApi(["POST"], async (request, response) => {
   if ((target || isHosted()) && body.reviewed === undefined) {
     throw new ApiError(409, "conflict", "Review the current queue in the latest version of Source before publishing.");
   }
-  if (target) await requireDestination(target);
+  if (target) await requireDestination(target, body.version);
   if (target === "staging") {
     if (body.collectionId || !Array.isArray(body.reviewed)) throw new ApiError(400, "validation", "Review all queued items before staging.");
     ok(response, await stageReviewed(body.reviewed));

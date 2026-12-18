@@ -97,7 +97,10 @@ async function readerIsLive(sourceSite: string): Promise<boolean> {
   if (status.state !== "READY" || !status.id) return false;
   const marker = await publicationMarker();
   if (marker.sharedContent?.sourceSite !== sourceSite) return false;
-  return Boolean(await verifiedLiveSince(status.id, buildRevision(marker), async () => marker));
+  const { requireDestination } = await import("../publishing/service.js");
+  return Boolean(await verifiedLiveSince(status.id, buildRevision(marker), {
+    address: await requireDestination("production"), read: async () => marker
+  }));
 }
 
 /**

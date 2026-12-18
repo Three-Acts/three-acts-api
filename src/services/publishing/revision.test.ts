@@ -34,7 +34,7 @@ test("a ready build confirms only the requested live site, publication and share
   });
   const read = async () => marker;
   const live = async () => when;
-  const check = (data: unknown) => verifiedLiveSince(id, expected, read, live, async () => data);
+  const check = (data: unknown) => verifiedLiveSince(id, expected, { read, live, fetchMarker: async () => data });
   assert.equal(await check(marker), when);
   assert.equal(await check({ ...marker, featureDigest: undefined }), undefined);
   assert.equal(await check({ ...marker, featureDigest: publicationFeatureDigest([]) }), undefined);
@@ -42,10 +42,10 @@ test("a ready build confirms only the requested live site, publication and share
   assert.equal(await check({ ...marker, revision: "changed" }), undefined);
   assert.equal(await check({ ...marker, sharedContent: { ...marker.sharedContent, revision: "changed" } }), undefined);
   assert.equal(await check({ ...marker, sharedContent: undefined }), undefined);
-  assert.equal(await verifiedLiveSince(id, expected, read, async () => undefined, read), undefined);
-  assert.equal(await verifiedLiveSince(id, expected, async () => ({ ...marker, revision: "superseded" }), live, read), undefined);
-  assert.equal(await verifiedLiveSince(id, expected, read, live, async () => { throw new Error("offline"); }), undefined);
-  assert.equal(await verifiedLiveSince(id, undefined, read, live, read), undefined);
+  assert.equal(await verifiedLiveSince(id, expected, { read, live: async () => undefined, fetchMarker: read }), undefined);
+  assert.equal(await verifiedLiveSince(id, expected, { read: async () => ({ ...marker, revision: "superseded" }), live, fetchMarker: read }), undefined);
+  assert.equal(await verifiedLiveSince(id, expected, { read, live, fetchMarker: async () => { throw new Error("offline"); } }), undefined);
+  assert.equal(await verifiedLiveSince(id, undefined, { read, live, fetchMarker: read }), undefined);
 });
 
 test("overlapping builds and partially switched live aliases cannot confirm the reviewed deployment", async (t) => {

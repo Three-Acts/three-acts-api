@@ -1,4 +1,4 @@
-import type { AssetUploadResult, CmsRecord, CmsRecordValue, ListRecordsOptions, PublishStatus, SiteDomainAction, SitePersonAction, SitePersonImport } from "./types.js";
+import type { AssetUploadResult, CmsRecord, CmsRecordValue, ListRecordsOptions, PublishStatus, PublishTarget, ReviewedRecord, SiteDomainAction, SitePersonAction, SitePersonImport } from "./types.js";
 
 /**
  * Wire contract for the CMS REST bridge (`/api/cms/*`), consumed by
@@ -24,14 +24,21 @@ import type { AssetUploadResult, CmsRecord, CmsRecordValue, ListRecordsOptions, 
  *   POST   /api/cms/people/invite                                 body InvitePeopleBody   -> InvitePeopleResult
  *   POST   /api/cms/people/:personId/(disable|enable|password-reset|invite) -> SitePersonActionResult
  *   GET    /api/cms/publishing                                    -> SitePublishing
- *   POST   /api/cms/publishing/domains                            body AddDomainBody      -> SitePublishing
- *   POST   /api/cms/publishing/domains/:name/(primary|verify)     -> SitePublishing
- *   DELETE /api/cms/publishing/domains/:name                      -> SitePublishing
+ *   GET    /api/cms/publishing/:target/branches                   -> string[]
+ *   POST   /api/cms/publishing/:target/branches                   body SetBranchBody      -> SitePublishing
+ *   POST   /api/cms/publishing/:target/domains                    body AddDomainBody      -> SitePublishing
+ *   POST   /api/cms/publishing/:target/domains/:name/(primary|verify) -> SitePublishing
+ *   DELETE /api/cms/publishing/:target/domains/:name              -> SitePublishing
+ *   Domain routes without a target continue to address production.
  *   POST   /api/deploy                                            -> SiteDeployTrigger
  *   GET    /api/deploy-status?id|after&since                      -> SiteDeployStatus
  *
  * All routes require the same bearer auth as /api/deploy.
  */
+function publishingPath(target?: PublishTarget) {
+  return target ? `/cms/publishing/${target}` as const : "/cms/publishing" as const;
+}
+
 export const cmsApiPaths = {
   collections: () => "/cms/collections" as const,
   records: (collectionId: string) => `/cms/collections/${encodeURIComponent(collectionId)}/records` as const,
@@ -48,14 +55,17 @@ export const cmsApiPaths = {
   importPeople: () => "/cms/people/import" as const,
   invitePeople: () => "/cms/people/invite" as const,
   publishing: () => "/cms/publishing" as const,
-  domains: () => "/cms/publishing/domains" as const,
-  domain: (name: string) => `/cms/publishing/domains/${encodeURIComponent(name)}` as const,
-  domainAction: (name: string, action: SiteDomainAction) => `/cms/publishing/domains/${encodeURIComponent(name)}/${action}` as const,
+  branches: (target: PublishTarget) => `/cms/publishing/${target}/branches` as const,
+  domains: (target?: PublishTarget) => `${publishingPath(target)}/domains` as const,
+  domain: (name: string, target?: PublishTarget) => `${publishingPath(target)}/domains/${encodeURIComponent(name)}` as const,
+  domainAction: (name: string, action: SiteDomainAction, target?: PublishTarget) =>
+    `${publishingPath(target)}/domains/${encodeURIComponent(name)}/${action}` as const,
   deploy: () => "/deploy" as const,
   deployStatus: () => "/deploy-status" as const
 };
 
 export const SITE_DOMAIN_ACTIONS: readonly SiteDomainAction[] = ["primary", "verify"];
+export type SetBranchBody = { branch: string; version: string };
 export type AddDomainBody = { name: string };
 
 export const SITE_PERSON_ACTIONS: readonly SitePersonAction[] = ["disable", "enable", "password-reset", "invite"];
@@ -72,7 +82,7 @@ export type SaveRecordBody = { record: CmsRecord; expectedModifiedAt?: string };
 export type ImportRecordsBody = { rows: Array<Record<string, CmsRecordValue>>; onExisting?: "skip"; match?: string; downloadImages?: boolean };
 export type ImportPeopleBody = { people: SitePersonImport[] };
 export type InvitePeopleBody = { ids: string[] };
-export type PublishBody = { target?: import("./types.js").PublishTarget; collectionId?: string; reviewed?: import("./types.js").ReviewedRecord[] };
+export type PublishBody = { version?: string; target?: PublishTarget; collectionId?: string; reviewed?: ReviewedRecord[] };
 export type SetPublishStatusBody = { recordIds: string[]; publishStatus: Exclude<PublishStatus, "published"> };
 type AssetUploadMetadata = { fileName: string; contentType: string; size: number };
 export type UploadAssetBody = AssetUploadMetadata & { data: string };

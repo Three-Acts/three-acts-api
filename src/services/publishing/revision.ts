@@ -23,7 +23,7 @@ function unavailable(): never {
   throw new ApiError(503, "publication_unavailable", "Check the publication migration and the public verification origin for this site.");
 }
 
-/** The URL is server configuration. Never accept a destination from an editor or a status query. */
+/** The URL must come from server configuration or verified project domains. Never accept a destination from an editor or a status query. */
 export function verificationOrigin(raw: string | undefined): URL {
   if (!raw) unavailable();
   let url: URL;
@@ -73,8 +73,8 @@ export function buildRevision(marker: PublicationMarker): string {
   ])).digest("hex");
 }
 
-export async function deploymentRevision(requested: unknown): Promise<string> {
-  verificationOrigin(workspaceEnv("PUBLISH_VERIFY_ORIGIN"));
+export async function deploymentRevision(requested: unknown, address?: string): Promise<string> {
+  verificationOrigin(address ?? workspaceEnv("PUBLISH_VERIFY_ORIGIN"));
   const current = await publicationMarker();
   if (requested !== undefined && requested !== current.revision) {
     throw new ApiError(409, "publication_changed", "New content was published. Review the latest changes before rebuilding.");
@@ -123,11 +123,16 @@ export function samePublication(value: unknown, current: PublicationMarker): boo
 /** A READY build can still be waiting for aliases, rolled back, or stale. */
 export async function verifiedLiveSince(
   id: string | undefined, expected: string | undefined,
-  read = publicationMarker, live = getLiveDeploymentCreatedAt, fetchMarker = readLiveMarker
+  { address, read = publicationMarker, live = getLiveDeploymentCreatedAt, fetchMarker = readLiveMarker }: {
+    address?: string;
+    read?: typeof publicationMarker;
+    live?: typeof getLiveDeploymentCreatedAt;
+    fetchMarker?: typeof readLiveMarker;
+  } = {}
 ): Promise<string | undefined> {
   if (!id || !expected || !/^[a-f0-9]{64}$/.test(expected)) return undefined;
   try {
-    const origin = verificationOrigin(workspaceEnv("PUBLISH_VERIFY_ORIGIN"));
+    const origin = verificationOrigin(address ?? workspaceEnv("PUBLISH_VERIFY_ORIGIN"));
     const current = await read();
     if (buildRevision(current) !== expected) return undefined;
     const when = await live({ id, host: origin.hostname });
@@ -140,12 +145,12 @@ export async function verifiedLiveSince(
 }
 
 /** Settings opened outside a publish run must also confirm the current revision. */
-export async function currentPublicationLive(id: string | undefined): Promise<boolean> {
+export async function currentPublicationLive(id: string | undefined, address?: string): Promise<boolean> {
   if (!verifyDeployments()) return true;
   if (!id) return false;
   try {
     const current = await publicationMarker();
-    return Boolean(await verifiedLiveSince(id, buildRevision(current), async () => current));
+    return Boolean(await verifiedLiveSince(id, buildRevision(current), { address, read: async () => current }));
   } catch {
     return false;
   }
