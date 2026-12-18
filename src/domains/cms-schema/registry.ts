@@ -657,15 +657,19 @@ export const collectionRegistry: CmsCollection[] = [
         helpText: "Where page views are sent. None turns tracking off."
       },
       { key: "analyticsId", label: "Site ID", type: "text", helpText: "The ID the provider gives this site." },
-      { key: "analyticsConsent", label: "Open analytics preferences", type: "boolean", helpText: "Open analytics preferences for visitors who have not chosen yet. Analytics always waits for permission." },
+      { key: "analyticsPaused", label: "Pause analytics", type: "boolean", helpText: "Stop tracking after publishing. Keep the provider and ID for later." },
+      { key: "analyticsConsent", label: "Open consent preferences on first visit", type: "boolean", helpText: "Show the footer choices expanded until a visitor decides. Tracking always requires permission. Visitors can withdraw it in the footer." },
       { key: "twitterHandle", label: "Twitter handle", type: "text", helpText: "e.g. @threeacts" },
       { key: "locale", label: "Locale", type: "text", helpText: "e.g. en_US" },
       {
         key: "allowIndexing",
         label: "Allow search engine indexing",
         type: "boolean",
-        helpText: "Off adds noindex to every page and disallows crawling in robots.txt."
+        helpText: "Turn off to add noindex to every page and omit the sitemap and llms.txt. Crawlers can still read the noindex instruction."
       },
+      { key: "blockAiSearch", label: "Block AI search crawlers", type: "boolean", helpText: "Ask ChatGPT Search and Claude Search to skip this site in robots.txt. Other search engines keep their own settings." },
+      { key: "blockAiTraining", label: "Block AI training crawlers", type: "boolean", helpText: "Disallow GPTBot, ClaudeBot and Google-Extended in robots.txt. Google-Extended also controls some Gemini uses." },
+      { key: "hideLlmsTxt", label: "Disable llms.txt", type: "boolean", helpText: "Omit the public guide to indexable pages. This file helps AI tools discover content and does not enforce crawler access." },
       {
         key: "schemaMarkup",
         label: "Sitewide schema markup",

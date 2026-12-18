@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-09T20:29:28.098Z",
+  "generatedAt": "2026-12-18T09:28:01.697Z",
   "tables": {
     "articles": {
       "collectionId": "articles",
@@ -1218,17 +1218,17 @@
           "fieldType": "readonly",
           "fieldKey": "shopCustomerId"
         },
-        "payment_attempt_id": {
-          "type": "uuid",
-          "kind": "field",
-          "fieldType": "readonly",
-          "fieldKey": "paymentAttemptId"
-        },
         "shop_ownership_required": {
           "type": "boolean",
           "kind": "field",
           "fieldType": "boolean",
           "fieldKey": "shopOwnershipRequired"
+        },
+        "payment_attempt_id": {
+          "type": "uuid",
+          "kind": "field",
+          "fieldType": "readonly",
+          "fieldKey": "paymentAttemptId"
         },
         "customer_name": {
           "type": "text",
@@ -1985,6 +1985,12 @@
           "fieldType": "text",
           "fieldKey": "analyticsId"
         },
+        "analytics_paused": {
+          "type": "boolean",
+          "kind": "field",
+          "fieldType": "boolean",
+          "fieldKey": "analyticsPaused"
+        },
         "analytics_consent": {
           "type": "boolean",
           "kind": "field",
@@ -2008,6 +2014,24 @@
           "kind": "field",
           "fieldType": "boolean",
           "fieldKey": "allowIndexing"
+        },
+        "block_ai_search": {
+          "type": "boolean",
+          "kind": "field",
+          "fieldType": "boolean",
+          "fieldKey": "blockAiSearch"
+        },
+        "block_ai_training": {
+          "type": "boolean",
+          "kind": "field",
+          "fieldType": "boolean",
+          "fieldKey": "blockAiTraining"
+        },
+        "hide_llms_txt": {
+          "type": "boolean",
+          "kind": "field",
+          "fieldType": "boolean",
+          "fieldKey": "hideLlmsTxt"
         },
         "schema_markup": {
           "type": "text",

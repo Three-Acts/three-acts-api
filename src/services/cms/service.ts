@@ -55,14 +55,14 @@ import type { CmsBlobStore, PublicationQueues, StoredBlob } from "./store.js";
 /** How long a CDN may serve a content API answer outside workspaces: s-maxage=60 plus stale-while-revalidate=300. */
 const CONTENT_CACHE_WINDOW_MS = 360_000;
 
-const analyticsSettingFields = ["analyticsProvider", "analyticsId", "analyticsConsent"] as const;
+const analyticsSettingFields = ["analyticsProvider", "analyticsId", "analyticsConsent", "analyticsPaused"] as const;
 const analyticsSettingKeys = new Set<string>(analyticsSettingFields);
 
 export function siteSettingsAnalyticsDisabled(collectionId: string): boolean {
   return collectionId === "site-settings" && hasSiteFeatureConfiguration() && !siteFeatures().includes("analytics");
 }
 
-function withoutAnalyticsSettings(values: CmsRecord["values"]): CmsRecord["values"] {
+export function withoutAnalyticsSettings(values: CmsRecord["values"]): CmsRecord["values"] {
   const visible = { ...values };
   for (const key of analyticsSettingFields) delete visible[key];
   return visible;
@@ -247,7 +247,9 @@ export async function listPublishedRecords(
     records: live.records.map((record) => {
       // The public view is the published version, even if a draft is waiting.
       const published: CmsRecord = { ...record, publishStatus: "published" };
-      if (!analyticsDisabled) return published;
+      // Older site builds don't know the pause switch. Withhold the provider
+      // and its ID from them too, based only on this published snapshot.
+      if (!analyticsDisabled && !(collectionId === "site-settings" && published.values.analyticsPaused === true)) return published;
       return {
         ...published,
         values: withoutAnalyticsSettings(published.values),

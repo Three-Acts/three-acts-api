@@ -101,8 +101,11 @@ export type SiteSettings = {
   twitterHandle: string;
   locale: string;
   allowIndexing: boolean;
+  blockAiSearch?: boolean;
+  blockAiTraining?: boolean;
+  hideLlmsTxt?: boolean;
   schemaMarkup: unknown[];
-  /** Null when tracking is off (no provider, or no ID). */
+  /** Null when tracking is paused or the provider or ID is unavailable. */
   analytics: SiteAnalytics | null;
 };
 
@@ -110,7 +113,7 @@ export type SiteAnalytics = {
   provider: "plausible" | "ga4" | "fathom";
   /** The Plausible domain, GA4 measurement ID or Fathom site ID. */
   id: string;
-  /** Load the script only after the visitor accepts cookies. */
+  /** Open preferences on the first visit. Tracking always requires explicit consent. */
   waitForConsent: boolean;
 };
 

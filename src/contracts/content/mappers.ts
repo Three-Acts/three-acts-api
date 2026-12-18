@@ -236,7 +236,11 @@ const SITE_SETTINGS_FIELD = fieldMap([
   "twitterHandle",
   "locale",
   "allowIndexing",
+  "blockAiSearch",
+  "blockAiTraining",
+  "hideLlmsTxt",
   "schemaMarkup",
+  "analyticsPaused",
   "analyticsProvider",
   "analyticsId",
   "analyticsConsent"
@@ -245,6 +249,7 @@ const SITE_SETTINGS_FIELD = fieldMap([
 
 /** Tracking is on only with a known provider and an ID; anything else is off. */
 function readAnalytics(record: CmsRecord): SiteAnalytics | null {
+  if (readBoolean(record.values[SITE_SETTINGS_FIELD.analyticsPaused])) return null;
   const provider = readString(record.values[SITE_SETTINGS_FIELD.analyticsProvider]);
   if (!isAnalyticsProvider(provider)) return null;
   // An ID in the wrong shape turns analytics off rather than loading a script that records nothing.
@@ -264,6 +269,9 @@ export function toSiteSettings(record: CmsRecord): SiteSettings {
     twitterHandle: readString(record.values[SITE_SETTINGS_FIELD.twitterHandle]),
     locale: readString(record.values[SITE_SETTINGS_FIELD.locale]),
     allowIndexing: readBoolean(record.values[SITE_SETTINGS_FIELD.allowIndexing]),
+    blockAiSearch: readBoolean(record.values[SITE_SETTINGS_FIELD.blockAiSearch]),
+    blockAiTraining: readBoolean(record.values[SITE_SETTINGS_FIELD.blockAiTraining]),
+    hideLlmsTxt: readBoolean(record.values[SITE_SETTINGS_FIELD.hideLlmsTxt]),
     schemaMarkup: readSchemaMarkup(record.values[SITE_SETTINGS_FIELD.schemaMarkup]),
     analytics: readAnalytics(record)
   };
