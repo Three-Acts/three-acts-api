@@ -18,14 +18,21 @@ const rendering = new Set<string>();
 
 type Target = { collectionId: string; recordId: string };
 type Selection = { target?: Target; path?: string };
-type PreviewLabel = { label: string; kind: "page" | "cms"; publishStatus: CmsRecord["publishStatus"] };
+type PreviewLabel = { label: string; publishStatus: CmsRecord["publishStatus"] } & (
+  | { kind: "page" }
+  | { kind: "cms"; collectionId: string; collectionLabel: string }
+);
 
 function previewLabel(collection: CmsCollection, row: CmsRecord): PreviewLabel {
   const page = collection.id === "page-settings";
   const value = row.values[collection.titleField ?? "name"] || row.values.name || row.values.title;
   // Labels follow Source's record name, never the search result or social title.
   const label = typeof value === "string" ? value.trim().slice(0, 512) : "";
-  return { label: label || (page ? "Untitled page" : "Untitled"), kind: page ? "page" : "cms", publishStatus: row.publishStatus };
+  if (page) return { kind: "page", label: label || "Untitled page", publishStatus: row.publishStatus };
+  return {
+    kind: "cms", label: label || "Untitled", publishStatus: row.publishStatus,
+    collectionId: collection.id, collectionLabel: collection.label
+  };
 }
 
 function invalid(): never {

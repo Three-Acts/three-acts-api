@@ -194,12 +194,12 @@ test("preview names and statuses are resolved only from the scoped editorial sna
   const reply = (pageRecords: unknown[]) => respond(res => {
     res.end(JSON.stringify({ ...rendered, paths: ["/", "/blog/story", "/authors/alex", "/blog/hidden"], pageRecords }));
   });
-  reply([home, { ...story, label: "Wrong", publishStatus: "published" }, writer]);
+  reply([home, { ...story, label: "Wrong", collectionLabel: "Wrong collection", publishStatus: "published" }, writer]);
   const { data } = await (await preview()).json();
   assert.deepEqual(data.pages, [
     { path: "/", kind: "page", label: "Welcome", publishStatus: "published" },
-    { path: "/blog/story", kind: "cms", label: "From the coast", publishStatus: "draft" },
-    { path: "/authors/alex", kind: "cms", label: "Alex", publishStatus: "queued_to_publish" }
+    { path: "/blog/story", kind: "cms", collectionId: "articles", collectionLabel: "Articles", label: "From the coast", publishStatus: "draft" },
+    { path: "/authors/alex", kind: "cms", collectionId: "authors", collectionLabel: "Authors", label: "Alex", publishStatus: "queued_to_publish" }
   ]);
   assert.doesNotMatch(JSON.stringify(data), /Search title|Private draft|recordId|pageRecords/);
   for (const invalid of [[hidden], [home, home], [{ ...home, path: "/unknown" }], [{ ...home, collectionId: "orders" }]]) {
@@ -209,7 +209,7 @@ test("preview names and statuses are resolved only from the scoped editorial sna
   reply([hidden]);
   const targeted = await preview({ target: { collectionId: "articles", recordId: "hidden" } });
   assert.deepEqual((await targeted.json()).data.pages, [
-    { path: "/blog/hidden", kind: "cms", label: "Private draft", publishStatus: "not_published" }
+    { path: "/blog/hidden", kind: "cms", collectionId: "articles", collectionLabel: "Articles", label: "Private draft", publishStatus: "not_published" }
   ]);
 });
 
