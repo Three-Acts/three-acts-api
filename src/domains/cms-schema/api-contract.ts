@@ -19,6 +19,9 @@ import type { AssetUploadResult, CmsRecord, CmsRecordValue, ListRecordsOptions, 
  *   POST   /api/cms/collections/:collectionId/assets/:fieldKey    body UploadAssetBody    -> AssetUploadResult
  *   POST   /api/cms/collections/:collectionId/assets/:fieldKey    body PrepareAssetUploadBody -> PreparedAssetUpload
  *   POST   /api/cms/collections/:collectionId/status              body SetPublishStatusBody -> CmsRecord[]
+ *   GET    /api/cms/schedules                                     -> { schedules: PublicationSchedule[] }
+ *   GET    /api/cms/schedules?id=:id                              -> { items: ScheduledItem[] }
+ *   POST   /api/cms/schedules                body SchedulePublicationBody -> { schedules: PublicationSchedule[] }
  *   POST   /api/cms/publish                                       body PublishBody        -> { published: number }
  *   GET    /api/cms/people                                        -> SitePerson[]
  *   GET    /api/cms/people/:personId                              -> SitePerson
@@ -56,6 +59,8 @@ export const cmsApiPaths = {
     `/cms/collections/${encodeURIComponent(collectionId)}/assets/${encodeURIComponent(fieldKey)}` as const,
   status: (collectionId: string) => `/cms/collections/${encodeURIComponent(collectionId)}/status` as const,
   publish: () => "/cms/publish" as const,
+  schedules: () => "/cms/schedules" as const,
+  scheduleItems: (id: string) => `/cms/schedules?id=${encodeURIComponent(id)}` as const,
   people: () => "/cms/people" as const,
   person: (personId: string) => `/cms/people/${encodeURIComponent(personId)}` as const,
   personAction: (personId: string, action: SitePersonAction) => `/cms/people/${encodeURIComponent(personId)}/${action}` as const,
@@ -95,6 +100,18 @@ export type ImportRecordsBody = { rows: Array<Record<string, CmsRecordValue>>; o
 export type ImportPeopleBody = { people: SitePersonImport[] };
 export type InvitePeopleBody = { ids: string[] };
 export type PublishBody = { scope?: "selected"; version?: string; target?: PublishTarget; collectionId?: string; reviewed?: ReviewedRecord[] };
+export type SchedulePublication = { target: PublishTarget; version: string; scheduledAt: string; reviewed: ReviewedRecord[] };
+export type ScheduledItem = ReviewedRecord & { title: string; collectionLabel: string };
+export type SchedulePublicationBody = SchedulePublication | { cancel: string };
+/** Lists include the first reviewed item and the full count, even for a large selection. */
+export type PublicationSchedule = Omit<SchedulePublication, "version"> & {
+  id: string;
+  createdAt: string;
+  title: string;
+  itemCount: number;
+  status: "scheduled" | "running" | "deploying" | "published" | "failed" | "cancelled";
+  message?: string;
+};
 export type SetPublishStatusBody = { recordIds: string[]; publishStatus: Exclude<PublishStatus, "published"> };
 type AssetUploadMetadata = { fileName: string; contentType: string; size: number };
 export type UploadAssetBody = AssetUploadMetadata & { data: string };
