@@ -30,6 +30,6 @@ export default withApi(["GET", "POST"], async (request, response) => {
   } else if (verifyDeployments() && deployHookConfigured()) {
     revision = await deploymentRevision(body?.revision);
   }
-  const result = prepare ? { triggeredAt: new Date().toISOString() } : await triggerDeploy(target);
+  const result = prepare ? { triggeredAt: new Date().toISOString() } : await triggerDeploy(target, revision);
   ok(response, { ...result, ...(revision ? { revision } : {}) });
 }, "required");

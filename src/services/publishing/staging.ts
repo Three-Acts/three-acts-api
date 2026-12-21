@@ -1,11 +1,13 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { CmsError, type CmsRecord, type ReviewedRecord } from "../../domains/cms-schema/index.js";
+import { sharedStore } from "../cms/shared-store.js";
+import { siteCollectionRegistry } from "../cms/site-registry.js";
+import { CmsError, hasPublishWorkflow, type CmsCollection, type CmsRecord, type ReviewedRecord } from "../../domains/cms-schema/index.js";
 import { buildRecord } from "../cms/build-record.js";
 import { publicRedirects } from "../cms/redirects.js";
 import { listPublishedRecords, listRecords, validatedQueue } from "../cms/service.js";
 import { ApiError } from "../http.js";
 import { getServiceClient } from "../supabase.js";
-import { siteKey, workspaceEnv } from "../workspaces.js";
+import { sharedCms, siteKey, workspaceEnv } from "../workspaces.js";
 import { readRevision } from "./revision.js";
 
 // The entire response (including its JSON envelope) must fit in a single build request.
@@ -53,11 +55,26 @@ export async function stageReviewed(reviewed: ReviewedRecord[]): Promise<{ publi
   if (!Array.isArray(reviewed)) throw new CmsError("validation", "Review the current queue before staging.");
   if (reviewed.length > maxRows) tooLarge();
   const db = getServiceClient();
-  if (!db || !stagingConfigured()) unavailable();
+  if ((!db && !sharedCms()) || !stagingConfigured()) unavailable();
   const liveRevision = await readRevision();
   if (!liveRevision) unavailable();
   const { collections, queues, queued } = await validatedQueue(undefined, reviewed);
-  const snapshot: Snapshot = { site: siteKey(), revision: randomUUID(), collections: {}, redirects: [] };
+  const snapshot = await assemble(collections, queued, randomUUID());
+  if (sharedCms()) {
+    await sharedStore().stage(snapshot);
+  } else {
+    if (!db) unavailable();
+    const { error } = await db.rpc("cms_stage_reviewed", {
+      queues, live_revision: liveRevision, content: snapshot
+    }).abortSignal(AbortSignal.timeout(8000));
+    if (error?.code === "PT409") throw new CmsError("conflict", "The queue or published content changed. Review the current items again.");
+    if (error) unavailable();
+  }
+  return { published: reviewed.length, revision: snapshot.revision };
+}
+
+async function assemble(collections: CmsCollection[], queued: Map<string, CmsRecord[]>, revision: string) {
+  const snapshot: Snapshot = { site: siteKey(), revision, collections: {}, redirects: [] };
   let remaining = maxRows;
   let bytes = 0;
   for (const collection of collections) {
@@ -79,15 +96,24 @@ export async function stageReviewed(reviewed: ReviewedRecord[]): Promise<{ publi
   snapshot.redirects = publicRedirects(rules.records);
   if (Buffer.byteLength(JSON.stringify(snapshot)) > maxBytes) tooLarge();
 
-  const { error } = await db.rpc("cms_stage_reviewed", {
-    queues, live_revision: liveRevision, content: snapshot
-  }).abortSignal(AbortSignal.timeout(8000));
-  if (error?.code === "PT409") throw new CmsError("conflict", "The queue or published content changed. Review the current items again.");
-  if (error) unavailable();
-  return { published: reviewed.length, revision: snapshot.revision };
+  return snapshot;
 }
 
 export async function readStaging(): Promise<Snapshot> {
+  if (sharedCms()) {
+    const saved = await sharedStore().staging<Snapshot>();
+    if (saved) {
+      if (saved.site !== siteKey()) unavailable();
+      return saved;
+    }
+    // A first Git build must work on an empty site. Never infer staging
+    // approval from the current queue, even for a signed-in administrator.
+    const revision = await readRevision();
+    if (!revision) unavailable();
+    const snapshot = await assemble(siteCollectionRegistry().filter(hasPublishWorkflow), new Map(), revision);
+    if (revision !== await readRevision()) throw new CmsError("conflict", "Publication changed during the build.");
+    return snapshot;
+  }
   const db = getServiceClient();
   if (!db) unavailable();
   const { data, error } = await db.from("cms_staging_content").select("snapshot").eq("id", 1)

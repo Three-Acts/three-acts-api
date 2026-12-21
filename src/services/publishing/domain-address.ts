@@ -1,8 +1,9 @@
+import { updateCanonical } from "../agency/providers.js";
 import { forbidden, workspaceCapabilities, type Command } from "../../domains/agency/index.js";
 import { normalizeDomainName, type SitePublishing } from "../../domains/cms-schema/index.js";
 import { mutateAgency } from "../agency/service.js";
 import { ApiError } from "../http.js";
-import { currentAgency, currentSite, currentWorkspace, workspaceEnv } from "../workspaces.js";
+import { managedHosting, currentAgency, currentSite, currentWorkspace, workspaceEnv } from "../workspaces.js";
 import { verificationOrigin, verifyDeployments } from "./revision.js";
 import { primaryOrigin } from "./targets.js";
 import { getPublishing } from "./service.js";
@@ -43,11 +44,14 @@ export async function syncDomainAddress(actorId: string, info: SitePublishing, r
   const slug = currentSite()?.slug;
   const previous = settings.siteUrl;
   const retired = removed && previous === "https://" + removed && !info.domains.some(({ name }) => name === removed);
-  const next = primaryOrigin(info.domains) ?? (retired ? null : previous);
+  const host = managedHosting();
+  const next = primaryOrigin(info.domains) ?? (retired ? host?.productionUrl ?? null : previous);
   if (settings.directory === "agency" && key && slug && next !== previous) {
     try {
+      if (host && next) await updateCanonical(host, next);
       await mutateAgency(changeAddress, actorId, { key, slug, previous, next });
       settings.siteUrl = next;
+      if (host && next) settings.verificationOrigin = next;
     } catch {
       // A second attempt must re-read the current hosting configuration and permissions.
       settings.syncFailed = true;

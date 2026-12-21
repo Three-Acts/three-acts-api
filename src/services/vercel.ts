@@ -1,3 +1,4 @@
+import { deployGit } from "./agency/providers.js";
 /**
  * Vercel integration helpers for the CMS "Publish" flow.
  *
@@ -16,7 +17,7 @@
 
 import type { PublishTarget } from "../domains/cms-schema/index.js";
 import { ApiError } from "./http.js";
-import { workspaceEnv, workspacesEnabled } from "./workspaces.js";
+import { managedHosting, workspaceEnv, workspacesEnabled } from "./workspaces.js";
 
 export type DeploymentState =
   | "QUEUED"
@@ -97,7 +98,7 @@ export function vercelProject(target?: PublishTarget): { projectId: string } | n
 }
 
 /** Whether publishing can start a rebuild (a deploy hook is set). */
-export const deployHookConfigured = () => Boolean(workspaceEnv("VERCEL_DEPLOY_HOOK_URL"));
+export const deployHookConfigured = () => Boolean((managedHosting()?.state === "ready" && vercelProject()) || workspaceEnv("VERCEL_DEPLOY_HOOK_URL"));
 
 export type VercelFailure = { status: number; code?: string; message?: string };
 
@@ -175,10 +176,15 @@ async function fetchLatestProductionDeploymentId(projectId: string): Promise<str
   }
 }
 
-export async function triggerDeploy(target?: PublishTarget): Promise<DeployTriggerResult> {
+export async function triggerDeploy(target?: PublishTarget, revision?: string): Promise<DeployTriggerResult> {
   const hookUrl = hookFor(target);
   const triggeredAt = new Date().toISOString();
 
+  const host = managedHosting();
+  if (host?.state === "ready" && target) {
+    const jobId = await deployGit(host, target === "staging", revision);
+    return { triggered: true, state: "pending", jobId, triggeredAt };
+  }
   if (!hookUrl) {
     return {
       triggered: false,

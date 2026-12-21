@@ -133,7 +133,20 @@ export type AgencySettings = {
   clientsCanInvite: boolean;
 };
 
+/** Internal only. No credentials are stored in the directory. */
+export type SiteHosting = {
+  org: string; team: string; repo: string; visibility: "public" | "private";
+  repoId?: number; productionId?: string; stagingId?: string;
+  productionUrl?: string; stagingUrl?: string;
+  state: "working" | "failed" | "ready" | "reconcile";
+  pending?: { kind: "repoId" | "productionId" | "stagingId" | "productionBuild" | "stagingBuild"; token: string };
+  step: "repository" | "production" | "staging" | "deploy" | "complete";
+  lease?: string; expires?: number;
+  productionBuild?: string; stagingBuild?: string;
+};
+
 export type AgencyDocument = {
+  hosting?: Record<string, SiteHosting>;
   schema: 1;
   settings: AgencySettings;
   people: Person[];

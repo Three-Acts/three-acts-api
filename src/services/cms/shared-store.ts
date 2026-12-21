@@ -33,7 +33,9 @@ async function rpc<T>(operation: string, input: object = {}): Promise<T> {
   const key = process.env.AGENCY_SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) unavailable();
   const db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-  const { data, error } = await db.rpc(operation === "history" ? "source_history" : "source_cms", {
+  const procedure = operation === "history" ? "source_history" :
+    operation === "stage" || operation === "read_staging" ? "source_staging" : "source_cms";
+  const { data, error } = await db.rpc(procedure, {
     ws: workspace.key, website: site.slug, actor_id: editor?.id ?? null,
     session_nonce: editor?.sessionVersion ?? null, operation,
     input: { ...input, collections: site.collections ?? [] }
@@ -69,6 +71,16 @@ class SharedStore implements CmsDataStore {
   private read() {
     if (this.scope !== requestScope() || this.actor !== this.scope.editor?.id) unavailable();
     return this.snapshot ??= rpc<Snapshot>("read");
+  }
+
+  async stage(snapshot: { revision: string }) {
+    const { generation } = await this.read();
+    const saved = await rpc<string>("stage", { generation, snapshot });
+    if (saved !== snapshot.revision) conflict();
+  }
+
+  async staging<T>() {
+    return (await rpc<{ snapshot: T | null }>("read_staging")).snapshot;
   }
 
   private engine(state: Snapshot, collection: CmsCollection) {
@@ -182,7 +194,7 @@ class SharedStore implements CmsDataStore {
 
 const stores = new WeakMap<Scope, { actor?: string; store: SharedStore }>();
 
-export function sharedStore(): CmsDataStore {
+export function sharedStore() {
   const scope = requestScope();
   const actor = scope.editor?.id;
   const cached = stores.get(scope);

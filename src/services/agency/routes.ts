@@ -1,3 +1,5 @@
+import { availability, hostingView, provision } from "./provisioning.js";
+import { managedSites } from "./providers.js";
 import { removeSchemaEntry, siteSchema } from "./site-schema.js";
 import { randomBytes } from "node:crypto";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
@@ -192,10 +194,10 @@ function withSharing(view: WorkspaceView): WorkspaceView {
 }
 
 function workspaceDetailView(doc: AgencyDocument, personId: string, key: string) {
-  return withSharing(agencyWorkspace(doc, personId, key));
+  return hostingView(doc, personId, withSharing(agencyWorkspace(doc, personId, key)));
 }
 
-route("GET", "workspaces", async ({ doc, person }) => directoryView(doc, person.id).map(withSharing));
+route("GET", "workspaces", async ({ doc, person }) => directoryView(doc, person.id).map(view => hostingView(doc, person.id, withSharing(view))));
 route("POST", "workspaces", async (context) => {
   const { doc, result } = await run(context, createWorkspace, { name: context.body.name, slug: context.body.slug });
   return workspaceDetailView(doc, context.person.id, result.key);
@@ -264,7 +266,11 @@ route("PATCH", "workspaces/:key/projects/:projectKey", async (context) => {
 });
 route("GET", "workspaces/:key/projects/:projectKey/sharing", async ({ doc, person, params }) =>
   projectSharing(doc, person.id, params.key, params.projectKey));
+route("POST", "workspaces/:key/sites/availability", context => availability(context));
+route("POST", "workspaces/:key/sites/:siteSlug/provision", async context =>
+  workspaceDetailView(await provision(context, true), context.person.id, context.params.key));
 route("POST", "workspaces/:key/sites", async (context) => {
+  if (managedSites()) return workspaceDetailView(await provision(context), context.person.id, context.params.key);
   const { doc } = await run(context, createSite, {
     key: context.params.key,
     name: context.body.name,
