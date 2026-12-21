@@ -1,21 +1,20 @@
 import {
   conflict, forbidden, invalid, notFound, workspaceCapabilities, type Command
 } from "../../domains/agency/index.js";
-import { parseEditorialCollections, selectedEditorialCollections } from "../cms/site-registry.js";
+import { parseSharedCollections } from "../cms/site-registry.js";
 
 type Target = { key: string; siteSlug: string };
 type Schema = { version: number; collections: unknown[] };
 
 // A definition update may add collections and optional fields, or rename labels.
 // Removing or reinterpreting existing data needs a separately reviewed migration.
-function validateChange(previous: unknown[], next: unknown, explicit = false): asserts next is unknown[] {
+function validateChange(previous: unknown[], next: unknown): asserts next is unknown[] {
   if (!Array.isArray(next) || Buffer.byteLength(JSON.stringify(next)) > 65536) {
     throw invalid("collections", "Supply up to 64 KiB of collection definitions.");
   }
   try {
-    const parse = explicit ? selectedEditorialCollections : (items: unknown[]) => parseEditorialCollections(JSON.stringify(items));
-    const definitions = parse(next);
-    for (const existing of parse(previous)) {
+    const definitions = parseSharedCollections(JSON.stringify(next));
+    for (const existing of parseSharedCollections(JSON.stringify(previous))) {
       const collection = definitions.find(c => c.id === existing.id);
       if (!collection) throw new Error("Removing a collection requires a migration.");
       for (const field of existing.fields) {
@@ -42,7 +41,7 @@ export const siteSchema: Command<Target & { update?: { expectedVersion: unknown;
     const version = site.schemaVersion ?? 0;
     if (update) {
       if (update.expectedVersion !== version) throw conflict("schema_changed", "Reload the site schema before editing.");
-      validateChange(site.collections ?? [], update.collections, site.explicitCollections);
+      validateChange(site.collections ?? [], update.collections);
       site.collections = update.collections;
       site.schemaVersion = version + 1;
     }

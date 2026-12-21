@@ -22,10 +22,7 @@ The directory document is the atomic write interface for existing agency command
 
 ## Manage a schema through MCP
 
-New shared websites start with an empty CMS. Pages, media, redirects and site settings stay available. Earlier websites retain the built-in collections they already had. Dedicated backends are unchanged.
-
-On a new site, declare exactly the editorial collections it needs. A custom collection is visible even with zero records. You can also include built-in definitions by ID alone, for example `{"id":"faqs"}`. Other choices include `testimonials`, `authors`, `article-categories`, `clients` and `services`. Include both authors and article categories with `articles`, and both clients and services with `case-studies` or `composer-examples`. Include the targets of custom references. Omitted built-ins have empty public feeds for template builds and cannot be edited. Existing selections are additive.
-
+Every shared website starts with an empty CMS. Site creation writes directory metadata only. There are no starter collections, sample records or presets. Pages, media, redirects and site settings use independent system definitions. The CMS shows exactly the custom collections defined for the site, including collections with zero records. References must point to another definition in the same schema or to the collection itself. The editor and published content endpoints return HTTP 404 for undeclared collections.
 
 Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolute/path/to/tools/source-mcp/server.mjs` as a stdio server. Supply a signed-in Source session through a secret environment variable named `SOURCE_SESSION_TOKEN`. The default API origin is `https://api.threeacts.dev`. Set `SOURCE_API_ORIGIN` only for a trusted deployment. Renew expired sessions and never commit them.
 

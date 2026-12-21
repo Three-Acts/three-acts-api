@@ -25,30 +25,27 @@ async function request(path, method, body) {
 }
 
 server.registerTool("create_site", {
-  description: "Create a website with no editorial collections. Use update_site_schema to add collections.",
+  description: "Create an empty website in a workspace. No collections or records are created.",
   inputSchema: { ...site, name: z.string().min(1).max(80), projectKey: slug.optional() }
 }, ({ workspace, site, name, projectKey }) =>
   request(`/api/cms/agency/workspaces/${workspace}/sites`, "POST", { slug: site, name, projectKey }));
 
 server.registerTool("read_site_schema", {
-  description: "Read the version and declared editorial collections for a site you administer.",
+  description: "Read the version and custom editorial collections for a site you administer.",
   inputSchema: site, annotations: { readOnlyHint: true }
 }, args => request(path(args), "GET"));
 
 server.registerTool("update_site_schema", {
-  description: "Send the complete collection list after read_site_schema. New sites start empty. Select built-ins by id only and include their dependencies (articles needs authors and article-categories, case-studies and composer-examples need clients and services). Use custom- IDs for custom collections. Title and slug are automatic. Add optional fields or change labels. Existing fields cannot be removed or retyped.",
+  description: "Send the full custom collection list after read_site_schema. Use custom- IDs and reference only collections in this schema. Title and slug are automatic. Add optional fields or change labels. Existing fields cannot be removed or retyped.",
   inputSchema: {
     ...site, expectedVersion: z.number().int().nonnegative(),
-    collections: z.array(z.union([
-      z.strictObject({ id: z.enum(["articles", "authors", "article-categories", "faqs", "testimonials", "clients", "services", "case-studies", "composer-examples"]) }),
-      z.strictObject({
-        id: z.string(), label: z.string(), fields: z.array(z.strictObject({
-          key: z.string(), label: z.string(), type: z.enum(["text","textarea","datetime","number","boolean","reference"]),
-          required: z.boolean().optional(), format: z.literal("rich-text").optional(),
-          collectionId: z.string().optional(), cardinality: z.enum(["single","multiple"]).optional()
-        })).max(24)
-      })
-    ])).max(25)
+    collections: z.array(z.strictObject({
+      id: z.string().max(39).regex(/^custom-[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/), label: z.string(), fields: z.array(z.strictObject({
+        key: z.string(), label: z.string(), type: z.enum(["text","textarea","datetime","number","boolean","reference"]),
+        required: z.boolean().optional(), format: z.literal("rich-text").optional(),
+        collectionId: z.string().optional(), cardinality: z.enum(["single","multiple"]).optional()
+      })).max(24)
+    })).max(16)
   }
 }, args => request(path(args), "PATCH", { expectedVersion: args.expectedVersion, collections: args.collections }));
 
