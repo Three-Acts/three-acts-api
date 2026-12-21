@@ -2,6 +2,9 @@ do $$
 begin
   if has_function_privilege('anon','public.source_cms(text,text,text,text,text,jsonb)','execute')
     or has_function_privilege('authenticated','public.source_cms(text,text,text,text,text,jsonb)','execute')
+    or has_function_privilege('anon','public.source_history(text,text,text,text,text,jsonb)','execute')
+    or has_function_privilege('authenticated','public.source_history(text,text,text,text,text,jsonb)','execute')
+    or has_function_privilege('authenticated','public.source_schema_guard()','execute')
     or has_schema_privilege('service_role','source_private','usage') then
     raise exception 'Unexpected privileges';
   end if;
@@ -45,7 +48,24 @@ begin
   if x::text not like '%Draft secret%' then raise exception 'Missing private draft'; end if;
   x:=public.source_cms('two','main','owner',null,'read',args);
   if x->'records'<>'{}'::jsonb then raise exception 'Site collision'; end if;
-  perform public.source_cms('two','main','owner',null,'commit',cmd);
+  x:=public.source_cms('two','main','owner',null,'commit',cmd);
+  if not public.source_schema_guard() then raise exception 'Missing database guard'; end if;
+  begin
+    perform public.source_history('one','main','owner',null,'history',x);
+    raise exception 'Access to another site checkpoint';
+  exception when sqlstate 'PT404' then null; end;
+  begin
+    perform public.source_history('one','main',null,null,'history','{}');
+    raise exception 'Public checkpoint access';
+  exception when sqlstate 'PT403' then null; end;
+  begin
+    perform public.source_history('one','main','editor','ok','history','{}');
+    raise exception 'Editor checkpoint access';
+  exception when sqlstate 'PT403' then null; end;
+  begin
+    perform public.source_history('one','main','owner','stale','history','{}');
+    raise exception 'Stale session checkpoint access';
+  exception when sqlstate 'PT403' then null; end;
 end $$;
 reset role;
 update public.agency_documents set document=jsonb_set(document,'{workspaces,0,members}','[]') where id='agency';

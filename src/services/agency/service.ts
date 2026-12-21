@@ -53,6 +53,13 @@ function agencyStore(): AgencyStore {
   return store;
 }
 
+export async function requireSchemaGuard() {
+  const target = agencyStore();
+  if (!(target instanceof SupabaseAgencyStore) || !await target.schemaRemovalEnabled()) {
+    throw new ApiError(503, "schema_guard_required", "Install the shared schema removal guard first.");
+  }
+}
+
 export function agencyStoreKind(): AgencyStore["kind"] {
   return agencyStore().kind;
 }

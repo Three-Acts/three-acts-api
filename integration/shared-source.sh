@@ -18,5 +18,6 @@ run_query -f schema/migrations/20261212091000_request_limits.sql
 run_query -f integration/shared-fixture.sql
 run_query -f schema/shared/001_source.sql
 run_query -f schema/shared/002_directory_writes.sql
+run_query -f schema/shared/003_history_and_schema.sql
 run_query -f integration/shared-source.sql
 node --import tsx integration/shared-editor.mjs "$base"

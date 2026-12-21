@@ -23,17 +23,19 @@
   "dependencies": {
     "@aws-sdk/client-s3": "3.1187.0",
     "@aws-sdk/s3-request-presigner": "3.1187.0",
-    "@supabase/supabase-js": "^2.110.0"
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@supabase/supabase-js": "^2.110.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",
-    "eslint": "^9.39.1",
-    "globals": "^16.5.0",
-    "typescript": "^5.9.3",
-    "typescript-eslint": "^8.46.3",
     "@types/node": "^25.0.0",
     "@vercel/node": "^5.5.13",
-    "tsx": "^4.21.0"
+    "eslint": "^9.39.1",
+    "globals": "^16.5.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.46.3"
   },
   "overrides": {
     "@vercel/node": {

@@ -1,7 +1,7 @@
 import type { SaveRecordBody } from "../../../../../domains/cms-schema/index.js";
 import { ApiError, ok, readJsonBody, withApi } from "../../../../../services/http.js";
 import { requireCollectionAccess, requireSubmissionReader } from "../../../../../services/auth/operations.js";
-import { deleteRecord, getRecord, markSubmissionRead, saveRecord } from "../../../../../services/cms/service.js";
+import { assertInputFields, deleteRecord, getRecord, markSubmissionRead, saveRecord } from "../../../../../services/cms/service.js";
 import { journalWrite } from "../../../../../services/cms/journal-rebuild.js";
 
 const readStringParam = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
@@ -36,6 +36,10 @@ export default withApi(["GET", "PUT", "DELETE", "POST"], async (request, respons
   }
 
   if (request.method === "DELETE") {
+    if (request.query.expectedModifiedAt !== undefined &&
+      (await getRecord(collectionId, recordId)).modifiedAt !== request.query.expectedModifiedAt) {
+      throw new ApiError(409, "conflict", "Reload the item before deleting it.");
+    }
     ok(response, await journalWrite(request.query.journalDelivery, async (report) => {
       await deleteRecord(collectionId, recordId, report);
       return { deleted: true };
@@ -44,6 +48,7 @@ export default withApi(["GET", "PUT", "DELETE", "POST"], async (request, respons
   }
 
   const body = readJsonBody<SaveRecordBody>(request);
+  if (request.query.strictFields === "1") assertInputFields(collectionId, [body.record?.values]);
   if (!body.record) {
     throw new ApiError(400, "validation", "record is required.");
   }

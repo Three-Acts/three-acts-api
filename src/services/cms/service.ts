@@ -365,6 +365,21 @@ async function assertUniqueValues(collection: CmsCollection, candidates: Array<{
   validateUniqueFieldValues(collection, candidates, records);
 }
 
+/** Strict clients want a typo or a non-editable field to fail the whole request. */
+export function assertInputFields(collectionId: string, rows: unknown[]) {
+  const collection = getCollectionOrThrow(collectionId);
+  const disabled = siteSettingsAnalyticsDisabled(collectionId);
+  const fields = new Set(collection.fields.filter(f => !isReadOnlyField(f) && !(disabled && analyticsSettingKeys.has(f.key))).map(f => f.key));
+  for (const row of rows) {
+    if (!row || typeof row !== "object" || Array.isArray(row) || !Object.keys(row).length) {
+      throw new CmsError("validation", "Supply an object of field values.");
+    }
+    for (const key of Object.keys(row)) {
+      if (!fields.has(key)) throw new CmsError("validation", `Unknown or non-editable field: ${key}`);
+    }
+  }
+}
+
 export async function createRecord(collectionId: string, values?: Partial<Record<string, CmsRecordValue>>): Promise<CmsRecord> {
   const collection = assertCanCreate(assertWritable(getCollectionOrThrow(collectionId)));
   if (collection.id === "page-settings") await requirePageRoute(values?.pagePath);

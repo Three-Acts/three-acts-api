@@ -2,7 +2,7 @@ import type { CreateRecordBody, ListRecordsOptions } from "../../../../domains/c
 import { publishStatuses } from "../../../../domains/cms-schema/index.js";
 import { ApiError, ok, readJsonBody, withApi } from "../../../../services/http.js";
 import { requireCollectionAccess } from "../../../../services/auth/operations.js";
-import { createRecord, listRecords } from "../../../../services/cms/service.js";
+import { assertInputFields, createRecord, listRecords } from "../../../../services/cms/service.js";
 import { readPageRoutes } from "../../../../services/cms/page-routes.js";
 
 const readStringParam = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
@@ -74,5 +74,6 @@ export default withApi(["GET", "POST"], async (request, response) => {
   }
 
   const body = readJsonBody<CreateRecordBody>(request);
+  if (request.query.strictFields === "1") assertInputFields(collectionId, [body.values]);
   ok(response, await createRecord(collectionId, body.values));
 }, "required");

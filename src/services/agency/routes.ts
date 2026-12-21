@@ -1,4 +1,4 @@
-import { siteSchema } from "./site-schema.js";
+import { removeSchemaEntry, siteSchema } from "./site-schema.js";
 import { randomBytes } from "node:crypto";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import {
@@ -52,7 +52,7 @@ import { shopBindingForSite, shopFeatureConflict } from "../shop/project-binding
 import { requireUnboundShopSite } from "../shop/project-binding.js";
 import { agencyEnabled, sharedCms } from "../workspaces.js";
 import { EmailDeliveryError, sendInvitationEmail } from "./mailer.js";
-import { cmsOrigin, invitationUrl, mutateAgency, queryAgency, requireAgencyPerson, touchPerson } from "./service.js";
+import { cmsOrigin, invitationUrl, mutateAgency, queryAgency, requireAgencyPerson, requireSchemaGuard, touchPerson } from "./service.js";
 
 type Body = Record<string, unknown>;
 type Context = { doc: AgencyDocument; person: Person; params: Record<string, string>; body: Body; now: string };
@@ -283,6 +283,14 @@ route("PATCH", "workspaces/:key/sites/:siteSlug/schema", async (context) => {
   const { key, siteSlug } = context.params;
   const { expectedVersion, collections } = context.body;
   return (await run(context, siteSchema, { key, siteSlug, update: { expectedVersion, collections } })).result;
+});
+route("POST", "workspaces/:key/sites/:siteSlug/schema/remove", async (context) => {
+  if (!sharedCms()) throw new ApiError(404, "feature_disabled", "Shared CMS is disabled.");
+  const { key, siteSlug } = context.params;
+  const { expectedVersion, collectionId, fieldKey, kind, confirm } = context.body;
+  queryAgency(context.doc, siteSchema, context.person.id, { key, siteSlug });
+  await requireSchemaGuard();
+  return (await run(context, removeSchemaEntry, { key, siteSlug, expectedVersion, collectionId, fieldKey, kind, confirm })).result;
 });
 route("GET", "workspaces/:key/sites/:siteSlug/features", async ({ doc, person, params }) => {
   const { key, siteSlug } = params;
