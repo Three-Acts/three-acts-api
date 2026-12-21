@@ -108,9 +108,14 @@ export function siteDatabaseOrigin(workspaceKey: string, siteSlug: string, hoste
   if (Boolean(url) !== Boolean(key) || (hosted && !url)) throw new Error("invalid database configuration");
   if (!url) return undefined;
   const database = new URL(url);
+  // Neon Data API includes the database name before /rest/v1. Compare
+  // origins as before so one endpoint cannot be reused across sites.
+  const neonDefault = database.protocol === "https:" && !database.port &&
+    /^ep-[a-z0-9-]+\.apirest\.[a-z0-9.-]+\.neon\.tech$/.test(database.hostname) &&
+    database.pathname === "/neondb";
   if (
     (database.protocol !== "https:" && (hosted || database.protocol !== "http:")) ||
-    database.username || database.password || database.pathname !== "/" || database.search || database.hash
+    database.username || database.password || (database.pathname !== "/" && !neonDefault) || database.search || database.hash
   ) throw new Error("invalid database URL");
   return database.origin;
 }

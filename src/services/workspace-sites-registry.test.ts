@@ -5,6 +5,7 @@ import {
   currentSite,
   currentWorkspace,
   editorWorkspaces,
+  siteDatabaseOrigin,
   siteKey,
   withWorkspace,
   workspaceEnv
@@ -40,6 +41,25 @@ const sites = [
   { slug: "landing", name: "Campaign", siteUrl: "https://campaign.example.test" },
   { slug: "main", name: "Main website" }
 ];
+
+test("site URLs allow the default Neon Data API database and retain the endpoint identity", (t) => {
+  const host = "ep-example.apirest.c-1.eu-central-1.aws.neon.tech";
+  const origin = "https://" + host;
+  setEnv(t, {
+    WORKSPACE_TEST_CLIENT_SUPABASE_SERVICE_ROLE_KEY: "test-credential",
+    WORKSPACE_TEST_CLIENT_SUPABASE_URL: origin + "/neondb"
+  });
+  const resolve = () => siteDatabaseOrigin(client.slug, "main", true);
+  assert.equal(resolve(), origin);
+  for (const url of [
+    "https://example.org/neondb", origin + ".example.org/neondb", "http://" + host + "/neondb",
+    origin + "/another", origin + "/neondb/rest/v1", origin + "/neondb?x=1",
+    origin + "/neondb#fragment", "https://user@" + host + "/neondb", origin + ":8080/neondb"
+  ]) {
+    process.env.WORKSPACE_TEST_CLIENT_SUPABASE_URL = url;
+    assert.throws(resolve, /invalid database URL/);
+  }
+});
 
 test("flat workspace configuration preserves the main site's identity and metadata", (t) => {
   setEnv(t, { CMS_WORKSPACES: JSON.stringify([client]), VERCEL: undefined, VERCEL_ENV: undefined, NODE_ENV: "test" });

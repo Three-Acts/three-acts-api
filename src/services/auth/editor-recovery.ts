@@ -1,7 +1,8 @@
 import { findPerson, findPersonByEmail, type AgencyDocument, type Command } from "../../domains/agency/index.js";
 import { hashPassword } from "../../domains/auth/server/index.js";
 import { cmsOrigin, loadAgency, mutateAgency } from "../agency/service.js";
-import { escapeHtml, sendEmail } from "../email.js";
+import { escapeHtml } from "../email.js";
+import { sendEditorReset } from "./editor-mail.js";
 import { ApiError } from "../http.js";
 import { linkMatchesPassword, readAccountLink, signAccountLink } from "./account-links.js";
 import { getAuthSecret } from "./config.js";
@@ -25,7 +26,7 @@ export async function requestEditorReset(email: unknown): Promise<void> {
     const url = `${origin}/editor-password#token=${encodeURIComponent(token)}`;
     const note = "This link works once and expires in an hour. If you didn’t request it, ignore this email.";
     try {
-      await sendEmail({
+      await sendEditorReset({
         to: person.email,
         subject: "Reset your editor password",
         text: `Choose a new editor password: ${url}\n\n${note}`,
