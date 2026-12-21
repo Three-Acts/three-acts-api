@@ -178,12 +178,13 @@ export async function getPublishing(now = Date.now(), retired?: string): Promise
   return {
     connected: true,
     prepareDeployment: true,
+    ...(publication.homepageSource ? { homepageSource: publication.homepageSource } : {}),
     ...(publication.rebuildCanonical ? { rebuildCanonical: publication.rebuildCanonical } : {}),
     rebuild,
     stagingUrl: stagingUrl ?? (staging && !managedHosting() ? `https://${staging.name}` : null),
     destinations: { staging: stagingUrl, production: productionDestination(domains) },
     status: status === "live" && !live ? "none" : status,
-    lastPublish: live?.ready ? { at: new Date(live.ready).toISOString(), ...content } : null,
+    lastPublish: live?.ready && !publication.homepageSource ? { at: new Date(live.ready).toISOString(), ...content } : null,
     domains
   };
 }

@@ -108,6 +108,26 @@ test("the directory lists only workspaces a person can open, A–Z, with counts"
   assert.equal(JSON.stringify(directoryView(doc, P.hannah.id)).includes("nonce"), false);
 });
 
+test("only completed managed sites advertise the deployed homepage thumbnail", () => {
+  const doc = sample();
+  const site = cedar(doc).sites[0];
+  site.previewImageUrl = "https://images.example/original.jpg";
+  const read = () => directoryView(doc, P.hannah.id)[0].sites[0];
+  assert.equal(read().previewImageUrl, site.previewImageUrl);
+  const key = "cedar-house/" + site.slug;
+  doc.hosting = { [key]: {
+    org: "org", team: "team_secret", repo: site.slug, visibility: "private", state: "working", step: "deploy",
+    productionUrl: "https://cedar.vercel.app", stagingUrl: "https://cedar-staging.vercel.app"
+  } };
+  const binding = doc.hosting[key];
+  assert.equal(read().previewImageUrl, site.previewImageUrl);
+  binding.state = "ready";
+  assert.equal(read().previewImageUrl, "https://cedar.vercel.app/three-acts-thumbnail.jpg");
+  assert.doesNotMatch(JSON.stringify(read()), /team_secret|cedar-staging/);
+  binding.productionUrl = "https://cedar.vercel.app.example";
+  assert.equal(read().previewImageUrl, site.previewImageUrl);
+});
+
 test("team invitations respect roles, domains and duplicates", () => {
   const doc = sample();
   refused(doc, P.tom.id, inviteTeammate, { email: "new@studio.example", role: "editor" }, "forbidden");

@@ -583,6 +583,8 @@ export type SitePublishing = {
   };
   /** The current live revision still advertises a different canonical. */
   rebuildCanonical?: string;
+  /** Verified deployment is still showing the launch copy bundled with the website. */
+  homepageSource?: "launch";
   prepareDeployment?: boolean;
   localSchedule?: true;
   /** Only confirmed, independently deployable destinations. Never accept an address from the client. */
