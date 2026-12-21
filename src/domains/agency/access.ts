@@ -21,6 +21,8 @@ export type WorkspaceCapabilities = {
   manageSites: boolean;
   /** See and change members' roles, remove members. */
   manageMembers: boolean;
+  /** Supports restricting client editors at invitation and afterwards. */
+  editorAccess?: true;
   /** Invite people, resend and revoke invitations, see pending invitations. */
   invite: boolean;
   /** Change the name, address and logo. */
@@ -89,6 +91,7 @@ export function workspaceCapabilities(doc: AgencyDocument, personId: string, wor
     open: true,
     manageSites: admin,
     manageMembers: admin,
+    ...(admin && { editorAccess: true as const }),
     invite: admin && (onTeam || doc.settings.clientsCanInvite),
     editSettings: admin,
     delete: isAgencyAdmin(doc, personId)

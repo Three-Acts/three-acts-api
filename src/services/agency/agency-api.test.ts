@@ -537,7 +537,11 @@ test("invitations: links, accepting, resending and revoking", async (t) => {
   await useAgency(t);
 
   await t.test("a new person accepts once with a name and password and is signed in", async () => {
-    const sent = data<{ delivery: string; link?: string }>(await api("POST", "workspaces/cedar-house/invitations", hannah, { email: "marta@cedarhouse.example", role: "editor", access: { sites: ["journal"], projects: [] } }));
+    const path = "workspaces/cedar-house/invitations/scoped";
+    const workspace = data<WorkspaceView>(await api("GET", "workspaces/cedar-house", hannah));
+    assert.equal(workspace.capabilities.editorAccess, true);
+    refused(await api("POST", path, hannah, { email: "marta@cedarhouse.example", role: "editor" }), 422);
+    const sent = data<{ delivery: string; link?: string }>(await api("POST", path, hannah, { email: "marta@cedarhouse.example", role: "editor", access: { sites: ["journal"], projects: [] } }));
     assert.equal(sent.delivery, "link");
     const token = tokenFromLink(sent.link);
     const preview = data<{ account: string; joining: string; email: string }>(await call(invitation, { method: "POST", body: { token, action: "preview" } }));

@@ -316,10 +316,16 @@ route("DELETE", "workspaces/:key/sites/:siteSlug", async (context) => {
 
 // Workspace members ---------------------------------------------------------
 route("GET", "workspaces/:key/members", async ({ doc, person, params, now }) => membersView(doc, person.id, params.key, now));
-route("POST", "workspaces/:key/invitations", async (context) => {
+async function inviteWorkspaceMember(context: Context) {
   cmsOrigin();
   const { doc, result } = await run(context, inviteMember, { key: context.params.key, email: context.body.email, role: context.body.role, access: context.body.access });
   return sendNewInvitation(context, doc, result);
+}
+route("POST", "workspaces/:key/invitations", inviteWorkspaceMember);
+// A pre-upgrade deployment must never silently downgrade a scoped invitation to workspace-wide.
+route("POST", "workspaces/:key/invitations/scoped", async (context) => {
+  if (context.body.access == null) throw invalid("access", "Select the editor’s projects or sites.");
+  return inviteWorkspaceMember(context);
 });
 route("PATCH", "workspaces/:key/members/:personId/access", async (context) => {
   const { key, personId } = context.params;

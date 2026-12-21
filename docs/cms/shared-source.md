@@ -12,9 +12,9 @@ Use this mode for agency-managed editorial websites. A new site starts with CMS 
 
 ## Access model
 
-Agency owners and administrators can open every site. Workspace administrators can manage the workspace. Existing editor memberships grant the entire workspace unless explicitly restricted. For a client limited to specific websites, send the restriction **with the invitation** using the API. An unrestricted invitation grants the entire workspace on acceptance.
+Agency owners and administrators can open every site. Workspace administrators can manage the workspace. Existing editor memberships grant the entire workspace unless explicitly restricted. For clients limited to particular websites, select projects or sites in the invitation dialog in updated Source clients or send the restriction **with the invitation** using the API. An unrestricted invitation grants the entire workspace on acceptance.
 
-- `POST /api/cms/agency/workspaces/{key}/invitations` accepts an editor's email, role and optional `access` object.
+- `POST /api/cms/agency/workspaces/{key}/invitations` accepts an editor's email, role and optional `access` object. Use `POST /api/cms/agency/workspaces/{key}/invitations/scoped` for restricted editors. It requires a scope and fails on older deployments. Workspace administrators can detect support through `capabilities.editorAccess`.
 - `PATCH /api/cms/agency/workspaces/{key}/members/{personId}/access` replaces an editor's selection. Supply `{"access":{"projects":["campaign"],"sites":["news"]}}` to grant all current and future sites in that registered project plus one site. Two empty arrays grant no sites. Explicit `null` restores workspace access. Administrative roles always have their full scope.
 - Browser sessions never get privileged database credentials. Source verifies the signed session and filters its directory and activity. The server-only database function checks the current identity, session generation, membership and grants again. Browser database roles have no table or RPC access. The public projection includes published field values and redirect rules only.
 
