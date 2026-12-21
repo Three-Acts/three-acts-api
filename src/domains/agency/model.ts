@@ -56,8 +56,6 @@ export type Project = {
 export type Site = {
   /** Validated, operator-managed editorial definitions, never raw SQL. */
   collections?: unknown[];
-  /** Sites created before explicit selection retain their built-in editorial collections. */
-  explicitCollections?: true;
   schemaVersion?: number;
   /** Immutable. Part of the site's environment prefix, storage paths and CMS links. */
   slug: string;

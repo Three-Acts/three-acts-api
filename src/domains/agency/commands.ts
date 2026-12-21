@@ -516,7 +516,7 @@ export const renameProject: Command<{ key: unknown; projectKey: unknown; name: u
   return registered;
 };
 
-export type CreateSiteInput = { explicitCollections?: boolean; key: unknown; name: unknown; slug: unknown; siteUrl?: unknown; projectKey?: unknown };
+export type CreateSiteInput = { key: unknown; name: unknown; slug: unknown; siteUrl?: unknown; projectKey?: unknown };
 
 export const createSite: Command<CreateSiteInput, Site> = (doc, context, input) => {
   const workspace = workspaceFor(doc, context, input.key);
@@ -537,12 +537,7 @@ export const createSite: Command<CreateSiteInput, Site> = (doc, context, input) 
     throw conflict("address_taken", "A project already uses this address. Choose the project or another address.", "slug");
   }
   const siteUrl = requireWebsiteOrigin("siteUrl", input.siteUrl, Boolean(context.allowLocalHttp));
-  const site: Site = {
-    slug, name, features: [], createdAt: context.now,
-    ...(input.explicitCollections ? { explicitCollections: true } : {}),
-    ...(siteUrl ? { siteUrl } : {}),
-    ...(project ? { projectKey: project.key } : {})
-  };
+  const site: Site = { slug, name, features: [], ...(siteUrl ? { siteUrl } : {}), ...(project ? { projectKey: project.key } : {}), createdAt: context.now };
   workspace.sites.push(site);
   recordActivity(doc, context, { kind: "site_added", workspaceKey: workspace.key, siteSlug: slug });
   return site;

@@ -979,7 +979,7 @@ test("site schemas are site-scoped, versioned, additive and administrator manage
   assert.deepEqual(data(await api("GET", path, hannah)), { version: 1, collections: [courses] });
 });
 
-test("fresh shared sites opt into editorial collections independently and retain empty public template feeds", async t => {
+test("shared sites expose only their declared editorial schema and cannot select starter collections", async t => {
   await useAgency(t);
   setEnv(t, { SOURCE_SHARED_CMS: "1", AGENCY_SUPABASE_URL: "https://db.example.test", AGENCY_SUPABASE_SERVICE_ROLE_KEY: "fixture" });
   setDataStoreForTests(new FileDataStore({ dir: process.env.CMS_DATA_DIR! }));
@@ -992,11 +992,12 @@ test("fresh shared sites opt into editorial collections independently and retain
   data(await api("POST", root + "/sites", hannah, { name: "Sibling", slug: "sibling" }));
   const system = ["media-library", "redirect-rules", "site-settings", "page-settings"];
   assert.deepEqual(await listed("blank"), system);
-  assert.ok((await listed("journal")).includes("articles"));
+  assert.deepEqual(await listed("journal"), system);
   assert.deepEqual(await listed("sibling"), system);
-  for (const collectionId of ["articles", "authors", "article-categories", "faqs", "testimonials", "case-studies"]) {
+  const builtins = ["articles", "authors", "article-categories", "faqs", "testimonials", "clients", "services", "case-studies", "composer-examples"];
+  for (const collectionId of builtins) {
     const query = { collectionId };
-    assert.deepEqual(data(await call(readSiteContent, { ...scope, token: undefined, query })), { records: [], total: 0 });
+    refused(await call(readSiteContent, { ...scope, token: undefined, query }), 404, "not_found");
     refused(await call(createRecord, { ...scope, query }), 404);
     refused(await call(createRecord, { ...scope, query, method: "POST", body: { values: {} } }), 404);
   }
@@ -1006,16 +1007,17 @@ test("fresh shared sites opt into editorial collections independently and retain
   const change = (expectedVersion: number, definitions: unknown[]) =>
     api("PATCH", path, hannah, { expectedVersion, collections: definitions });
   const courses = { id: "custom-courses", label: "Courses", fields: [] };
-  const faqs = { id: "faqs" };
-  for (const invalid of [[{ id: "articles" }], [{ id: "orders" }], [faqs, faqs], [{ ...faqs, fields: [] }],
-    [{ ...courses, fields: [{ key: "writer", label: "Writer", type: "reference", collectionId: "authors" }] }]]) {
-    refused(await change(0, invalid), 422);
+  for (const id of [...builtins, "orders", "page-settings"]) {
+    refused(await change(0, [{ id }]), 422);
+    refused(await change(0, [{ id, label: "Preset", fields: [] }]), 422);
   }
+  const reference = { key: "writer", label: "Writer", type: "reference", collectionId: "authors" };
+  refused(await change(0, [{ ...courses, fields: [reference] }]), 422);
   data(await change(0, [courses]));
   assert.deepEqual(await listed("blank"), [...system, "custom-courses"]);
-  const journal = ["articles", "authors", "article-categories"].map(id => ({ id }));
-  data(await change(1, [courses, faqs, ...journal]));
-  assert.deepEqual(await listed("blank"), [...system, "articles", "authors", "article-categories", "faqs", "custom-courses"]);
+  const writers = { id: "custom-writers", label: "Writers", fields: [] };
+  data(await change(1, [{ ...courses, fields: [{ ...reference, collectionId: writers.id }] }, writers]));
+  assert.deepEqual(await listed("blank"), [...system, "custom-courses", "custom-writers"]);
   refused(await change(2, [courses]), 422);
   assert.deepEqual(await listed("sibling"), system);
 });

@@ -33,7 +33,6 @@ const doc = sampleAgency();
 const w = doc.workspaces.find(x => x.key === "cedar-house");
 const target = w.sites.find(x => x.slug === "journal");
 const collection = "custom-shows";
-target.explicitCollections = true;
 target.collections = [{ id: collection, label: "Shows", fields: [{ key: "tickets", label: "Tickets", type: "number" }] }];
 const person = SAMPLE_PEOPLE.daniel;
 w.members.find(m => m.personId === person.id).access = { projects: [], sites: ["journal"] };
@@ -53,7 +52,7 @@ await assert.rejects(run("main", true, () => assert.fail("sibling access")), { s
 const available = await edit(() => listCollections());
 assert.deepEqual(available.filter(c => !c.settingsView).map(c => [c.id, c.count]), [[collection, 0]]);
 await assert.rejects(edit(() => createRecord("authors", { name: "Unexpected" })), { code: "not_found" });
-assert.equal((await run("journal", false, () => listPublishedRecords("articles", {}))).total, 0);
+await assert.rejects(run("journal", false, () => listPublishedRecords("articles", {})), { code: "not_found" });
 const draft = await edit(() => createRecord(collection, { title: "Concert", slug: "concert", tickets: 42 }));
 assert.equal((await live()).total, 0);
 const [queued] = await edit(() => setPublishStatus(collection, [draft.id], "queued_to_publish"));

@@ -83,6 +83,15 @@ function extensionField(value: unknown, index: number, collectionId: string): Cm
 
 /** Operator-managed editorial collections. The same parser feeds runtime and SQL generation. */
 export function parseEditorialCollections(input: string): CmsCollection[] {
+  return parseCollections(input, collectionRegistry);
+}
+
+/** Shared sites can reference only collections declared in their own schema. */
+export function parseSharedCollections(input: string): CmsCollection[] {
+  return parseCollections(input, []);
+}
+
+function parseCollections(input: string, referenceTargets: CmsCollection[]): CmsCollection[] {
   const configured: unknown = JSON.parse(input);
   if (!Array.isArray(configured) || configured.length > 16) {
     throw new Error("CMS_EDITORIAL_COLLECTIONS must be an array of at most 16 collection definitions.");
@@ -129,62 +138,20 @@ export function parseEditorialCollections(input: string): CmsCollection[] {
     return collection;
   });
 
-  const editorialIds = new Set([...collectionRegistry, ...collections].filter(hasPublishWorkflow).map(({ id }) => id));
+  const editorialIds = new Set([...referenceTargets, ...collections].filter(hasPublishWorkflow).map(({ id }) => id));
   for (const { id, fields } of collections) {
     for (const field of fields) {
       if (field.type === "reference" && !editorialIds.has(field.collectionId)) {
-        throw new Error(`${id}.${field.key}.collectionId must name a built-in or declared editorial collection.`);
+        throw new Error(`${id}.${field.key}.collectionId must name an editorial collection available on this site.`);
       }
     }
   }
   return collections;
 }
 
-// Only these editorial definitions can be enabled by ID. Operational and settings
-// collections are managed separately and cannot be configured through a schema.
-const optionalIds = new Set([
-  "articles", "authors", "article-categories", "faqs", "testimonials",
-  "clients", "services", "case-studies", "composer-examples"
-]);
-
-/** Resolve a site's complete selection without adding unrelated starter collections. */
-export function selectedEditorialCollections(input: unknown[]): CmsCollection[] {
-  const selected = new Set<string>();
-  const custom: unknown[] = [];
-  for (const item of input) {
-    if (!item || typeof item !== "object" || !("id" in item) ||
-      typeof item.id !== "string" || !optionalIds.has(item.id)) {
-      custom.push(item);
-      continue;
-    }
-    const id = item.id;
-    if (selected.has(id) || Object.keys(item).length !== 1) {
-      throw new Error(`Select ${id} once using only its id.`);
-    }
-    selected.add(id);
-  }
-  const definitions = [
-    ...collectionRegistry.filter(({ id }) => selected.has(id)),
-    ...parseEditorialCollections(JSON.stringify(custom))
-  ];
-  for (const { id, fields } of definitions) {
-    for (const field of fields) {
-      const target = field.type === "reference" ? field.collectionId : "reference" in field ? field.reference?.collectionId : undefined;
-      if (target && (optionalIds.has(target) || id.startsWith("custom-")) &&
-        !definitions.some(definition => definition.id === target)) {
-        throw new Error(`Include ${target} in the site schema to use ${id}.`);
-      }
-    }
-  }
-  return definitions;
-}
-
-// The web template reads these feeds even before a site enables the corresponding editor.
-export function unselectedEditorialCollection(id: string): boolean {
-  return optionalIds.has(id) && !siteCollectionRegistry().some(collection => collection.id === id);
-}
-
-let cached: { input: string; explicit: boolean; registry: CmsCollection[] } | undefined;
+// Only the independent Pages, Assets and Settings screens use system definitions.
+const systemCollections = collectionRegistry.filter(collection => collection.settingsView);
+let cached: { input: string; shared: boolean; registry: CmsCollection[] } | undefined;
 
 function withFormOptions(registry: CmsCollection[]): CmsCollection[] {
   const options = formOptionsForSource();
@@ -198,16 +165,16 @@ function withFormOptions(registry: CmsCollection[]): CmsCollection[] {
 }
 
 export function siteCollectionRegistry(): CmsCollection[] {
-  const input = sharedCms() ? JSON.stringify(currentSite()?.collections ?? []) : workspaceEnv("CMS_EDITORIAL_COLLECTIONS");
+  const shared = sharedCms();
+  const input = shared ? JSON.stringify(currentSite()?.collections ?? []) : workspaceEnv("CMS_EDITORIAL_COLLECTIONS");
   if (input === undefined) return withFormOptions(collectionRegistry);
-  const explicit = sharedCms() && currentSite()?.explicitCollections === true;
-  if (cached?.input === input && cached.explicit === explicit) return withFormOptions(cached.registry);
+  if (cached?.input === input && cached.shared === shared) return shared ? cached.registry : withFormOptions(cached.registry);
   try {
-    const registry = explicit
-      ? [...collectionRegistry.filter(collection => collection.settingsView), ...selectedEditorialCollections(JSON.parse(input))]
+    const registry = shared
+      ? [...systemCollections, ...parseSharedCollections(input)]
       : [...collectionRegistry, ...parseEditorialCollections(input)];
-    cached = { input, explicit, registry };
-    return withFormOptions(registry);
+    cached = { input, shared, registry };
+    return shared ? registry : withFormOptions(registry);
   } catch {
     throw new ApiError(503, "collections_unconfigured", "Check the website's editorial collection configuration.");
   }

@@ -266,7 +266,6 @@ route("GET", "workspaces/:key/projects/:projectKey/sharing", async ({ doc, perso
   projectSharing(doc, person.id, params.key, params.projectKey));
 route("POST", "workspaces/:key/sites", async (context) => {
   const { doc } = await run(context, createSite, {
-    explicitCollections: sharedCms(),
     key: context.params.key,
     name: context.body.name,
     slug: context.body.slug,
