@@ -1,0 +1,54 @@
+# Three Acts Source
+
+The MCP server identifies itself as **Three Acts Source** with the ID `three_acts_source`. It uses the same Source session, workspace membership and site permissions as the editor. Keep unrelated MCP connections under their own IDs.
+
+## Connect
+
+Use Streamable HTTP at [the production MCP endpoint](https://api.threeacts.dev/api/mcp) with a signed Source CMS session as a bearer token. Each POST authenticates independently. For Codex, supply the session in the client environment and register the URL once.
+
+```sh
+codex mcp add three_acts_source --url https://api.threeacts.dev/api/mcp --bearer-token-env-var SOURCE_SESSION_TOKEN
+```
+
+Alternatively run the standalone stdio client with Node 24. Set `SOURCE_SESSION_TOKEN` in its secret environment. The stdio client uses the production API by default. Set `SOURCE_API_ORIGIN` only for a trusted HTTPS deployment or a loopback development API at `http://127.0.0.1`. Use one transport per connection.
+
+```sh
+npm ci --ignore-scripts --prefix tools/source-mcp
+node tools/source-mcp/server.mjs
+```
+
+Keep session tokens out of chat, arguments, source control and tool inputs. Renew expired sessions and restart the client. Use a scoped editor for content work. An agency owner can reach every workspace. Before sending invitations, changing access, deleting data, uploading files or publishing, obtain specific user authorization. The `confirm` input records intent. Server permissions apply independently.
+
+## Workflows
+
+Use immutable workspace keys and site slugs. Use `list_collections` to find writable field keys, settings views and queue counts. A new website has no custom collections. Follow the [schema example](../../docs/cms/shared-source.md) to define them.
+
+1. Read an item using `get_item`. For a partial edit send `update_item` with only changed fields and the exact previous `modifiedAt` under `expectedModifiedAt`. A conflict requires re-reading the item and reviewing the new values. Editorial edits preserve the previous live copy. Data collections, including media and redirects, take effect immediately.
+2. Import arrays of field maps. With `match`, updates use a unique field and commit one at a time. Check results before retrying a failed batch. Export pages use `nextOffset`. Exclude computed and read-only fields before reimporting. Prefer individual timestamp-checked edits when other people are editing.
+3. Add page metadata only for paths returned by the website manifest. Page tools edit Source metadata. The website repository owns the routes. Upload public assets as raw base64, without a data URL prefix. Direct storage uses a signed R2 PUT. The bridge accepts up to 4 MiB and direct storage up to 100 MiB. Hosted request limits apply to the entire encoded message. Use stdio for larger direct uploads.
+4. Set the status to `queued_to_publish`. Read `review_queue`, inspect the values and pass the exact returned `reviewed` list to `publish_site` for the same scope. Explicitly select a configured staging or production destination. Staging needs the full site queue. Pass the returned revision to `deploy_site` and poll `get_deployment_status` with the baseline and trigger time. A successful trigger alone does not verify the live build.
+5. On shared sites an administrator can read publication checkpoints and restore one item. The current schema and references must be compatible. Use the current timestamp for an existing item, or explicit null to recreate a deleted item with a new ID. Review and publish separately. Checkpoints exclude unpublished drafts, binary files and website code.
+
+## Tool directory
+
+| Area | Tools |
+| --- | --- |
+| Workspaces | `list_workspaces`, `get_workspace`, `create_workspace`, `update_workspace`, `delete_workspace` |
+| Projects | `list_projects`, `create_project`, `rename_project`, `get_project_sharing` |
+| Websites | `list_sites`, `create_site`, `delete_site`, `get_site_features`, `set_site_features` |
+| Schemas | `read_site_schema`, `update_site_schema`, `delete_collection`, `delete_field` |
+| Items | `list_collections`, `list_items`, `get_item`, `create_item`, `update_item`, `delete_item`, `import_items`, `export_items`, `set_item_status` |
+| Pages and SEO | `list_pages`, `create_page`, `update_page`, `delete_page`, `get_site_settings`, `create_site_settings`, `update_site_settings` |
+| Media | `list_assets`, `upload_asset`, `update_asset`, `replace_asset`, `delete_asset` |
+| Publication history | `list_versions`, `get_version`, `restore_item_version` |
+| Publishing | `get_publishing`, `review_queue`, `publish_site`, `prepare_deployment`, `deploy_site`, `get_deployment_status` |
+| Domains | `add_domain`, `verify_domain`, `set_primary_domain`, `reconcile_domain`, `remove_domain` |
+| Workspace access | `list_members`, `invite_editor`, `invite_workspace_member`, `restrict_editor`, `grant_workspace_access`, `set_member_role`, `remove_member` |
+| Agency team | `list_team`, `invite_teammate`, `update_teammate`, `remove_teammate`, `resend_invitation`, `revoke_invitation` |
+| Auth-enabled website accounts | `list_site_users`, `get_site_user`, `manage_site_user`, `delete_site_user`, `import_site_users`, `invite_site_users` |
+
+Use `invite_editor` for restricted access. `invite_workspace_member` grants the entire workspace. Invitation tools omit secret acceptance links. If delivery returns `link`, copy it in Source. Shared editorial sites support Source members. Customer account tools require a dedicated auth-enabled site.
+
+## Verification
+
+Run `npm --prefix tools/source-mcp test` for the tool contracts. Install root dependencies and put PostgreSQL utilities on PATH before running `bash integration/shared-source.sh`. It starts a disposable local database and drives both MCP transports through the real API. Storage and external hosting are simulated.

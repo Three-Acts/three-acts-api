@@ -3,8 +3,12 @@ import { execFileSync } from "node:child_process";
 import { sampleAgency, SAMPLE_PEOPLE } from "../src/domains/agency/sample.ts";
 import { signSessionToken } from "../src/domains/auth/server/index.ts";
 import { requireCmsAuth } from "../src/services/auth/sessions.ts";
-import { MemoryAgencyStore } from "../src/services/agency/store.ts";
-import { setAgencyStoreForTests } from "../src/services/agency/service.ts";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { dispatch } from "../src/http/dispatch.ts";
+import { connect } from "../tools/source-mcp/test-client.mjs";
+import { MemoryBlobStore } from "../src/services/cms/memory-store.ts";
+import { setBlobStoreForTests } from "../src/services/cms/resolve-store.ts";
 import { createRecord, listCollections, listPublishedRecords, publishQueued, saveRecord, setPublishStatus } from "../src/services/cms/service.ts";
 import { withWorkspace } from "../src/services/workspaces.ts";
 
@@ -14,15 +18,52 @@ const socket = process.argv[2];
 assert.match(socket, /^\/tmp\/source-shared\.[a-zA-Z0-9]+$/);
 function query(sql) {
   return execFileSync("psql", ["-X", "-qAt", "-h", socket, "-U", "fixture", "-v", "ON_ERROR_STOP=1", "postgres"],
-    { input: sql, encoding: "utf8" }).trim();
+    { input: sql, encoding: "utf8", stdio: "pipe" }).trim();
 }
 const literal = value => value == null ? "null" : "'" + String(value).replaceAll("'", "''") + "'";
+let rebuilds = 0;
+const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
-  assert.equal(String(url), "https://shared.invalid/rest/v1/rpc/source_cms");
+  const target = new URL(url);
+  if (target.origin === "https://api.vercel.com") {
+    if (target.pathname === "/v1/integrations/deploy/prj_fixture/rebuild") {
+      assert.equal(init.method, "POST");
+      rebuilds++;
+      return Response.json({ job: { id: "build-1" } });
+    }
+    assert.equal(init.headers.Authorization, "Bearer fixture-hosting");
+    if (target.pathname === "/v9/projects/prj_fixture/domains") return Response.json({ domains: [{ name: "journal.example.org", verified: true }] });
+    if (target.pathname === "/v6/domains/journal.example.org/config") return Response.json({ misconfigured: false });
+    if (target.pathname === "/v6/deployments") return Response.json({ deployments: [] });
+    if (target.pathname === "/v13/deployments/dpl_fixture") return Response.json({ readyState: "BUILDING", projectId: "prj_fixture" });
+    assert.fail(target.pathname);
+  }
+  assert.equal(target.origin, "https://shared.invalid");
+  const json = result => new Response(result, { headers: { "Content-Type": "application/json" } });
+  if (target.pathname === "/rest/v1/agency_documents") {
+    if (init.method === "GET") {
+      return json(query("select jsonb_agg(jsonb_build_object('version',version,'document',document)) from public.agency_documents where id='agency';"));
+    }
+    assert.equal(init.method, "PATCH");
+    const { version, document } = JSON.parse(init.body);
+    assert.equal(target.searchParams.get("version"), "eq." + (version - 1));
+    try {
+      return json(query("update public.agency_documents set document=" + literal(JSON.stringify(document)) +
+        ",version=" + literal(version) + " where id='agency' and version=" + literal(version - 1) +
+        " returning jsonb_build_array(jsonb_build_object('version',version));"));
+    } catch (e) {
+      if (!/Collection is not empty|Field still has values/.test(e.stderr)) throw e;
+      return Response.json({ code: "PT409", message: "Still in use" }, { status: 409 });
+    }
+  }
+  if (target.pathname === "/rest/v1/rpc/source_schema_guard") {
+    return json(query("set role service_role; select to_jsonb(public.source_schema_guard());"));
+  }
+  const method = target.pathname.split("/").at(-1);
+  assert.ok(["source_cms", "source_history"].includes(method));
   const { ws, website, actor_id, session_nonce, operation, input } = JSON.parse(init.body);
   const args = [ws, website, actor_id, session_nonce, operation, JSON.stringify(input)].map(literal);
-  const result = query("set role service_role; select public.source_cms(" + args.join(",") + ");");
-  return new Response(result, { headers: { "Content-Type": "application/json" } });
+  return json(query("set role service_role; select public." + method + "(" + args.join(",") + ");"));
 };
 
 Object.assign(process.env, {
@@ -37,7 +78,7 @@ target.collections = [{ id: collection, label: "Shows", fields: [{ key: "tickets
 const person = SAMPLE_PEOPLE.daniel;
 w.members.find(m => m.personId === person.id).access = { projects: [], sites: ["journal"] };
 query("update public.agency_documents set document=" + literal(JSON.stringify(doc)) + " where id='agency';");
-setAgencyStoreForTests(new MemoryAgencyStore(doc));
+setBlobStoreForTests(new MemoryBlobStore());
 const token = signSessionToken({ sub: person.id, email: person.email, name: person.name, scope: "cms", ttlSeconds: 600 }, process.env.AUTH_SECRET).token;
 const run = (site, editor, work) => {
   const req = { headers: { "x-workspace": w.key, "x-site": site, authorization: editor ? "Bearer " + token : undefined } };
@@ -63,3 +104,120 @@ await edit(() => saveRecord(collection, draft.id, { ...draft, publishStatus: "dr
 assert.equal((await live()).records[0].values.tickets, 42);
 assert.equal(query("select records->0->'values'->>'tickets' from source_private.checkpoints where workspace='cedar-house' and site='journal'"), "42");
 console.log("Passed authenticated create, queue, publish, private re-edit and checkpoint");
+
+// Drive the actual stdio server and API with real signed sessions. No live
+// provider, email delivery, deployment, or real website is involved.
+const api = createServer(dispatch);
+api.listen(0, "127.0.0.1");
+await once(api, "listening");
+const owner = SAMPLE_PEOPLE.ama;
+const adminToken = signSessionToken({ sub: owner.id, email: owner.email, name: owner.name, scope: "cms", ttlSeconds: 600 }, process.env.AUTH_SECRET).token;
+const editor = await connect(api, token);
+const admin = await connect(api, adminToken);
+const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+const endpoint = new URL("http://127.0.0.1:" + api.address().port + "/api/mcp");
+const remote = new Client({ name: "remote", version: "1" });
+try {
+  const scope = { workspace: w.key, site: "journal" };
+  const selection = { collectionId: collection, recordId: draft.id };
+  const call = client => async (name, args = {}, failure) => {
+    const result = await client.callTool({ name, arguments: { ...scope, ...args } });
+    const text = result.content[0].text;
+    assert.equal(result.isError, Boolean(failure), name + " " + text.slice(0, 300));
+    if (failure) assert.equal(JSON.parse(text).status, failure, name + " " + text.slice(0, 300));
+    return JSON.parse(text);
+  };
+  const init = { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" };
+  assert.equal((await originalFetch(endpoint, init)).status, 401);
+  assert.equal((await originalFetch(endpoint, { ...init, headers: { ...init.headers, Authorization: "Bearer expired" } })).status, 401);
+  assert.equal((await originalFetch(endpoint, { ...init, headers: { ...init.headers, Authorization: "Bearer " + token, Origin: "https://unknown.invalid" } })).status, 403);
+  await remote.connect(new StreamableHTTPClientTransport(endpoint, { fetch: originalFetch, requestInit: { headers: { Authorization: "Bearer " + token } } }));
+  const catalog = (await remote.listTools()).tools;
+  assert.deepEqual(catalog.map(t => t.name), (await editor.listTools()).tools.map(t => t.name));
+  console.log("Hosted and stdio catalogs match:", catalog.length, "tools");
+  const asRemote = call(remote);
+  await asRemote("list_versions", {}, 403);
+  await asRemote("get_item", { ...selection, site: "main" }, 403);
+  assert.equal((await asRemote("get_item", selection)).values.tickets, 7);
+  const asEditor = call(editor);
+  const asAdmin = call(admin);
+  await asEditor("list_items", { collectionId: collection, site: "main" }, 403);
+  await asEditor("list_versions", {}, 403);
+  const before = await asEditor("get_item", selection);
+  const patch = { ...selection, expectedModifiedAt: before.modifiedAt, values: { tickets: 10 } };
+  await asEditor("update_item", { ...patch, values: { ticketTypo: 10 } }, 400);
+  const changed = await asRemote("update_item", patch);
+  assert.equal(changed.values.title, "Concert");
+  assert.equal(changed.values.tickets, 10);
+  await asEditor("update_item", patch, 409);
+  await asEditor("delete_item", { ...selection, expectedModifiedAt: before.modifiedAt, confirm: true }, 409);
+  assert.equal((await live()).records[0].values.tickets, 42);
+  await asEditor("set_item_status", { collectionId: collection, recordIds: [draft.id], publishStatus: "queued_to_publish", confirm: true });
+  const { reviewed } = await asEditor("review_queue");
+  assert.equal(reviewed.length, 1);
+  await asAdmin("publish_site", { reviewed, target: "production", confirm: true }, 409);
+  assert.equal(rebuilds, 0);
+  Object.assign(process.env, {
+    WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_VERCEL_PROJECT_ID: "prj_fixture",
+    WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_VERCEL_TOKEN: "fixture-hosting",
+    WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_VERCEL_DEPLOY_HOOK_URL: "https://api.vercel.com/v1/integrations/deploy/prj_fixture/rebuild"
+  });
+  const production = { target: "production", confirm: true };
+  await asAdmin("publish_site", { ...production, reviewed: [{ ...reviewed[0], modifiedAt: before.modifiedAt }] }, 409);
+  const second = await asAdmin("publish_site", { ...production, reviewed });
+  assert.equal(second.published, 1);
+  assert.equal(rebuilds, 0);
+  assert.equal((await asAdmin("deploy_site", { ...production, revision: second.revision })).triggered, true);
+  assert.equal(rebuilds, 1);
+  assert.equal((await asAdmin("get_deployment_status", { target: "production", id: "dpl_fixture" })).state, "BUILDING");
+  assert.equal((await live()).records[0].values.tickets, 10);
+  const versions = await asAdmin("list_versions", { limit: 1, offset: 1 });
+  assert.equal(versions.versions[0].revision, release.revision);
+  assert.equal((await asAdmin("get_version", { revision: second.revision, ...selection })).records[0].values.tickets, 10);
+  const restore = { ...selection, revision: release.revision, confirm: true };
+  await asAdmin("restore_item_version", { ...restore, expectedModifiedAt: before.modifiedAt }, 409);
+  const current = await asAdmin("get_item", selection);
+  const restored = await asAdmin("restore_item_version", { ...restore, expectedModifiedAt: current.modifiedAt });
+  assert.equal(restored.values.tickets, 42);
+  assert.equal(restored.publishStatus, "draft");
+  assert.equal((await live()).records[0].values.tickets, 10);
+  const batch = { collectionId: collection, rows: [{ title: "Another", slug: "another", tickets: 0 }], confirm: true };
+  const [created] = await asEditor("import_items", batch);
+  assert.equal((await asEditor("export_items", { collectionId: collection, limit: 1 })).nextOffset, 1);
+  await asEditor("delete_item", { collectionId: collection, recordId: created.id, expectedModifiedAt: created.modifiedAt, confirm: true });
+  const settings = await asEditor("create_site_settings", { values: { siteName: "Example" } });
+  assert.equal((await asEditor("get_site_settings")).id, settings.id);
+  const asset = await asAdmin("upload_asset", { fileName: "a.csv", assetName: "A", contentType: "text/csv", data: "YQ==", confirm: true });
+  assert.equal(asset.values.fileSize, 1);
+  assert.equal((await asAdmin("list_assets")).records[0].id, asset.id);
+  await asAdmin("delete_asset", { recordId: asset.id, expectedModifiedAt: asset.modifiedAt, confirm: true });
+
+  const blocked = { collectionId: collection, expectedVersion: 0, confirm: true };
+  await asEditor("delete_collection", blocked, 403);
+  await asAdmin("delete_collection", blocked, 409);
+  await asAdmin("delete_field", { ...blocked, fieldKey: "tickets" }, 409);
+  const schema = await asAdmin("read_site_schema");
+  assert.equal(schema.version, 0);
+  const extra = { id: "custom-empty", label: "Empty", fields: [{ key: "note", label: "Note", type: "text" }] };
+  await asAdmin("update_site_schema", { expectedVersion: 0, collections: [...schema.collections, extra] });
+  await asAdmin("delete_field", { ...blocked, fieldKey: "note", collectionId: extra.id }, 409);
+  const removed = await asAdmin("delete_field", { ...blocked, fieldKey: "note", collectionId: extra.id, expectedVersion: 1 });
+  assert.deepEqual(removed.collections[1].fields, []);
+  const final = await asAdmin("delete_collection", { ...blocked, collectionId: extra.id, expectedVersion: 2 });
+  assert.deepEqual(final.collections, schema.collections);
+  assert.equal(final.version, 3);
+  const referencing = { ...extra, fields: [{ key: "show", label: "Show", type: "reference", collectionId: collection }] };
+  await asAdmin("update_site_schema", { expectedVersion: 3, collections: [...schema.collections, referencing] });
+  await asAdmin("delete_collection", { ...blocked, expectedVersion: 4 }, 409);
+  await asAdmin("delete_field", { ...blocked, fieldKey: "title", expectedVersion: 4 }, 404);
+  await asAdmin("delete_item", { ...selection, expectedModifiedAt: restored.modifiedAt, confirm: true });
+  const recreated = await asAdmin("restore_item_version", { ...restore, expectedModifiedAt: null });
+  assert.notEqual(recreated.id, draft.id);
+  assert.equal(recreated.values.tickets, 42);
+  assert.equal((await live()).total, 0);
+  console.log("Passed real MCP → HTTP → SQL edits, history, media, isolation, conflicts and guarded schema changes");
+} finally {
+  await Promise.all([admin.close(), editor.close(), remote.close()]);
+  api.close();
+}

@@ -1,4 +1,4 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { type IncomingMessage, ServerResponse } from "node:http";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import legacyHealth from "../services/enquiry/legacy-health.js";
 import { error as sendError } from "./response.js";
@@ -10,6 +10,7 @@ const routes = {
   "/api/health": () => import("../routes/health.js"),
   "/api/platform-health": () => import("../routes/health.js"),
   "/api/enquiries": () => import("../routes/enquiries.js"),
+  "/api/mcp": () => import("../routes/mcp.js"),
   "/api/meta": () => import("../routes/meta.js"),
   "/api/deploy": () => import("../routes/deploy.js"),
   "/api/deploy-status": () => import("../routes/deploy-status.js"),
@@ -40,6 +41,7 @@ const routes = {
     import("../routes/cms/collections/[collectionId]/assets/[fieldKey].js"),
   "/api/cms/collections/[collectionId]/status": () => import("../routes/cms/collections/[collectionId]/status.js"),
   "/api/cms/preview": () => import("../routes/cms/preview.js"),
+  "/api/cms/history": () => import("../routes/cms/history.js"),
   "/api/cms/publish": () => import("../routes/cms/publish.js"),
   "/api/cms/local-release": () => import("../routes/cms/local-release.js"),
   "/api/cms/publishing": () => import("../routes/cms/publishing.js"),
@@ -270,4 +272,26 @@ export async function dispatch(incoming: IncomingMessage, outgoing: ServerRespon
     console.error(error);
     sendError(response, 500, "internal_server_error", "Unexpected API error.");
   }
+}
+
+/** Run a hosted MCP tool through the same authenticated management routes as
+ * stdio. Never resolve a caller-provided Host header or forward a session to
+ * another deployment. Only JSON management endpoints are reachable here. */
+export async function invokeManagement(url: URL, init: RequestInit): Promise<Response> {
+  const match = matchRoute(url.pathname);
+  if (!match || !/^\/api\/(cms\/|deploy(?:-status)?$)/.test(url.pathname)) throw new Error("Invalid management route.");
+  const request = {
+    method: init.method, url: url.pathname + url.search, headers: Object.fromEntries(new Headers(init.headers)),
+    query: Object.assign(queryFor(url.searchParams), match.params),
+    body: typeof init.body === "string" ? JSON.parse(init.body) : undefined
+  } as VercelRequest;
+  const response = responseFor(new ServerResponse(request));
+  let result: unknown;
+  response.json = (data: unknown) => {
+    result = data;
+    return response;
+  };
+  const route = await match.load();
+  await route.default(request, response);
+  return Response.json(result, { status: response.statusCode });
 }

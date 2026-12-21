@@ -33,16 +33,21 @@ async function rpc<T>(operation: string, input: object = {}): Promise<T> {
   const key = process.env.AGENCY_SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) unavailable();
   const db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-  const { data, error } = await db.rpc("source_cms", {
+  const { data, error } = await db.rpc(operation === "history" ? "source_history" : "source_cms", {
     ws: workspace.key, website: site.slug, actor_id: editor?.id ?? null,
     session_nonce: editor?.sessionVersion ?? null, operation,
     input: { ...input, collections: site.collections ?? [] }
   }).abortSignal(AbortSignal.timeout(8000));
+  if (error?.code === "PT404") throw new ApiError(404, "not_found", "Site or version unavailable.");
   if (error?.code === "PT409") conflict();
   if (error?.code === "PT403") throw new ApiError(403, "forbidden", "Site access was revoked.");
   if (error?.code === "PT413") throw new ApiError(413, "site_full", "The shared site reached its content limit.");
   if (error || data == null) unavailable();
   return data;
+}
+
+export function sharedHistory(input: { revision?: string; collectionId?: string; recordId?: string; limit: number; offset: number }) {
+  return rpc<{ versions?: unknown[]; collections?: unknown[]; records?: { collection: string; id: string; values: CmsRecord["values"] }[] }>("history", input);
 }
 
 export async function sharedRevision() {

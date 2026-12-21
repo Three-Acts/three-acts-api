@@ -1,11 +1,11 @@
 # One Supabase project for editorial sites
 
-Use this mode for agency-managed editorial websites. A new site starts with CMS content and can also use analytics. Keep sites with accounts, transactions, forms, scheduled operations or staging on the dedicated backend. This switch applies to an entire API deployment. Do not enable it on a mixed deployment. R2 storage, private file access, website builds and domain configuration remain separate.
+Use this mode for agency-managed editorial websites. A new site starts empty and can also use analytics. Keep sites with accounts, transactions, forms, scheduled operations or staging on the dedicated backend. This switch applies to an entire API deployment. Do not enable it on a mixed deployment. R2 storage, private file access, website builds and domain configuration remain separate.
 
 ## Install once
 
 1. In a fresh Supabase project install `schema/agency/agency-documents.sql` and `schema/migrations/20261212091000_request_limits.sql`. Grant the API role `select, insert, update` on `public.agency_documents`. Existing agency stores keep their directory and version.
-2. Apply `schema/shared/001_source.sql` once for a new database. For an existing installation of the original shared schema, apply only `schema/shared/002_directory_writes.sql` to update the directory trigger for hosted PostgREST. It creates a private schema and projects the existing agency directory into relational tables. Do not install dedicated website migrations here.
+2. Apply `schema/shared/001_source.sql` once for a new database. For an existing installation of the original shared schema, apply `schema/shared/002_directory_writes.sql` to update the directory trigger for hosted PostgREST. It creates a private schema and projects the existing agency directory into relational tables. On all shared installations apply `schema/shared/003_history_and_schema.sql` once to enable administrator history and safe schema removal. It preserves existing content. Do not install dedicated website migrations here.
 3. Back up the current directory and every existing website. Freeze changes before copying. This migration provisions empty sites. It does **not** import records from separate site databases. For populated sites, convert working and live values, preserve IDs, references, media paths and publication state, and reconcile counts and revisions before switching. Keep the old deployment available until verification.
 4. Set `SOURCE_SHARED_CMS=1`, `AGENCY_SUPABASE_URL` and `AGENCY_SUPABASE_SERVICE_ROLE_KEY` on the API. Use a server-only Supabase secret. Keep the usual authentication, owner, origins and R2 settings. A first-ever owner still needs the [agency bootstrap](client-workspaces.md). Never put these secrets in Vite or client code.
 5. Sign in, create a site in Source, open it and test a private draft. Check `GET /api/site/readiness` with the site's immutable `X-Workspace` and `X-Site` values. Verify public reads separately. For rollback after writes, reconcile changes before restoring a previous deployment. Switching the flag alone does not copy data back.
@@ -21,6 +21,8 @@ Agency owners and administrators can open every site. Workspace administrators c
 The directory document is the atomic write interface for existing agency commands. A trigger maintains structured people, workspace, project, website, role and grant tables in the same transaction. Never edit the projection directly. Site retirement deactivates its records. Changing a workspace address preserves its key. Public media URLs remain public, including files linked to drafts.
 
 ## Manage a schema through MCP
+
+See [Three Acts Source](../../tools/source-mcp/README.md) for the hosted connection and tool directory.
 
 Every shared website starts with an empty CMS. Site creation writes directory metadata only. There are no starter collections, sample records or presets. Pages, media, redirects and site settings use independent system definitions. The CMS shows exactly the custom collections defined for the site, including collections with zero records. References must point to another definition in the same schema or to the collection itself. The editor and published content endpoints return HTTP 404 for undeclared collections.
 
@@ -44,13 +46,13 @@ Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolut
 }
 ```
 
-3. Choose **Refresh collections** in the empty CMS or reload the editor. Title and slug are automatic for custom collections. Add optional fields and change labels in place. Removing a field or collection, changing types, or requiring a new field in an existing collection requires a reviewed migration. The API validates up to 16 custom collections with 24 custom fields each. The equivalent HTTP path is `GET` or `PATCH /api/cms/agency/workspaces/{key}/sites/{slug}/schema`.
+3. Choose **Refresh collections** in the empty CMS or reload the editor. Title and slug are automatic for custom collections. Add optional fields and change labels in place. Use `delete_field` or `delete_collection` with the latest version and explicit confirmation. The API rejects referenced or populated collections and fields with draft or live data, including false and zero. Changing types or adding required fields still requires a migration. The API validates up to 16 custom collections with 24 custom fields each. The equivalent HTTP path is `GET` or `PATCH /api/cms/agency/workspaces/{key}/sites/{slug}/schema`.
 4. Use `restrict_editor` with `workspace`, `personId`, `projects` and `sites` to restrict an existing editor. This tool cannot make someone an administrator.
 
 ## Consistency and history
 
 Each CMS record has a workspace, site, collection, ID and JSONB payload. A request reads one bounded snapshot for collection queries and cross-collection validation. A commit writes only changed rows if the site generation still matches. Refresh and retry HTTP 409 after a concurrent edit. The initial adapter supports up to 3,000 records and 8 MiB of combined JSON payload and file queue per site. Plan database-side pagination before onboarding larger sites.
 
-A reviewed publication saves a private checkpoint of live values, redirects and custom collection definitions atomically with the new site revision. These are text and structured content snapshots. They exclude binary assets, deployments, credentials, drafts and transaction data. Monitor storage because each publication retains a snapshot. There is no automatic restore, retention job or editor-facing undo. To recover a record, review its historical fields against the current schema and related records, save the desired fields as a draft through the normal editor, review and publish. Maintain separate database and asset backups.
+A reviewed publication saves a private checkpoint of live values, redirects and custom collection definitions atomically with the new site revision. These are text and structured content snapshots. They exclude binary assets, deployments, credentials, drafts and transaction data. Monitor storage because each publication retains a snapshot. Administrators can use `list_versions`, `get_version` and `restore_item_version` through MCP or `GET` and `POST /api/cms/history`. Restore validates one editorial item and leaves the live copy untouched. Recreating a deleted item issues a new ID. Review references before publishing. There is no whole-site undo, retention job or draft history. Maintain separate database and asset backups.
 
 Run `bash integration/shared-source.sh` against a disposable local PostgreSQL installation and `npm --prefix tools/source-mcp test` for the stdio contract. The main API test suite covers scope changes, invitations and collection validation.

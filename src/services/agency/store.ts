@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import type { AgencyDocument } from "../../domains/agency/index.js";
+import { conflict, type AgencyDocument } from "../../domains/agency/index.js";
 
 export type StoredAgency = { doc: AgencyDocument; version: number };
 
@@ -93,6 +93,11 @@ export class SupabaseAgencyStore implements AgencyStore {
     this.client = createClient(url, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
   }
 
+  async schemaRemovalEnabled() {
+    const { data, error } = await this.client.rpc("source_schema_guard").abortSignal(AbortSignal.timeout(4000));
+    return !error && data === true;
+  }
+
   async read(): Promise<StoredAgency | null> {
     const { data, error } = await this.client.from("agency_documents").select("version, document").eq("id", ROW_ID).abortSignal(AbortSignal.timeout(4000)).maybeSingle();
     if (error) throw new Error(`Agency store read failed: ${error.message}`);
@@ -114,6 +119,9 @@ export class SupabaseAgencyStore implements AgencyStore {
       .eq("id", ROW_ID)
       .eq("version", expected)
       .select("version");
+    if (error?.code === "PT409") {
+      throw conflict("schema_in_use", "Empty the collection or clear all draft and live field values before removal.");
+    }
     if (error) throw new Error(`Agency store write failed: ${error.message}`);
     return data?.length ? version : null;
   }
