@@ -1,3 +1,5 @@
+import { checkLink } from "../agency/providers.js";
+import { managedHosting } from "../workspaces.js";
 import {
   CmsError,
   dnsRecords,
@@ -121,6 +123,8 @@ const links = (domains: VercelProjectDomain[], now: number) =>
 
 async function stagingAddress(): Promise<string | null> {
   const project = vercelProject("staging");
+  const host = managedHosting();
+  if (host && project && !await checkLink(host, project.projectId).catch(() => null)) return null;
   if (!project || !projectHookReady("staging")) return null;
   // A disconnected staging project should not prevent checking production.
   return stagingDestination(await listProjectDomains(project.projectId).catch(() => []));
@@ -135,6 +139,8 @@ async function customDomains(all: VercelProjectDomain[], project: string, now: n
 /** Check the chosen address again before writing content or firing a hook. */
 export async function requireDestination(target: PublishTarget): Promise<string> {
   const project = vercelProject();
+  const host = managedHosting();
+  if (host && project && target === "production") await checkLink(host, project.projectId);
   const address = target === "staging" ? await stagingAddress()
     : project && productionDestination(await customDomains(await listProjectDomains(project.projectId), project.projectId, Date.now()));
   if (!address) throw new ApiError(409, "destination_unavailable", target === "staging"
@@ -153,6 +159,8 @@ export async function getPublishing(now = Date.now(), retired?: string): Promise
     };
   }
 
+  const host = managedHosting();
+  if (host) await checkLink(host, project.projectId);
   const [all, deployments, content, stagingUrl] = await Promise.all([
     listProjectDomains(project.projectId, retired),
     vercel<{ deployments?: VercelDeployment[] }>("/v6/deployments", { params: { projectId: project.projectId, target: "production", limit: "20" } }),
@@ -172,7 +180,7 @@ export async function getPublishing(now = Date.now(), retired?: string): Promise
     prepareDeployment: true,
     ...(publication.rebuildCanonical ? { rebuildCanonical: publication.rebuildCanonical } : {}),
     rebuild,
-    stagingUrl: stagingUrl ?? (staging ? `https://${staging.name}` : null),
+    stagingUrl: stagingUrl ?? (staging && !managedHosting() ? `https://${staging.name}` : null),
     destinations: { staging: stagingUrl, production: productionDestination(domains) },
     status: status === "live" && !live ? "none" : status,
     lastPublish: live?.ready ? { at: new Date(live.ready).toISOString(), ...content } : null,
@@ -182,6 +190,8 @@ export async function getPublishing(now = Date.now(), retired?: string): Promise
 
 export async function addDomain(input: unknown): Promise<SitePublishing> {
   const { projectId } = requireProject();
+  const host = managedHosting();
+  if (host) await checkLink(host, projectId);
   if (typeof input !== "string") throw new CmsError("validation", "Enter a domain, like example.com.");
   const name = normalizeDomainName(input);
   const existing = await listProjectDomains(projectId);
@@ -202,6 +212,8 @@ async function findCustomDomain(projectId: string, name: string) {
 
 export async function domainAction(name: string, action: SiteDomainAction): Promise<SitePublishing> {
   const { projectId } = requireProject();
+  const host = managedHosting();
+  if (host) await checkLink(host, projectId);
   if (action === "verify") {
     await findCustomDomain(projectId, name);
     // Vercel answers 400 while the records are still missing; the refreshed status says so.
@@ -220,6 +232,8 @@ export async function domainAction(name: string, action: SiteDomainAction): Prom
 
 export async function removeDomain(name: string): Promise<SitePublishing> {
   const { projectId } = requireProject();
+  const host = managedHosting();
+  if (host) await checkLink(host, projectId);
   const domains = await findCustomDomain(projectId, name);
   for (const change of removalChanges(links(domains, Date.now()), name)) await setRedirect(projectId, change.name, change.redirect);
   await vercel(`/v9/projects/${encodeURIComponent(projectId)}/domains/${encodeURIComponent(name)}`, { method: "DELETE" }, name);

@@ -1,3 +1,4 @@
+import { checkBuild } from "./providers.js";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1020,4 +1021,147 @@ test("shared sites expose only their declared editorial schema and cannot select
   assert.deepEqual(await listed("blank"), [...system, "custom-courses", "custom-writers"]);
   refused(await change(2, [courses]), 422);
   assert.deepEqual(await listed("sibling"), system);
+});
+
+test("managed hosting checks all names, requires agency consent and resumes only recorded Git links", async t => {
+  await useAgency(t);
+  setEnv(t, {
+    SOURCE_MANAGED_SITES: "1", SOURCE_SHARED_CMS: "1", SOURCE_GITHUB_TOKEN: "github-only",
+    SOURCE_GITHUB_ORG: "Studio", SOURCE_WEB_TEMPLATE: "template", SOURCE_VERCEL_TOKEN: "vercel-only",
+    SOURCE_VERCEL_TEAM_ID: "team_example", SOURCE_REPO_VISIBILITY: "public",
+    SOURCE_API_ORIGIN: "https://api.example.org", R2_PUBLIC_ORIGIN: "https://media.example.org",
+    SOURCE_STAGING_KEY: "staging-master-key-for-fixtures-only"
+  });
+  const path = "workspaces/cedar-house/sites";
+  const request = { name: "New Website", slug: "example-2", visibility: "public", confirm: true };
+  const repos = new Map<string, object>();
+  const projects = new Map<string, { id: string; name: string; accountId: string; link: { org: string; repo: string; repoId: number; type: string; productionBranch: string } }>();
+  const writes: { path: string; body: Record<string, unknown> }[] = [];
+  const missing = () => Response.json({}, { status: 404 });
+  let failed = false;
+  let preflightFailed = false;
+  let lost: { uid: string; meta: object; projectId: string } | undefined;
+  const fetcher = t.mock.method(globalThis, "fetch", async (url: URL | string, init: RequestInit) => {
+    const { hostname, pathname, searchParams } = new URL(url);
+    const auth = new Headers(init.headers).get("Authorization");
+    if (hostname.endsWith(".vercel.app")) {
+      assert.equal(auth, null);
+      return hostname === "example.vercel.app" ? missing() :
+        new Response(null, { status: 404, headers: { "x-vercel-error": "DEPLOYMENT_NOT_FOUND" } });
+    }
+    const body = JSON.parse(String(init.body ?? "{}"));
+    if (init.method === "POST") writes.push({ path: pathname, body });
+    if (hostname === "api.github.com") {
+      assert.equal(auth, "Bearer github-only");
+      if (pathname === "/repos/Studio/template") return Response.json({ full_name: "Studio/template", is_template: true, default_branch: "main" });
+      if (pathname.endsWith("/generate")) {
+        const repo = { full_name: "Studio/" + body.name, id: 42, private: body.private, default_branch: "main" };
+        repos.set(body.name, repo);
+        if (body.name === "ambiguous") throw new Error("Lost response");
+        return Response.json(repo);
+      }
+      if (pathname.endsWith("/branches/main")) return Response.json({ name: "main" });
+      const name = pathname.split("/").at(-1)!;
+      return repos.has(name) ? Response.json(repos.get(name)) : missing();
+    }
+    assert.equal(hostname, "api.vercel.com");
+    assert.equal(searchParams.get("teamId"), "team_example");
+    assert.equal(auth, "Bearer vercel-only");
+    if (pathname === "/v11/projects") {
+      const p = { id: "prj_" + projects.size, accountId: "team_example", name: body.name,
+        link: { org: "Studio", repo: body.gitRepository.repo.split("/")[1], type: "github", repoId: 42, productionBranch: "main" } };
+      projects.set(p.id, p);
+      return Response.json(p);
+    }
+    if (pathname === "/v13/deployments") {
+      assert.equal(body.projectSettings.framework, "astro");
+      if (!lost) {
+        lost = { uid: "dpl_recovered", projectId: body.project, meta: body.meta };
+        throw new Error("Lost response");
+      }
+      return Response.json({ id: "dpl_" + writes.length, projectId: body.project });
+    }
+    if (pathname === "/v6/deployments") return Response.json({ deployments: [lost] });
+    if (pathname === "/v13/deployments/dpl_recovered") return Response.json({ ...lost, id: lost?.uid });
+    if (pathname === "/v13/deployments/dpl_stage") return Response.json({ id: "dpl_stage", projectId: "prj_1", meta: { sourceRevision: "reviewed" } });
+    const p = projects.get(pathname.split("/")[3]);
+    if (!p) return missing();
+    if (p.id === "prj_0" && !preflightFailed && failed && pathname === "/v9/projects/prj_0") {
+      preflightFailed = true;
+      return Response.json({}, { status: 503 });
+    }
+    if (pathname.endsWith("/domains")) return Response.json({ domains: [{ name: p.name + ".vercel.app", verified: true }] });
+    if (pathname.endsWith("/env")) {
+      if (!failed && body.key === "STAGING_CONTENT_SECRET") {
+        failed = true;
+        return Response.json({ error: { message: "vercel-only" } }, { status: 503 });
+      }
+      return Response.json({ created: true });
+    }
+    return Response.json(p);
+  });
+  refused(await api("POST", path + "/availability", hannah, request), 403);
+  refused(await api("POST", path, daniel, request), 403);
+  refused(await api("POST", path, ama, { ...request, confirm: false }), 422);
+  refused(await api("POST", path, ama, { ...request, visibility: "private" }), 422);
+  assert.equal(fetcher.mock.callCount(), 0);
+  const taken = { ...request, slug: "example" };
+  const availability = data(await api<{ alternative: string; available: boolean }>("POST", path + "/availability", ama, taken));
+  assert.equal(availability.available, false);
+  assert.equal(availability.alternative, request.slug);
+  refused(await api("POST", path, ama, taken), 409);
+  assert.equal(writes.length, 0);
+  type View = { sites: { slug: string; name: string; hosting?: { state: string; stagingUrl: string }; siteUrl?: string }[] };
+  const create = data(await api<View>("POST", path, ama, request));
+  assert.equal(create.sites.at(-1)?.hosting?.state, "failed");
+  assert.doesNotMatch(JSON.stringify(create), /vercel-only|github-only|staging-master|lease/);
+  assert.equal(writes.filter(w => w.path.endsWith("/generate")).length, 1);
+  assert.equal(writes[0].body.private, false);
+  const retry = path + "/example-2/provision";
+  refused(await api("POST", retry, hannah, { confirm: true }), 403);
+  projects.get("prj_1")!.link.repoId = 24;
+  const count = writes.length;
+  assert.equal(data(await api<View>("POST", retry, ama, { confirm: true })).sites.at(-1)?.hosting?.state, "failed");
+  assert.equal(writes.length, count);
+  projects.get("prj_1")!.link.repoId = 42;
+  const preflight = data(await api<View>("POST", retry, ama, { confirm: true })).sites.at(-1)!;
+  assert.equal(preflight.hosting?.state, "failed");
+  assert.equal(writes.filter(w => w.path.endsWith("/deployments")).length, 0);
+  const interrupted = data(await api<View>("POST", retry, ama, { confirm: true })).sites.at(-1)!;
+  assert.equal(interrupted.hosting?.state, "failed");
+  const done = data(await api<View>("POST", retry, ama, { confirm: true })).sites.at(-1)!;
+  assert.equal(done.name, "New Website");
+  assert.equal(done.hosting?.state, "ready");
+  assert.equal(done.siteUrl, "https://example-2.vercel.app");
+  assert.equal(done.hosting?.stagingUrl, "https://example-2-staging.vercel.app");
+  assert.equal(writes.filter(w => w.path === "/v11/projects").length, 2);
+  assert.equal(writes.filter(w => w.path.endsWith("/deployments")).length, 2);
+  assert.equal(writes.filter(w => w.path.endsWith("/generate")).length, 1);
+  const secrets = writes.filter(w => w.body.key === "STAGING_CONTENT_SECRET");
+  assert.ok(secrets.length && secrets.every(w => w.path.includes("prj_1") && w.body.type === "sensitive" && JSON.stringify(w.body.target) === '["production"]'));
+  assert.doesNotMatch(JSON.stringify(writes), /vercel-only|github-only|staging-master/);
+  refused(await api("POST", retry, ama, { confirm: true }), 409);
+  refused(await api("POST", path, ama, request), 409);
+  const current = (await loadAgency()).doc.hosting!["cedar-house/example-2"];
+  await assert.rejects(checkBuild(current, "dpl_stage", "different"), { status: 409 });
+  await checkBuild(current, "dpl_stage", "reviewed");
+  await assert.rejects(checkBuild(current, "dpl_recovered", "reviewed"), { status: 503 });
+  const ambiguous = data(await api<View>("POST", path, ama, { ...request, slug: "ambiguous" })).sites.at(-1)!;
+  assert.equal(ambiguous.hosting?.state, "reconcile");
+  refused(await api("POST", path + "/ambiguous/provision", ama, { confirm: true }), 409);
+  const beforeDrift = writes.length;
+  setEnv(t, { AGENCY_SUPABASE_URL: "https://db.example.org", AGENCY_SUPABASE_SERVICE_ROLE_KEY: "fixture" });
+  const scope = { workspace: "cedar-house", site: "example-2", token: ama, method: "POST" };
+  refused(await call(publish, { ...scope, site: "ambiguous", body: { reviewed: [] } }), 400, "invalid_destination");
+  projects.get("prj_1")!.link.productionBranch = "other";
+  await assert.rejects(checkBuild(current, "dpl_stage", "reviewed"), { status: 503 });
+  refused(await call(publish, { ...scope, body: { target: "staging", reviewed: [] } }), 409);
+  projects.get("prj_0")!.link.repoId = 52;
+  refused(await call(publish, { ...scope, body: { target: "production", reviewed: [] } }), 503);
+  refused(await call(domains, { ...scope, path: "domains", body: { name: "other.example.org" } }), 503);
+  assert.equal(writes.length, beforeDrift);
+  setEnv(t, { SOURCE_REPO_VISIBILITY: "private" });
+  const next = data(await api<View>("POST", path, ama, { ...request, slug: "private-site", visibility: "private" }));
+  assert.equal(next.sites.at(-1)?.hosting?.state, "ready");
+  assert.equal(writes.filter(w => w.path.endsWith("/generate")).at(-1)?.body.private, true);
 });

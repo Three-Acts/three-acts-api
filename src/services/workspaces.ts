@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import type { SiteFeature } from "../contracts/site-contract.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { VercelRequest } from "@vercel/node";
@@ -210,8 +211,35 @@ export function siteKey(): string {
   return `${currentWorkspace()?.key ?? DEFAULT_WORKSPACE}/${currentSite()?.slug ?? MAIN_SITE_SLUG}`;
 }
 
+export function managedHosting() {
+  const host = sharedCms() ? currentAgency()?.hosting?.[siteKey()] : undefined;
+  if (!host || host.team !== process.env.SOURCE_VERCEL_TEAM_ID || host.org !== process.env.SOURCE_GITHUB_ORG) return;
+  return host;
+}
+
+export function buildCredential(identity: string, project: string) {
+  const root = process.env.SOURCE_STAGING_KEY;
+  if (!root || root.length < 32) return;
+  return createHmac("sha256", root).update(identity + ":" + project).digest("hex");
+}
+
 /** Main sites preserve legacy settings. Additional sites have independent credentials and deploy hooks. */
 export function workspaceEnv(name: string): string | undefined {
+  const binding = managedHosting();
+  if (!binding && currentAgency()?.hosting?.[siteKey()] && /^(VERCEL_|STAGING_CONTENT_SECRET|PUBLISH_VERIFY_ORIGIN)/.test(name)) return;
+  if (binding) {
+    switch (name) {
+      case "VERCEL_API_BASE": return "https://api.vercel.com";
+      case "VERCEL_TOKEN": return binding.state === "ready" ? process.env.SOURCE_VERCEL_TOKEN : undefined;
+      case "VERCEL_TEAM_ID": return binding.team;
+      case "VERCEL_PROJECT_ID": return binding.productionId;
+      case "VERCEL_STAGING_PROJECT_ID": return binding.stagingId;
+      case "STAGING_CONTENT_SECRET": return binding.stagingId && buildCredential(siteKey(), binding.stagingId);
+      case "PUBLISH_VERIFY_ORIGIN": return currentSite()?.siteUrl ?? binding.productionUrl;
+      case "VERCEL_DEPLOY_HOOK_URL":
+      case "VERCEL_STAGING_DEPLOY_HOOK_URL": return undefined;
+    }
+  }
   const prefix = environmentPrefix(currentWorkspace()?.key ?? DEFAULT_WORKSPACE, currentSite()?.slug ?? MAIN_SITE_SLUG);
   return process.env[`${prefix}${name}`];
 }

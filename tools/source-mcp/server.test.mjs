@@ -114,7 +114,7 @@ test("every advertised tool makes its documented scoped request and rejects miss
       assert.equal(headers["x-site"], path.startsWith(agency) ? undefined : site.site, tool);
       assert.equal(headers["x-workspace"], path.startsWith(agency) ? undefined : site.workspace, tool);
     }
-    if (method !== "GET") assert.equal(entry.annotations.readOnlyHint, false, tool);
+    if (method !== "GET") assert.equal(entry.annotations.readOnlyHint, tool === "check_site_availability", tool);
     return JSON.parse(result.content[0].text);
   };
   await check("list_workspaces", {}, "GET", agency + "/workspaces");
@@ -126,6 +126,9 @@ test("every advertised tool makes its documented scoped request and rejects miss
   await check("rename_project", { ...project, name }, "PATCH", ws + "/projects/books", { name });
   await check("get_project_sharing", project, "GET", ws + "/projects/books/sharing");
   await check("create_site", { ...site, name, siteUrl: "https://shop.example" }, "POST", ws + "/sites", { slug: "shop", name, siteUrl: "https://shop.example" });
+  await check("check_site_availability", site, "POST", ws + "/sites/availability", { slug: "shop" });
+  await check("create_site", { ...site, name, visibility: "public", confirm: true }, "POST", ws + "/sites", { slug: "shop", name, visibility: "public", confirm: true });
+  await check("retry_site_setup", site, "POST", web + "/provision", { confirm: true });
   await check("delete_site", site, "DELETE", web);
   await check("get_site_features", site, "GET", web + "/features");
   await check("set_site_features", { ...site, features: ["analytics"] }, "PATCH", web + "/features", { features: ["analytics"] });

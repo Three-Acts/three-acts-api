@@ -1,14 +1,17 @@
 import { normalizeDomainName, type PublishTarget, type SiteDomain } from "../../domains/cms-schema/index.js";
 import { ApiError } from "../http.js";
 import { getLiveDeploymentCreatedAt, hookFor, projectIdFor } from "../vercel.js";
-import { isHosted, siteKey, workspaceEnv } from "../workspaces.js";
+import { currentAgency, managedHosting, isHosted, siteKey, workspaceEnv } from "../workspaces.js";
 import { readLiveMarker, verificationOrigin, verifyDeployments } from "./revision.js";
 import { stagingConfigured } from "./staging.js";
 
 /** Legacy API clients can only omit the target on a site without split publishing. */
 export function parseTarget(value: unknown): PublishTarget | undefined {
+  if (currentAgency()?.hosting?.[siteKey()] && !managedHosting()) {
+    throw new ApiError(409, "destination_unavailable", "Restore the original hosting team before publishing.");
+  }
   if (value === "staging" || value === "production") return value;
-  if (value === undefined && !projectIdFor("staging") && !hookFor("staging") && !stagingConfigured()) return undefined;
+  if (value === undefined && !managedHosting() && !projectIdFor("staging") && !hookFor("staging") && !stagingConfigured()) return undefined;
   throw new ApiError(400, "invalid_destination", "Choose staging or production before publishing.");
 }
 
@@ -22,6 +25,9 @@ function localAddress(target: PublishTarget): string | null {
 /** A deploy hook must belong to the project whose addresses and build IDs we verify. */
 export function projectHookReady(target: PublishTarget): boolean {
   const project = projectIdFor(target);
+  const host = managedHosting();
+  if (host) return Boolean(host.state === "ready" && host.repoId && host.productionId && host.stagingId &&
+    host.productionId !== host.stagingId && workspaceEnv("VERCEL_TOKEN") && (target === "production" || stagingConfigured()));
   const hook = hookFor(target);
   if (!project || !hook || !/^prj_[A-Za-z0-9_-]+$/.test(project)) return false;
   if (target === "staging" && (!stagingConfigured() || project === projectIdFor() || hook === hookFor())) return false;
@@ -43,7 +49,7 @@ type StagingDomain = { name: string; verified: boolean; redirect?: string | null
 export function stagingDestination(domains: StagingDomain[]): string | null {
   if (!projectHookReady("staging") || domains.length >= 100 || domains.some(({ name }) => !name.endsWith(".vercel.app"))) return null;
   const address = domains.find(({ name, verified, redirect }) =>
-    verified && !redirect && /^[a-z0-9][a-z0-9-]*\.vercel\.app$/.test(name));
+    (!managedHosting() || managedHosting()?.stagingUrl === "https://" + name) && verified && !redirect && /^[a-z0-9][a-z0-9-]*\.vercel\.app$/.test(name));
   return address ? localAddress("staging") ?? "https://" + address.name : null;
 }
 

@@ -1,11 +1,11 @@
 # One Supabase project for editorial sites
 
-Use this mode for agency-managed editorial websites. A new site starts empty and can also use analytics. Keep sites with accounts, transactions, forms, scheduled operations or staging on the dedicated backend. This switch applies to an entire API deployment. Do not enable it on a mixed deployment. R2 storage, private file access, website builds and domain configuration remain separate.
+Use this mode for agency-managed editorial websites. A new site starts empty and can also use analytics. Keep sites with accounts, transactions, forms or scheduled operations on the dedicated backend. This switch applies to an entire API deployment. Do not enable it on a mixed deployment. R2 storage, private file access, website builds and domain configuration remain separate.
 
 ## Install once
 
 1. In a fresh Supabase project install `schema/agency/agency-documents.sql` and `schema/migrations/20261212091000_request_limits.sql`. Grant the API role `select, insert, update` on `public.agency_documents`. Existing agency stores keep their directory and version.
-2. Apply `schema/shared/001_source.sql` once for a new database. For an existing installation of the original shared schema, apply `schema/shared/002_directory_writes.sql` to update the directory trigger for hosted PostgREST. It creates a private schema and projects the existing agency directory into relational tables. On all shared installations apply `schema/shared/003_history_and_schema.sql` once to enable administrator history and safe schema removal. It preserves existing content. Do not install dedicated website migrations here.
+2. Apply `schema/shared/001_source.sql` once for a new database. For an existing installation of the original shared schema, apply `schema/shared/002_directory_writes.sql` to update the directory trigger for hosted PostgREST. It creates a private schema and projects the existing agency directory into relational tables. On all shared installations apply `schema/shared/003_history_and_schema.sql` once to enable administrator history and safe schema removal. It preserves existing content. Apply `schema/shared/004_staging.sql` once to store reviewed staging snapshots. Do not install dedicated website migrations here.
 3. Back up the current directory and every existing website. Freeze changes before copying. This migration provisions empty sites. It does **not** import records from separate site databases. For populated sites, convert working and live values, preserve IDs, references, media paths and publication state, and reconcile counts and revisions before switching. Keep the old deployment available until verification.
 4. Set `SOURCE_SHARED_CMS=1`, `AGENCY_SUPABASE_URL` and `AGENCY_SUPABASE_SERVICE_ROLE_KEY` on the API. Use a server-only Supabase secret. Keep the usual authentication, owner, origins and R2 settings. A first-ever owner still needs the [agency bootstrap](client-workspaces.md). Never put these secrets in Vite or client code.
 5. Sign in, create a site in Source, open it and test a private draft. Check `GET /api/site/readiness` with the site's immutable `X-Workspace` and `X-Site` values. Verify public reads separately. For rollback after writes, reconcile changes before restoring a previous deployment. Switching the flag alone does not copy data back.
@@ -56,3 +56,21 @@ Each CMS record has a workspace, site, collection, ID and JSONB payload. A reque
 A reviewed publication saves a private checkpoint of live values, redirects and custom collection definitions atomically with the new site revision. These are text and structured content snapshots. They exclude binary assets, deployments, credentials, drafts and transaction data. Monitor storage because each publication retains a snapshot. Administrators can use `list_versions`, `get_version` and `restore_item_version` through MCP or `GET` and `POST /api/cms/history`. Restore validates one editorial item and leaves the live copy untouched. Recreating a deleted item issues a new ID. Review references before publishing. There is no whole-site undo, retention job or draft history. Maintain separate database and asset backups.
 
 Run `bash integration/shared-source.sh` against a disposable local PostgreSQL installation and `npm --prefix tools/source-mcp test` for the stdio contract. The main API test suite covers scope changes, invitations and collection validation.
+
+## Managed hosting
+
+Set the following on the API production deployment. GitHub must be able to read the chosen organization template and generate repositories there. Vercel must have GitHub access to new repositories in that organization. The template must have a main branch, an offline SDK bootstrap and staging build identity support.
+
+| Setting | Purpose |
+| --- | --- |
+| SOURCE_MANAGED_SITES | Set to 1 to enable managed site creation on shared CMS. |
+| SOURCE_GITHUB_ORG, SOURCE_WEB_TEMPLATE | Repository owner and template name. Use a template safe to publish when repositories are public. |
+| SOURCE_REPO_VISIBILITY | Choose public or private explicitly. Affects new repositories only. |
+| SOURCE_VERCEL_TEAM_ID | Team that owns the website projects. |
+| SOURCE_API_ORIGIN, R2_PUBLIC_ORIGIN | Public HTTPS origins without trailing slashes. |
+| SOURCE_GITHUB_TOKEN, SOURCE_VERCEL_TOKEN | Sensitive production secrets. Rotate before provider expiry and redeploy the API. |
+| SOURCE_STAGING_KEY | Sensitive random master key of at least 32 characters. Rotating it requires updating each derived staging credential. |
+
+Source reserves the site before generating any resources. The admin receives an empty CMS, a repository and two Git-linked projects. Preview builds read public content. Only the staging project's production environment gets its own build credential. Keep Vercel system variables enabled. A staging build sends its deployment ID so Source can verify the project, Git link and requested revision. The staging URL is shareable. The live CMS publish action requires a verified primary custom domain.
+
+If setup stops, refresh the workspace and choose Retry setup. A lost deployment response is matched by its original operation ID. A lost repository or project creation response may require manual verification. For a reconcile state, confirm ownership and immutable provider IDs against the original request before an operator repairs the binding. Never infer ownership by name. Retiring a site in Source leaves external resources intact.

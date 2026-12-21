@@ -50,9 +50,15 @@ export function directory({ request, read, create, change }) {
   read("get_project_sharing", "Inspect content sharing for this project.", { ...workspace, projectKey: slug },
     a => agency(project(a) + "/sharing"));
   read("list_sites", "List accessible websites in a workspace.", workspace, async a => (await agency(ws(a))).sites);
-  create("create_site", "Create an empty website without any default content or collections.",
-    { ...site, name, projectKey: slug.optional(), siteUrl: z.url({ protocol: /^https$/ }).optional() },
-    a => agency(ws(a) + "/sites", "POST", { slug: a.site, name: a.name, projectKey: a.projectKey, siteUrl: a.siteUrl }));
+  read("check_site_availability", "Check Source, GitHub, both Vercel projects and subdomains. Returns an alternative and repository visibility. Does not reserve names.",
+    { ...site, projectKey: slug.optional() },
+    a => agency(ws(a) + "/sites/availability", "POST", { slug: a.site, projectKey: a.projectKey }));
+  create("create_site", "Create an empty website. For managed hosting check availability first, then pass visibility and confirm to generate the GitHub repository and two linked Vercel projects. Inspect hosting.state before continuing. Omit siteUrl on managed hosting.",
+    { ...site, name, projectKey: slug.optional(), siteUrl: z.url({ protocol: /^https$/ }).optional(),
+      visibility: z.enum(["public", "private"]).optional(), confirm: confirm.confirm.optional() },
+    ({ workspace, site, ...body }) => agency(ws({ workspace }) + "/sites", "POST", { slug: site, ...body }));
+  change("retry_site_setup", "Resume a failed website setup using only previously recorded resources and the original repository visibility.",
+    { ...site, ...confirm }, a => agency(website(a) + "/provision", "POST", { confirm: true }));
   change("delete_site", "Retire a website from Source.", { ...site, ...confirm }, a => agency(website(a), "DELETE"));
   read("get_site_features", "Read site capabilities and inherited settings.", site, a => agency(website(a) + "/features"));
   change("set_site_features", "Replace features. Shared CMS supports analytics. Null restores inheritance.",

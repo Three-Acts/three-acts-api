@@ -1,3 +1,5 @@
+import { checkBuild } from "../../services/agency/providers.js";
+import { managedHosting } from "../../services/workspaces.js";
 import { ok, withApi } from "../../services/http.js";
 import { readStaging, requireStagingSecret } from "../../services/publishing/staging.js";
 
@@ -5,5 +7,8 @@ import { readStaging, requireStagingSecret } from "../../services/publishing/sta
 export default withApi(["GET"], async (request, response) => {
   response.setHeader("Cache-Control", "private, no-store");
   requireStagingSecret(request.headers["x-staging-secret"]);
-  ok(response, await readStaging());
+  const snapshot = await readStaging();
+  const host = managedHosting();
+  if (host) await checkBuild(host, request.headers["x-staging-deployment"], snapshot.revision);
+  ok(response, snapshot);
 }, "required");

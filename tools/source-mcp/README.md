@@ -35,7 +35,7 @@ Use immutable workspace keys and site slugs. Use `list_collections` to find writ
 | --- | --- |
 | Workspaces | `list_workspaces`, `get_workspace`, `create_workspace`, `update_workspace`, `delete_workspace` |
 | Projects | `list_projects`, `create_project`, `rename_project`, `get_project_sharing` |
-| Websites | `list_sites`, `create_site`, `delete_site`, `get_site_features`, `set_site_features` |
+| Websites | `list_sites`, `check_site_availability`, `create_site`, `retry_site_setup`, `delete_site`, `get_site_features`, `set_site_features` |
 | Schemas | `read_site_schema`, `update_site_schema`, `delete_collection`, `delete_field` |
 | Items | `list_collections`, `list_items`, `get_item`, `create_item`, `update_item`, `delete_item`, `import_items`, `export_items`, `set_item_status` |
 | Pages and SEO | `list_pages`, `create_page`, `update_page`, `delete_page`, `get_site_settings`, `create_site_settings`, `update_site_settings` |
@@ -52,3 +52,9 @@ Use `invite_editor` for restricted access. `invite_workspace_member` grants the 
 ## Verification
 
 Run `npm --prefix tools/source-mcp test` for the tool contracts. Install root dependencies and put PostgreSQL utilities on PATH before running `bash integration/shared-source.sh`. It starts a disposable local database and drives both MCP transports through the real API. Storage and external hosting are simulated.
+
+## Creating a managed website
+
+An agency administrator checks the desired site slug with `check_site_availability`. Keep the display name unchanged if the slug needs a suffix. Tell the user the repository owner and visibility before creating it. With authorization, call `create_site` with the workspace, site slug, name, optional projectKey, exact visibility and confirm set to true. This copies the organization's template into a new repository and connects two Vercel projects. Never pass provider keys.
+
+Check the returned site's hosting state. If interrupted, refresh `list_sites` before attempting a write. Use `retry_site_setup` on a failed setup. Ready means the links and initial builds were submitted. Check build status separately. The repository field identifies the working copy to clone. Keep credentials out of the website. Configure the empty schema, add media and content, push code to main, then review the queue. Stage and deploy the same revision. Poll the returned deployment ID with the revision until verified. Staging is a shareable URL. Publishing to production needs a verified primary domain and separate authorization.

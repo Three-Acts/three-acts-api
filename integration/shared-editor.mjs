@@ -32,6 +32,7 @@ globalThis.fetch = async (url, init) => {
       return Response.json({ job: { id: "build-1" } });
     }
     assert.equal(init.headers.Authorization, "Bearer fixture-hosting");
+    if (target.pathname === "/v9/projects/prj_stage/domains") return Response.json({ domains: [{ name: "journal-stage.vercel.app", verified: true }] });
     if (target.pathname === "/v9/projects/prj_fixture/domains") return Response.json({ domains: [{ name: "journal.example.org", verified: true }] });
     if (target.pathname === "/v6/domains/journal.example.org/config") return Response.json({ misconfigured: false });
     if (target.pathname === "/v6/deployments") return Response.json({ deployments: [] });
@@ -60,7 +61,7 @@ globalThis.fetch = async (url, init) => {
     return json(query("set role service_role; select to_jsonb(public.source_schema_guard());"));
   }
   const method = target.pathname.split("/").at(-1);
-  assert.ok(["source_cms", "source_history"].includes(method));
+  assert.ok(["source_cms", "source_history", "source_staging"].includes(method));
   const { ws, website, actor_id, session_nonce, operation, input } = JSON.parse(init.body);
   const args = [ws, website, actor_id, session_nonce, operation, JSON.stringify(input)].map(literal);
   return json(query("set role service_role; select public." + method + "(" + args.join(",") + ");"));
@@ -163,6 +164,36 @@ try {
     WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_VERCEL_TOKEN: "fixture-hosting",
     WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_VERCEL_DEPLOY_HOOK_URL: "https://api.vercel.com/v1/integrations/deploy/prj_fixture/rebuild"
   });
+  const buildKey = "stage-secret-for-this-site-only-123456";
+  Object.assign(process.env, {
+    WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_VERCEL_STAGING_PROJECT_ID: "prj_stage",
+    WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_VERCEL_STAGING_DEPLOY_HOOK_URL: "https://api.vercel.com/v1/integrations/deploy/prj_stage/rebuild",
+    WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_STAGING_CONTENT_SECRET: buildKey
+  });
+  const staging = (key, site = "journal") => originalFetch(new URL("/api/site/staging", endpoint), {
+    headers: { "x-workspace": w.key, "x-site": site, "x-staging-secret": key }
+  });
+  assert.equal((await staging("wrong")).status, 401);
+  assert.equal((await staging(buildKey, "main")).status, 401);
+  const readStage = async () => {
+    const res = await staging(buildKey);
+    assert.equal(res.status, 200);
+    return (await res.json()).data;
+  };
+  assert.equal((await readStage()).collections[collection][0].values.tickets, 42);
+  const gen = query("select generation from source_private.sites where workspace='cedar-house' and slug='journal'");
+  const staged = await asAdmin("publish_site", { target: "staging", reviewed, confirm: true });
+  const preview = await readStage();
+  assert.equal(preview.revision, staged.revision);
+  assert.equal(preview.collections[collection][0].values.tickets, 10);
+  assert.deepEqual((await asEditor("review_queue")).reviewed, reviewed);
+  assert.equal((await live()).records[0].values.tickets, 42);
+  const stageArgs = literal(JSON.stringify({ generation: Number(gen), snapshot: preview, collections: target.collections }));
+  const stageSql = "select public.source_staging('cedar-house','journal'," + literal(person.id) + ",null,'stage'," + stageArgs + ")";
+  assert.throws(() => query("set role authenticated; " + stageSql), /permission denied/);
+  assert.throws(() => query("set role service_role; " + stageSql), /Site changed/);
+  assert.throws(() => query("set role service_role; " + stageSql.replace("'journal'", "'main'")), /access|denied|revoked/i);
+  console.log("Staging build isolation, queue preservation and stale snapshots passed");
   const production = { target: "production", confirm: true };
   await asAdmin("publish_site", { ...production, reviewed: [{ ...reviewed[0], modifiedAt: before.modifiedAt }] }, 409);
   const second = await asAdmin("publish_site", { ...production, reviewed });
