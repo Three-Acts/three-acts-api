@@ -64,7 +64,7 @@ import { deployHookConfigured } from "../vercel.js";
 import { currentSite, workspaceEnv, workspacesEnabled } from "../workspaces.js";
 import { getBlobStore, getDataStore } from "./resolve-store.js";
 import { confirmAsset, createLibraryAsset, replacementReceipt, stageAsset } from "./staged-assets.js";
-import { siteCollectionRegistry } from "./site-registry.js";
+import { siteCollectionRegistry, unselectedEditorialCollection } from "./site-registry.js";
 import { journalCollections } from "./project-content.js";
 import { rebuildAfterWithdrawal, rebuildJournalReaders } from "./journal-rebuild.js";
 import { submissionRestore } from "./submission-restore.js";
@@ -280,6 +280,7 @@ export async function listPublishedRecords(
   options: ListRecordsOptions,
   { omitAnalyticsSettings = false }: { omitAnalyticsSettings?: boolean } = {}
 ): Promise<ListRecordsResult> {
+  if (unselectedEditorialCollection(collectionId)) return { records: [], total: 0 };
   const collection = getCollectionOrThrow(collectionId);
   if (!hasPublishWorkflow(collection)) {
     throw new CmsError("not_found", `Unknown collection: ${collectionId}`);
@@ -1138,7 +1139,7 @@ export async function importUpdates(collectionId: string, matchField: string, ro
   const planned = [...updates.values()].map(({ record, values }) => ({ ...record, values }));
   await assertUniqueValues(collection, planned);
   if (collectionId === "redirect-rules") {
-    const articles = await store.listRecords(getCollectionOrThrow("articles"), {});
+    const articles = unselectedEditorialCollection("articles") ? { records: [] } : await store.listRecords(getCollectionOrThrow("articles"), {});
     validateRouteChanges(collectionId, planned, articles.records, records, currentSite()?.siteUrl);
   }
   for (const { record, values } of updates.values()) {

@@ -30,6 +30,8 @@ import signUp from "../../routes/auth/sign-up.js";
 import readFeatures from "../../routes/site/features.js";
 import type { SiteFeaturesResponse, SiteFeatureSettings } from "../../contracts/site-contract.js";
 import type { ApiHandler, ApiResponse } from "../http.js";
+import { FileDataStore } from "../cms/file-store.js";
+import { setDataStoreForTests } from "../cms/resolve-store.js";
 import { importAgencyFromEnvironment } from "./import.js";
 import { invitationMessage } from "./mailer.js";
 import { loadAgency, setAgencyStoreForTests } from "./service.js";
@@ -975,4 +977,45 @@ test("site schemas are site-scoped, versioned, additive and administrator manage
   refused(await api("PATCH", path, hannah, { expectedVersion: 1, collections: [{ ...courses, fields: [] }] }), 422);
   assert.deepEqual(data(await api("GET", path.replace("journal", "main"), hannah)), { version: 0, collections: [] });
   assert.deepEqual(data(await api("GET", path, hannah)), { version: 1, collections: [courses] });
+});
+
+test("fresh shared sites opt into editorial collections independently and retain empty public template feeds", async t => {
+  await useAgency(t);
+  setEnv(t, { SOURCE_SHARED_CMS: "1", AGENCY_SUPABASE_URL: "https://db.example.test", AGENCY_SUPABASE_SERVICE_ROLE_KEY: "fixture" });
+  setDataStoreForTests(new FileDataStore({ dir: process.env.CMS_DATA_DIR! }));
+  t.after(() => setDataStoreForTests(undefined));
+  const root = "workspaces/cedar-house";
+  const scope = { workspace: "cedar-house", site: "blank", token: hannah };
+  const listed = async (site: string) => data(await call<{ id: string; count: number }[]>(collections, { ...scope, site })).map(item => item.id);
+  data(await api("POST", root + "/projects", hannah, { name: "New project", slug: "empty" }));
+  data(await api("POST", root + "/sites", hannah, { name: "Blank", slug: "blank", projectKey: "empty" }));
+  data(await api("POST", root + "/sites", hannah, { name: "Sibling", slug: "sibling" }));
+  const system = ["media-library", "redirect-rules", "site-settings", "page-settings"];
+  assert.deepEqual(await listed("blank"), system);
+  assert.ok((await listed("journal")).includes("articles"));
+  assert.deepEqual(await listed("sibling"), system);
+  for (const collectionId of ["articles", "authors", "article-categories", "faqs", "testimonials", "case-studies"]) {
+    const query = { collectionId };
+    assert.deepEqual(data(await call(readSiteContent, { ...scope, token: undefined, query })), { records: [], total: 0 });
+    refused(await call(createRecord, { ...scope, query }), 404);
+    refused(await call(createRecord, { ...scope, query, method: "POST", body: { values: {} } }), 404);
+  }
+  refused(await call(readSiteContent, { ...scope, query: { collectionId: "custom-missing" } }), 404);
+
+  const path = root + "/sites/blank/schema";
+  const change = (expectedVersion: number, definitions: unknown[]) =>
+    api("PATCH", path, hannah, { expectedVersion, collections: definitions });
+  const courses = { id: "custom-courses", label: "Courses", fields: [] };
+  const faqs = { id: "faqs" };
+  for (const invalid of [[{ id: "articles" }], [{ id: "orders" }], [faqs, faqs], [{ ...faqs, fields: [] }],
+    [{ ...courses, fields: [{ key: "writer", label: "Writer", type: "reference", collectionId: "authors" }] }]]) {
+    refused(await change(0, invalid), 422);
+  }
+  data(await change(0, [courses]));
+  assert.deepEqual(await listed("blank"), [...system, "custom-courses"]);
+  const journal = ["articles", "authors", "article-categories"].map(id => ({ id }));
+  data(await change(1, [courses, faqs, ...journal]));
+  assert.deepEqual(await listed("blank"), [...system, "articles", "authors", "article-categories", "faqs", "custom-courses"]);
+  refused(await change(2, [courses]), 422);
+  assert.deepEqual(await listed("sibling"), system);
 });
