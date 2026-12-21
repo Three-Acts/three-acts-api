@@ -14,7 +14,7 @@ import {
 import { invitationAccount, invitationBlock, invitationDomainIssue, type InvitationAccount } from "./commands.js";
 import { notFound } from "./errors.js";
 import { projectKeyForSite, workspaceProjects, type ProjectView } from "./projects.js";
-import type { ActivityKind, AgencyDocument, AgencyRole, Invitation, Person, Site, TeamRole, Workspace, WorkspaceRole } from "./model.js";
+import type { ActivityKind, AgencyDocument, AgencyRole, Invitation, Person, Site, SiteAccess, TeamRole, Workspace, WorkspaceRole } from "./model.js";
 
 /**
  * Read models the CMS renders. They never include password hashes,
@@ -48,6 +48,7 @@ export type WorkspaceView = {
 };
 
 export type InvitationView = {
+  access?: SiteAccess;
   id: string;
   email: string;
   role: TeamRole | WorkspaceRole;
@@ -79,6 +80,7 @@ export type TeamView = {
 };
 
 export type MemberView = PersonSummary & {
+  access?: SiteAccess;
   role: WorkspaceRole;
   /** On the agency team (tagged "Agency"). */
   agency: boolean;
@@ -136,6 +138,7 @@ function invitationView(doc: AgencyDocument, invitation: Invitation, now: string
     canResend: !invitationDomainIssue(doc, invitation.target.kind, invitation.email, viewer),
     email: invitation.email,
     role: invitation.target.role,
+    ...(invitation.target.kind === "workspace" && invitation.target.access ? { access: invitation.target.access } : {}),
     ...(invitation.target.kind === "team" && invitation.target.role === "editor" ? { workspaceKeys: invitation.target.workspaceKeys } : {}),
     invitedBy: summaryOf(doc, invitation.invitedBy),
     sentAt: invitation.sentAt,
@@ -160,7 +163,7 @@ function workspaceView(doc: AgencyDocument, personId: string, workspace: Workspa
     sites: sites.map(siteView),
     projects: workspaceProjects(workspace).filter(({ key }) =>
       !access || access.projects.includes(key) || sites.some((site) => projectKeyForSite(site) === key)),
-    memberCount: workspace.members.length,
+    memberCount: access ? 1 : workspace.members.length,
     role: workspaceRole(doc, personId, workspace) ?? "editor",
     capabilities: workspaceCapabilities(doc, personId, workspace)
   };
@@ -225,7 +228,9 @@ export function membersView(doc: AgencyDocument, personId: string, key: string, 
   const workspace = doc.workspaces.find((candidate) => candidate.key === key);
   if (!workspace || !workspaceRole(doc, personId, workspace)) throw notFound("This workspace no longer exists.");
   const capabilities = workspaceCapabilities(doc, personId, workspace);
-  const members = workspace.members.flatMap((member): MemberView[] => {
+  const restricted = !capabilities.manageMembers && workspace.members.some(m => m.personId === personId && m.access !== undefined);
+  const visible = restricted ? workspace.members.filter(m => m.personId === personId) : workspace.members;
+  const members = visible.flatMap((member): MemberView[] => {
     const person = findPerson(doc, member.personId);
     if (!person) return [];
     return [{
@@ -238,7 +243,7 @@ export function membersView(doc: AgencyDocument, personId: string, key: string, 
     }];
   }).sort((left, right) =>
     Number(left.agency) - Number(right.agency) || (left.role === right.role ? 0 : left.role === "admin" ? -1 : 1) || byName.compare(left.name, right.name));
-  const agencyAdmins = doc.team
+  const agencyAdmins = restricted ? [] : doc.team
     .filter(({ personId: id }) => isAgencyAdmin(doc, id))
     .sort((left, right) => roleOrder[left.role] - roleOrder[right.role])
     .flatMap(({ personId: id }) => summaryOf(doc, id) ?? []);

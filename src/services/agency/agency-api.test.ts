@@ -537,7 +537,7 @@ test("invitations: links, accepting, resending and revoking", async (t) => {
   await useAgency(t);
 
   await t.test("a new person accepts once with a name and password and is signed in", async () => {
-    const sent = data<{ delivery: string; link?: string }>(await api("POST", "workspaces/cedar-house/invitations", hannah, { email: "marta@cedarhouse.example", role: "editor" }));
+    const sent = data<{ delivery: string; link?: string }>(await api("POST", "workspaces/cedar-house/invitations", hannah, { email: "marta@cedarhouse.example", role: "editor", access: { sites: ["journal"], projects: [] } }));
     assert.equal(sent.delivery, "link");
     const token = tokenFromLink(sent.link);
     const preview = data<{ account: string; joining: string; email: string }>(await call(invitation, { method: "POST", body: { token, action: "preview" } }));
@@ -545,6 +545,12 @@ test("invitations: links, accepting, resending and revoking", async (t) => {
     refused(await call(invitation, { method: "POST", body: { token, action: "accept", name: "Marta", password: "short" } }), 422);
     const accepted = data<Session>(await call(invitation, { method: "POST", body: { token, action: "accept", name: "Marta Ruiz", password: "marta-password" } }));
     assert.equal(accepted.user.email, "marta@cedarhouse.example");
+    const scoped = data<WorkspaceView>(await api("GET", "workspaces/cedar-house", accepted.token));
+    assert.deepEqual(scoped.sites.map(site => site.slug), ["journal"]);
+    const members = data<MembersView>(await api("GET", "workspaces/cedar-house/members", accepted.token));
+    assert.deepEqual(members.members.map(m => m.id), [accepted.user.id]);
+    assert.deepEqual(members.agencyAdmins, []);
+    refused(await call(collections, { token: accepted.token, workspace: "cedar-house", site: "main" }), 403);
     assert.deepEqual(data<WorkspaceView[]>(await api("GET", "workspaces", accepted.token)).map(({ key }) => key), ["cedar-house"]);
     refused(await call(invitation, { method: "POST", body: { token, action: "accept", name: "Again", password: "marta-password" } }), 404, "invitation_not_found");
   });

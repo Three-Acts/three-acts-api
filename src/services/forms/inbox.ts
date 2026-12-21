@@ -1,4 +1,4 @@
-import { findPersonByEmail, workspaceRole } from "../../domains/agency/index.js";
+import { canOpenSite, findPersonByEmail, workspaceRole } from "../../domains/agency/index.js";
 import { cmsOrigin, loadAgency } from "../agency/service.js";
 import { getCmsAuthMode, getCmsEditors } from "../auth/config.js";
 import { mayViewCollection } from "../auth/operations.js";
@@ -31,7 +31,7 @@ async function inboxAddress(email: string): Promise<string | undefined> {
     const { doc } = await loadAgency({ fresh: true });
     const client = doc.workspaces.find(({ key }) => key === workspace.key);
     const person = findPersonByEmail(doc, email);
-    if (!client?.sites.some((candidate) => candidate.slug === site.slug) || !person) return;
+    if (!client || !person || !canOpenSite(doc, person.id, client, site.slug)) return;
     const role = workspaceRole(doc, person.id, client);
     if (!role || !mayViewCollection("form-submissions", { ...person, scope: "cms", role })) return;
     slug = client.slug;
