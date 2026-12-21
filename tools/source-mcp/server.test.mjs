@@ -27,7 +27,7 @@ test("stdio tools bind a fixed host and session, and reject ambiguous paths", as
   const run = (name, input) => client.callTool({ name, arguments: input });
   assert.equal((await run("create_site", { ...args, name: "Shop" })).isError, false);
   assert.equal((await run("read_site_schema", args)).isError, false);
-  const update = { expectedVersion: 2, collections: [{ id: "custom-books", label: "Books", fields: [] }] };
+  const update = { expectedVersion: 2, collections: [{ id: "faqs" }, { id: "custom-books", label: "Books", fields: [] }] };
   assert.equal((await run("update_site_schema", { ...args, ...update })).isError, false);
   assert.deepEqual(calls[2], ["PATCH", "/api/cms/agency/workspaces/studio/sites/shop/schema", "Bearer fixture", update]);
   assert.equal((await run("read_site_schema", { ...args, workspace: "../escape" })).isError, true);

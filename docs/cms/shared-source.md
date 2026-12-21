@@ -22,6 +22,11 @@ The directory document is the atomic write interface for existing agency command
 
 ## Manage a schema through MCP
 
+New shared websites start with an empty CMS. Pages, media, redirects and site settings stay available. Earlier websites retain the built-in collections they already had. Dedicated backends are unchanged.
+
+On a new site, declare exactly the editorial collections it needs. A custom collection is visible even with zero records. You can also include built-in definitions by ID alone, for example `{"id":"faqs"}`. Other choices include `testimonials`, `authors`, `article-categories`, `clients` and `services`. Include both authors and article categories with `articles`, and both clients and services with `case-studies` or `composer-examples`. Include the targets of custom references. Omitted built-ins have empty public feeds for template builds and cannot be edited. Existing selections are additive.
+
+
 Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolute/path/to/tools/source-mcp/server.mjs` as a stdio server. Supply a signed-in Source session through a secret environment variable named `SOURCE_SESSION_TOKEN`. The default API origin is `https://api.threeacts.dev`. Set `SOURCE_API_ORIGIN` only for a trusted deployment. Renew expired sessions and never commit them.
 
 1. Use `create_site` with `workspace`, `site`, `name` and optionally `projectKey`, or use New site in Source.
@@ -42,7 +47,7 @@ Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolut
 }
 ```
 
-3. Refresh the editor. Title and slug are automatic. Add optional fields and change labels in place. Removing a field or collection, changing types, or requiring a new field in an existing collection requires a reviewed migration. The API validates up to 16 custom collections with 24 custom fields each. The equivalent HTTP path is `GET` or `PATCH /api/cms/agency/workspaces/{key}/sites/{slug}/schema`.
+3. Choose **Refresh collections** in the empty CMS or reload the editor. Title and slug are automatic for custom collections. Add optional fields and change labels in place. Removing a field or collection, changing types, or requiring a new field in an existing collection requires a reviewed migration. The API validates up to 16 custom collections with 24 custom fields each. The equivalent HTTP path is `GET` or `PATCH /api/cms/agency/workspaces/{key}/sites/{slug}/schema`.
 4. Use `restrict_editor` with `workspace`, `personId`, `projects` and `sites` to restrict an existing editor. This tool cannot make someone an administrator.
 
 ## Consistency and history

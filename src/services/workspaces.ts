@@ -4,7 +4,7 @@ import type { VercelRequest } from "@vercel/node";
 import { projectKeyForSite, type AgencyDocument, type ProjectView } from "../domains/agency/index.js";
 import { ApiError } from "./http.js";
 
-export type Site = { collections?: unknown[]; slug: string; name: string; siteUrl?: string; previewImageUrl?: string; features?: SiteFeature[] };
+export type Site = { explicitCollections?: true; collections?: unknown[]; slug: string; name: string; siteUrl?: string; previewImageUrl?: string; features?: SiteFeature[] };
 /**
  * `key` is the workspace's immutable identity: environment prefixes, storage
  * paths, the `X-Workspace` header and shop sessions all use it. `slug` is

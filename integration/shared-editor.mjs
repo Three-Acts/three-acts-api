@@ -5,7 +5,7 @@ import { signSessionToken } from "../src/domains/auth/server/index.ts";
 import { requireCmsAuth } from "../src/services/auth/sessions.ts";
 import { MemoryAgencyStore } from "../src/services/agency/store.ts";
 import { setAgencyStoreForTests } from "../src/services/agency/service.ts";
-import { createRecord, listPublishedRecords, publishQueued, saveRecord, setPublishStatus } from "../src/services/cms/service.ts";
+import { createRecord, listCollections, listPublishedRecords, publishQueued, saveRecord, setPublishStatus } from "../src/services/cms/service.ts";
 import { withWorkspace } from "../src/services/workspaces.ts";
 
 // Supply the PostgREST transport only. The real CMS, Supabase client, database
@@ -33,6 +33,7 @@ const doc = sampleAgency();
 const w = doc.workspaces.find(x => x.key === "cedar-house");
 const target = w.sites.find(x => x.slug === "journal");
 const collection = "custom-shows";
+target.explicitCollections = true;
 target.collections = [{ id: collection, label: "Shows", fields: [{ key: "tickets", label: "Tickets", type: "number" }] }];
 const person = SAMPLE_PEOPLE.daniel;
 w.members.find(m => m.personId === person.id).access = { projects: [], sites: ["journal"] };
@@ -49,6 +50,10 @@ const run = (site, editor, work) => {
 const edit = fn => run("journal", true, fn);
 const live = () => run("journal", false, () => listPublishedRecords(collection, {}));
 await assert.rejects(run("main", true, () => assert.fail("sibling access")), { status: 403 });
+const available = await edit(() => listCollections());
+assert.deepEqual(available.filter(c => !c.settingsView).map(c => [c.id, c.count]), [[collection, 0]]);
+await assert.rejects(edit(() => createRecord("authors", { name: "Unexpected" })), { code: "not_found" });
+assert.equal((await run("journal", false, () => listPublishedRecords("articles", {}))).total, 0);
 const draft = await edit(() => createRecord(collection, { title: "Concert", slug: "concert", tickets: 42 }));
 assert.equal((await live()).total, 0);
 const [queued] = await edit(() => setPublishStatus(collection, [draft.id], "queued_to_publish"));
