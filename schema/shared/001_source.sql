@@ -68,7 +68,7 @@ revoke all on all tables in schema source_private from public, anon, authenticat
 
 -- The original directory retains passwords and invitations. A transaction that
 -- cannot project its users, roles or sites cannot commit the directory either.
-create function source_private.sync_directory() returns trigger
+create or replace function source_private.sync_directory() returns trigger
 language plpgsql security definer set search_path = '' as $$
 declare d jsonb := new.document; w jsonb; m jsonb; k text;
 begin
@@ -78,8 +78,14 @@ begin
      jsonb_typeof(d->'workspaces') is distinct from 'array' then
     raise exception 'Invalid directory';
   end if;
-  delete from source_private.members;
-  delete from source_private.people;
+  -- Only replace the previous directory’s grants and identities. Hosted
+  -- PostgREST rejects unconditional DELETE even in a trigger.
+  if tg_op = 'UPDATE' then
+    delete from source_private.members
+      where workspace in (select value->>'key' from jsonb_array_elements(old.document->'workspaces'));
+    delete from source_private.people
+      where id in (select value->>'id' from jsonb_array_elements(old.document->'people'));
+  end if;
   insert into source_private.people
   select p->>'id', p->>'email', p->>'name', p->>'sessionVersion', t->>'role'
   from jsonb_array_elements(d->'people') p

@@ -60,3 +60,20 @@ begin
     raise exception 'Revocation failed';
   exception when sqlstate 'PT403' then null; end;
 end $$;
+
+-- Directory writes may retire people and whole workspaces. Preserve records,
+-- retire sites, and remove the grants and identities that are no longer present.
+begin;
+update public.agency_documents
+  set document=(document #- '{workspaces,0}') #- '{people,1}'
+  where id='agency';
+do $$
+begin
+  if exists(select from source_private.people where id='editor')
+     or exists(select from source_private.sites where workspace='one' and active)
+     or not exists(select from source_private.sites where workspace='two' and active)
+     or not exists(select from source_private.checkpoints where workspace='one') then
+    raise exception 'Incorrect directory projection after removal';
+  end if;
+end $$;
+rollback;
