@@ -25,6 +25,9 @@ test("a canonical-only change requires rebuilding without declaring a failed dep
   assert.equal(await check({ ...stale, revision: "different" }), undefined);
   assert.equal(await verifiedLiveSince(id, buildRevision(current), async () => current, async () => when, async () => stale), undefined);
   assert.deepEqual(await check(current), { since: when });
+  assert.deepEqual(await check({ ...current, homepageSource: "launch" }), { since: when, homepageSource: "launch" });
+  assert.deepEqual(await check({ ...current, homepageSource: "unknown" }), { since: when });
+  assert.equal(await check({ ...current, revision: "different", homepageSource: "launch" }), undefined);
 });
 
 test("the canonical feature digest distinguishes an editorial build from account and forms builds", () => {

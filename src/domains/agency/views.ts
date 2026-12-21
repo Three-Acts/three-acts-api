@@ -14,7 +14,7 @@ import {
 import { invitationAccount, invitationBlock, invitationDomainIssue, type InvitationAccount } from "./commands.js";
 import { notFound } from "./errors.js";
 import { projectKeyForSite, workspaceProjects, type ProjectView } from "./projects.js";
-import type { ActivityKind, AgencyDocument, AgencyRole, Invitation, Person, Site, SiteAccess, TeamRole, Workspace, WorkspaceRole } from "./model.js";
+import type { ActivityKind, AgencyDocument, AgencyRole, Invitation, Person, Site, SiteAccess, SiteHosting, TeamRole, Workspace, WorkspaceRole } from "./model.js";
 
 /**
  * Read models the CMS renders. They never include password hashes,
@@ -147,8 +147,13 @@ function invitationView(doc: AgencyDocument, invitation: Invitation, now: string
   };
 }
 
-function siteView(site: Site): SiteView {
-  const { slug, name, siteUrl, previewImageUrl } = site;
+// Only use a completed managed binding. A manually entered website URL
+// is not evidence that a site produces a thumbnail.
+function siteView(site: Site, hosting?: SiteHosting): SiteView {
+  const { slug, name, siteUrl } = site;
+  const origin = hosting?.state === "ready" ? hosting.productionUrl : undefined;
+  const previewImageUrl = origin && /^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin)
+    ? origin + "/three-acts-thumbnail.jpg" : site.previewImageUrl;
   return { slug, name, projectKey: projectKeyForSite(site), ...(siteUrl ? { siteUrl } : {}), ...(previewImageUrl ? { previewImageUrl } : {}) };
 }
 
@@ -160,7 +165,7 @@ function workspaceView(doc: AgencyDocument, personId: string, workspace: Workspa
     slug: workspace.slug,
     name: workspace.name,
     ...(workspace.logoUrl ? { logoUrl: workspace.logoUrl } : {}),
-    sites: sites.map(siteView),
+    sites: sites.map(site => siteView(site, doc.hosting?.[workspace.key + "/" + site.slug])),
     projects: workspaceProjects(workspace).filter(({ key }) =>
       !access || access.projects.includes(key) || sites.some((site) => projectKeyForSite(site) === key)),
     memberCount: access ? 1 : workspace.members.length,

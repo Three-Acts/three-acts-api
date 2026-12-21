@@ -136,7 +136,7 @@ export function samePublication(value: unknown, current: PublicationMarker): boo
 export async function inspectPublication(
   id: string | undefined, expected: string | undefined,
   read = publicationMarker, live = getLiveDeploymentCreatedAt, fetchMarker = readLiveMarker
-): Promise<{ since?: string; rebuildCanonical?: string } | undefined> {
+): Promise<{ since?: string; rebuildCanonical?: string; homepageSource?: "launch" } | undefined> {
   if (!id || !expected || !/^[a-f0-9]{64}$/.test(expected)) return undefined;
   try {
     const origin = verificationOrigin(workspaceEnv("PUBLISH_VERIFY_ORIGIN"));
@@ -145,7 +145,14 @@ export async function inspectPublication(
     const when = await live({ id, host: origin.hostname });
     if (!when) return undefined;
     const served = await fetchMarker(origin);
-    if (samePublication(served, current)) return { since: when };
+    if (samePublication(served, current)) {
+      // A build can serve its bundled launch copy before the first CMS publish.
+      // Treat this only as display metadata on a verified deployment.
+      if (served && typeof served === "object" && "homepageSource" in served && served.homepageSource === "launch") {
+        return { since: when, homepageSource: "launch" };
+      }
+      return { since: when };
+    }
     if (current.canonicalOrigin && served && typeof served === "object" &&
         samePublication({ ...served, canonicalOrigin: current.canonicalOrigin }, current)) {
       return { rebuildCanonical: current.canonicalOrigin };
@@ -169,7 +176,7 @@ export async function currentPublication(id: string | undefined) {
   try {
     const current = await publicationMarker();
     const result = await inspectPublication(id, buildRevision(current), async () => current);
-    return { live: Boolean(result?.since), rebuildCanonical: result?.rebuildCanonical };
+    return { live: Boolean(result?.since), rebuildCanonical: result?.rebuildCanonical, homepageSource: result?.homepageSource };
   } catch {
     return { live: false };
   }
