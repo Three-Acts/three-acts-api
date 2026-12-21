@@ -1,3 +1,5 @@
+import { sharedStore } from "./shared-store.js";
+import { sharedCms } from "../workspaces.js";
 import path from "node:path";
 import { MAIN_SITE_SLUG, currentSite, currentWorkspace, requireWorkspace, siteKey, workspaceEnv, workspacesEnabled } from "../workspaces.js";
 import { FileBlobStore, FileDataStore, resolveDataDir } from "./file-store.js";
@@ -71,6 +73,7 @@ export function resolveSiteDataDir(): string {
 export function getDataStore(): CmsDataStore {
   if (workspacesEnabled()) requireWorkspace();
   if (testDataStore) return testDataStore;
+  if (sharedCms()) return sharedStore();
   if ((isProduction() || isVercelEnvironment()) && (!workspacesEnabled() || !workspaceEnv("SUPABASE_URL") || !workspaceEnv("SUPABASE_SERVICE_ROLE_KEY"))) {
     throw new Error("Hosted sites require a dedicated database.");
   }

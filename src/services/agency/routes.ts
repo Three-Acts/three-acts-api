@@ -1,7 +1,9 @@
+import { siteSchema } from "./site-schema.js";
 import { randomBytes } from "node:crypto";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import {
   agencySettingsView,
+  assignSiteAccess,
   changeMemberRole,
   checkLogo,
   createProject,
@@ -48,7 +50,7 @@ import { inheritedSiteFeatures } from "../features.js";
 import { requireFinanceUnconfiguredForRetirement } from "../finance/lifecycle.js";
 import { shopBindingForSite, shopFeatureConflict } from "../shop/project-binding.js";
 import { requireUnboundShopSite } from "../shop/project-binding.js";
-import { agencyEnabled } from "../workspaces.js";
+import { agencyEnabled, sharedCms } from "../workspaces.js";
 import { EmailDeliveryError, sendInvitationEmail } from "./mailer.js";
 import { cmsOrigin, invitationUrl, mutateAgency, queryAgency, requireAgencyPerson, touchPerson } from "./service.js";
 
@@ -272,6 +274,16 @@ route("POST", "workspaces/:key/sites", async (context) => {
   });
   return workspaceDetailView(doc, context.person.id, context.params.key);
 });
+route("GET", "workspaces/:key/sites/:siteSlug/schema", async ({ doc, person, params }) => {
+  if (!sharedCms()) throw new ApiError(404, "feature_disabled", "Shared CMS is disabled.");
+  return queryAgency(doc, siteSchema, person.id, { key: params.key, siteSlug: params.siteSlug });
+});
+route("PATCH", "workspaces/:key/sites/:siteSlug/schema", async (context) => {
+  if (!sharedCms()) throw new ApiError(404, "feature_disabled", "Shared CMS is disabled.");
+  const { key, siteSlug } = context.params;
+  const { expectedVersion, collections } = context.body;
+  return (await run(context, siteSchema, { key, siteSlug, update: { expectedVersion, collections } })).result;
+});
 route("GET", "workspaces/:key/sites/:siteSlug/features", async ({ doc, person, params }) => {
   const { key, siteSlug } = params;
   return queryAgency(doc, siteFeatureSettings, person.id, { key, siteSlug, inherited: () => inheritedSiteFeatures(key, siteSlug) });
@@ -284,6 +296,9 @@ route("PATCH", "workspaces/:key/sites/:siteSlug/features", async (context) => {
     features: context.body.features,
     inherited: () => inheritedSiteFeatures(key, siteSlug),
     validate: (workspace, site, features) => {
+      if (sharedCms() && features.some((feature) => feature !== "analytics")) {
+        throw invalid("features", "Shared sites currently support editorial content and analytics only.");
+      }
       const conflict = shopFeatureConflict(shopBindingForSite(workspace, site), site.slug, features);
       if (conflict) throw invalid("features", conflict);
     }
@@ -301,10 +316,21 @@ route("DELETE", "workspaces/:key/sites/:siteSlug", async (context) => {
 
 // Workspace members ---------------------------------------------------------
 route("GET", "workspaces/:key/members", async ({ doc, person, params, now }) => membersView(doc, person.id, params.key, now));
-route("POST", "workspaces/:key/invitations", async (context) => {
+async function inviteWorkspaceMember(context: Context) {
   cmsOrigin();
-  const { doc, result } = await run(context, inviteMember, { key: context.params.key, email: context.body.email, role: context.body.role });
+  const { doc, result } = await run(context, inviteMember, { key: context.params.key, email: context.body.email, role: context.body.role, access: context.body.access });
   return sendNewInvitation(context, doc, result);
+}
+route("POST", "workspaces/:key/invitations", inviteWorkspaceMember);
+// A pre-upgrade deployment must never silently downgrade a scoped invitation to workspace-wide.
+route("POST", "workspaces/:key/invitations/scoped", async (context) => {
+  if (context.body.access == null) throw invalid("access", "Select the editor’s projects or sites.");
+  return inviteWorkspaceMember(context);
+});
+route("PATCH", "workspaces/:key/members/:personId/access", async (context) => {
+  const { key, personId } = context.params;
+  const { result } = await run(context, assignSiteAccess, { key, personId, access: context.body.access });
+  return { access: result };
 });
 route("PATCH", "workspaces/:key/members/:personId", async (context) => {
   const { key, personId } = context.params;

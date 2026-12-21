@@ -77,7 +77,7 @@ test("roles resolve to the capabilities in the spec's matrix", () => {
 
   assert.equal(workspaceCapabilities(doc, P.ama.id, workspace).delete, true);
   assert.deepEqual(workspaceCapabilities(doc, P.hannah.id, workspace), {
-    open: true, manageSites: true, manageMembers: true, invite: true, editSettings: true, delete: false
+    open: true, manageSites: true, manageMembers: true, editorAccess: true, invite: true, editSettings: true, delete: false
   });
   assert.deepEqual(workspaceCapabilities(doc, P.daniel.id, workspace), {
     open: true, manageSites: false, manageMembers: false, invite: false, editSettings: false, delete: false

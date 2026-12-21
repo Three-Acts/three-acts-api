@@ -4,7 +4,7 @@ import type { VercelRequest } from "@vercel/node";
 import { projectKeyForSite, type AgencyDocument, type ProjectView } from "../domains/agency/index.js";
 import { ApiError } from "./http.js";
 
-export type Site = { slug: string; name: string; siteUrl?: string; previewImageUrl?: string; features?: SiteFeature[] };
+export type Site = { collections?: unknown[]; slug: string; name: string; siteUrl?: string; previewImageUrl?: string; features?: SiteFeature[] };
 /**
  * `key` is the workspace's immutable identity: environment prefixes, storage
  * paths, the `X-Workspace` header and shop sessions all use it. `slug` is
@@ -13,7 +13,7 @@ export type Site = { slug: string; name: string; siteUrl?: string; previewImageU
  */
 export type Workspace = { key: string; slug: string; name: string; members: string[]; sites: Site[] };
 type WorkspaceConfig = Omit<Workspace, "sites" | "key"> & Partial<Pick<Site, "siteUrl" | "previewImageUrl">> & { sites?: Site[] };
-export type Scope = { workspace: Workspace; project: ProjectView; site: Site; agency?: AgencyDocument };
+export type Scope = { editor?: { id: string; sessionVersion?: string }; workspace: Workspace; project: ProjectView; site: Site; agency?: AgencyDocument };
 
 export const MAIN_SITE_SLUG = "main";
 export const DEFAULT_WORKSPACE = "default";
@@ -176,6 +176,16 @@ export function configuredWorkspaces(selected?: { key: string; site: string }): 
   } catch {
     throw new ApiError(503, "workspaces_unconfigured", "Check the server's workspace, database, and site configuration.");
   }
+}
+
+export function sharedCms() {
+  return process.env.SOURCE_SHARED_CMS === "1";
+}
+
+export function requestScope() {
+  const scope = context.getStore();
+  if (!scope) throw new ApiError(400, "workspace_required", "Select a website.");
+  return scope;
 }
 
 export function currentWorkspace(): Workspace | undefined {

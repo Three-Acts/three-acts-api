@@ -4,7 +4,7 @@ import type { VercelRequest } from "@vercel/node";
 import { getAuthSecret } from "./auth/config.js";
 import { ApiError } from "./http.js";
 import { getServiceClient } from "./supabase.js";
-import { agencyEnabled, currentWorkspace, isHosted, siteKey } from "./workspaces.js";
+import { sharedCms, agencyEnabled, currentWorkspace, isHosted, siteKey } from "./workspaces.js";
 
 function unavailable(): never {
   throw new ApiError(503, "limits_unavailable", "Request protection is temporarily unavailable.");
@@ -26,7 +26,7 @@ export async function checkEditorLimits() {
 /** Server-side budgets shared across replicas. Neither email nor address is stored. */
 export async function limitRequest(request: VercelRequest, action: string, subject: unknown, max: number, agency = false) {
   if (!isHosted()) return;
-  const client = (agency ? agencyLimitClient() : currentWorkspace() && getServiceClient()) || unavailable();
+  const client = (agency || sharedCms() ? agencyLimitClient() : currentWorkspace() && getServiceClient()) || unavailable();
   const scope = agency ? "cms" : siteKey();
   async function consume(kind: string, value: string, maximum: number) {
     const bucket_key = createHmac("sha256", getAuthSecret()).update(JSON.stringify([scope, action, kind, value])).digest("hex");

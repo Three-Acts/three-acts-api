@@ -8,7 +8,7 @@ import {
   type CmsField
 } from "../../domains/cms-schema/index.js";
 import { ApiError } from "../http.js";
-import { workspaceEnv } from "../workspaces.js";
+import { currentSite, sharedCms, workspaceEnv } from "../workspaces.js";
 import { formOptionsForSource } from "../forms/definitions.js";
 
 const scalarTypes = ["text", "textarea", "number", "boolean", "datetime"] as const;
@@ -154,7 +154,7 @@ function withFormOptions(registry: CmsCollection[]): CmsCollection[] {
 }
 
 export function siteCollectionRegistry(): CmsCollection[] {
-  const input = workspaceEnv("CMS_EDITORIAL_COLLECTIONS");
+  const input = sharedCms() ? JSON.stringify(currentSite()?.collections ?? []) : workspaceEnv("CMS_EDITORIAL_COLLECTIONS");
   if (input === undefined) return withFormOptions(collectionRegistry);
   if (cached?.input === input) return withFormOptions(cached.registry);
   try {

@@ -26,3 +26,19 @@ jobs:
       # The inherited seed speed test measures wall time while other tests run.
       - run: npm test -- --test-concurrency=2
       - run: npm run build
+  shared:
+    name: Shared site isolation and MCP
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm ci --ignore-scripts --prefix tools/source-mcp
+      - run: npm --prefix tools/source-mcp test
+      - name: Exercise isolated PostgreSQL permissions, publication and concurrency
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          bash integration/shared-source.sh

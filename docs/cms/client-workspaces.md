@@ -2,7 +2,11 @@
 
 Create each website with **Use this template** on the standalone [Three Acts Web template](https://github.com/Three-Acts/three-acts-web). A client workspace groups that client's websites, such as a main site and a campaign landing page. Each site has its own content, data, and deployment. Workspace membership gives an editor access to the sites in that workspace.
 
-## Configure the API and CMS
+## Shared editorial sites
+
+[Shared Source](shared-source.md) uses one Supabase project for the directory and all editorial sites. With `SOURCE_SHARED_CMS=1`, skip the dedicated database setup below. Administrators can create sites, change custom collection definitions and limit editor access without adding deployment variables.
+
+## Configure the API and CMS in dedicated mode
 
 1. Create a Supabase project for each site in the target environment. Apply the SQL files in `schema/migrations` in filename order. Keep the service-role credentials in the API deployment's environment. See the [schema setup](../../schema/README.md).
 2. Set `CMS_WORKSPACES` on the API to a JSON array. Use lowercase slugs of up to 48 characters with letters, digits, and single hyphens. Each configured workspace lists its editor emails and a `sites` array. Use slug `main` for a main website. An empty sites array lets you prepare a workspace before adding a site. The optional `siteUrl` is the site's public HTTPS origin. Set `previewImageUrl` to a public HTTPS screenshot URL for the card. Both URLs accept loopback HTTP in local development.

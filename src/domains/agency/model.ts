@@ -35,7 +35,11 @@ export type TeamMembership = {
   joinedAt: string;
 };
 
+/** Absent means the whole workspace. Empty lists grant no sites. */
+export type SiteAccess = { projects: string[]; sites: string[] };
+
 export type WorkspaceMembership = {
+  access?: SiteAccess;
   personId: string;
   role: WorkspaceRole;
   addedAt: string;
@@ -50,6 +54,9 @@ export type Project = {
 };
 
 export type Site = {
+  /** Validated, operator-managed editorial definitions, never raw SQL. */
+  collections?: unknown[];
+  schemaVersion?: number;
   /** Immutable. Part of the site's environment prefix, storage paths and CMS links. */
   slug: string;
   name: string;
@@ -85,7 +92,7 @@ export type Workspace = {
 
 export type InvitationTarget =
   | { kind: "team"; role: TeamRole; workspaceKeys: string[] }
-  | { kind: "workspace"; workspaceKey: string; role: WorkspaceRole };
+  | { kind: "workspace"; workspaceKey: string; role: WorkspaceRole; access?: SiteAccess };
 
 export type Invitation = {
   id: string;

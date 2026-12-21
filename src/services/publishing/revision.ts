@@ -1,3 +1,5 @@
+import { sharedRevision } from "../cms/shared-store.js";
+import { sharedCms } from "../workspaces.js";
 import { createHash, randomUUID } from "node:crypto";
 import { request } from "node:https";
 import { isIP } from "node:net";
@@ -43,6 +45,7 @@ export function verifyDeployments() {
 }
 
 export async function readRevision(): Promise<string | undefined> {
+  if (sharedCms()) return sharedRevision();
   const client = getServiceClient();
   if (!client) {
     if (isHosted()) unavailable();

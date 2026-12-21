@@ -2,7 +2,7 @@ import type { VercelRequest } from "@vercel/node";
 import { timingSafeEqual } from "node:crypto";
 import type { AuthUser, Session } from "../../domains/auth/index.js";
 import { signSessionToken, verifySessionToken } from "../../domains/auth/server/index.js";
-import { canSignIn, findPerson, workspaceCapabilities, workspaceRole, type AgencyDocument, type Person } from "../../domains/agency/index.js";
+import { canOpenSite, canSignIn, findPerson, workspaceCapabilities, workspaceRole, type AgencyDocument, type Person } from "../../domains/agency/index.js";
 import { requireFeature, siteFeatures } from "../features.js";
 import { ApiError } from "../http.js";
 import { shopSessionSecret, withProjectShopData } from "../shop/project-shop.js";
@@ -15,6 +15,7 @@ import {
   editorWorkspaces,
   isHosted,
   requireWorkspace,
+  requestScope,
   siteKey,
   workspacesEnabled
 } from "../workspaces.js";
@@ -124,6 +125,11 @@ function requireAgencySiteAuth(request: VercelRequest): AuthUser {
   if (!workspace || !workspaceCapabilities(doc, person.id, workspace).open) {
     throw new ApiError(403, "forbidden", "You do not have access to this workspace.");
   }
+  const selected = requestScope();
+  if (!canOpenSite(doc, person.id, workspace, selected.site.slug)) {
+    throw new ApiError(403, "forbidden", "You do not have access to this site.");
+  }
+  selected.editor = { id: person.id, sessionVersion: person.sessionVersion };
   return { ...user, name: person.name, role: workspaceRole(doc, person.id, workspace) ?? "editor" };
 }
 

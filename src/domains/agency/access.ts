@@ -21,6 +21,8 @@ export type WorkspaceCapabilities = {
   manageSites: boolean;
   /** See and change members' roles, remove members. */
   manageMembers: boolean;
+  /** Supports restricting client editors at invitation and afterwards. */
+  editorAccess?: true;
   /** Invite people, resend and revoke invitations, see pending invitations. */
   invite: boolean;
   /** Change the name, address and logo. */
@@ -89,6 +91,7 @@ export function workspaceCapabilities(doc: AgencyDocument, personId: string, wor
     open: true,
     manageSites: admin,
     manageMembers: admin,
+    ...(admin && { editorAccess: true as const }),
     invite: admin && (onTeam || doc.settings.clientsCanInvite),
     editSettings: admin,
     delete: isAgencyAdmin(doc, personId)
@@ -97,6 +100,16 @@ export function workspaceCapabilities(doc: AgencyDocument, personId: string, wor
 
 export function visibleWorkspaces(doc: AgencyDocument, personId: string): Workspace[] {
   return doc.workspaces.filter((workspace) => workspaceRole(doc, personId, workspace));
+}
+
+export function canOpenSite(doc: AgencyDocument, personId: string, workspace: Workspace, slug: string): boolean {
+  const site = workspace.sites.find((candidate) => candidate.slug === slug);
+  if (!site) return false;
+  if (isAgencyAdmin(doc, personId)) return true;
+  const member = workspace.members.find((entry) => entry.personId === personId);
+  if (!member) return false;
+  const access = member.access;
+  return access === undefined || access.sites.includes(slug) || access.projects.includes(site.projectKey ?? slug);
 }
 
 /** Someone can sign in while they're on the team or belong to at least one workspace. */

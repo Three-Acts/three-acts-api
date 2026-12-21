@@ -2,6 +2,7 @@ import { LEGACY_SITE_FEATURES, parseSiteFeatures, type SiteFeature, type SiteFea
 import {
   adminMembers,
   agencyCapabilities,
+  canOpenSite,
   canSignIn,
   findPerson,
   findPersonByEmail,
@@ -20,6 +21,7 @@ import {
   type Person,
   type Project,
   type Site,
+  type SiteAccess,
   type TeamRole,
   type Workspace,
   type WorkspaceRole
@@ -420,9 +422,9 @@ export const acceptInvitation: Command<AcceptInvitationInput, Person> = (doc, co
     if (!workspace) throw notFound("This workspace no longer exists.");
     const membership = workspace.members.find(({ personId }) => personId === person.id);
     if (membership) {
-      if (target.role === "admin") membership.role = "admin";
+      if (target.role === "admin") { membership.role = "admin"; delete membership.access; }
     } else if (!isAgencyAdmin(doc, person.id)) {
-      workspace.members.push({ personId: person.id, role: target.role, addedAt: context.now, addedBy: invitation.invitedBy });
+      workspace.members.push({ personId: person.id, role: target.role, ...(target.access && { access: target.access }), addedAt: context.now, addedBy: invitation.invitedBy });
     }
     recordActivity(doc, acceptingContext, { kind: "invitation_accepted", workspaceKey: workspace.key, subjectId: invitation.invitedBy });
   }
@@ -566,7 +568,9 @@ function configuredSiteFeatureSettings(site: Site, inherited?: () => SiteFeature
 
 export const siteFeatureSettings: Command<SiteFeatureTarget, SiteFeatureSettings> = (doc, context, input) => {
   const workspace = workspaceFor(doc, context, input.key);
-  return configuredSiteFeatureSettings(requireSite(workspace, input.siteSlug), input.inherited);
+  const site = requireSite(workspace, input.siteSlug);
+  if (!canOpenSite(doc, context.actorId, workspace, site.slug)) throw notFound("Site not found.");
+  return configuredSiteFeatureSettings(site, input.inherited);
 };
 
 type UpdateSiteFeatureTarget = SiteFeatureTarget & {
@@ -607,11 +611,38 @@ export const removeSite: Command<{ key: unknown; siteSlug: unknown; validateRemo
 // ---------------------------------------------------------------------------
 // Workspace members
 
-export const inviteMember: Command<{ key: unknown; email: unknown; role: unknown }, Invitation> = (doc, context, input) => {
+function siteAccess(workspace: Workspace, role: WorkspaceRole, value: unknown): SiteAccess | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (role !== "editor" || !value || typeof value !== "object" ||
+      Object.keys(value).some((key) => key !== "projects" && key !== "sites")) {
+    throw invalid("access", "Only editors can have restricted site access.");
+  }
+  const { sites, projects } = value as SiteAccess;
+  if (!Array.isArray(sites) || !Array.isArray(projects) ||
+      !sites.every((slug) => workspace.sites.some((site) => site.slug === slug)) ||
+      !projects.every((key) => workspace.projects?.some((project) => project.key === key))) {
+    throw invalid("access", "Choose projects and sites within this workspace.");
+  }
+  return { sites: [...new Set(sites)], projects: [...new Set(projects)] };
+}
+
+export const assignSiteAccess: Command<{ key: unknown; personId: unknown; access: unknown }, SiteAccess | null> = (doc, context, input) => {
+  const { workspace, membership } = memberOf(doc, context, input.key, input.personId);
+  if (input.access === undefined || membership.role !== "editor" || isAgencyAdmin(doc, membership.personId)) {
+    throw invalid("access", "Choose an editor and supply a scope or explicitly grant the whole workspace.");
+  }
+  const access = siteAccess(workspace, membership.role, input.access);
+  if (access) membership.access = access;
+  else delete membership.access;
+  return access ?? null;
+};
+
+export const inviteMember: Command<{ key: unknown; email: unknown; role: unknown; access?: unknown }, Invitation> = (doc, context, input) => {
   const workspace = workspaceFor(doc, context, input.key);
   if (!workspaceCapabilities(doc, context.actorId, workspace).invite) throw forbidden();
   const email = requireEmail("email", input.email);
   const role = requireWorkspaceRole(input.role);
+  const access = siteAccess(workspace, role, input.access);
   const existing = findPersonByEmail(doc, email);
   if (existing && workspaceRole(doc, existing.id, workspace)) {
     throw conflict("already_member", `This person is already in ${workspace.name}.`, "email");
@@ -627,7 +658,7 @@ export const inviteMember: Command<{ key: unknown; email: unknown; role: unknown
   const invitation: Invitation = {
     id: context.newId("inv"),
     email,
-    target: { kind: "workspace", workspaceKey: workspace.key, role },
+    target: { kind: "workspace", workspaceKey: workspace.key, role, ...(access && { access }) },
     invitedBy: context.actorId,
     createdAt: context.now,
     sentAt: context.now,
@@ -650,6 +681,7 @@ export const changeMemberRole: Command<{ key: unknown; personId: unknown; role: 
   const { workspace, membership } = memberOf(doc, context, input.key, input.personId);
   const role = requireWorkspaceRole(input.role);
   assertKeepsAnAdmin(workspace, membership.personId, role);
+  if (role === "admin") delete membership.access;
   membership.role = role;
 };
 
