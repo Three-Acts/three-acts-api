@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { requireWorkspace, siteKey, workspaceEnv, workspacesEnabled } from "./workspaces.js";
+import { sharedCms, requireWorkspace, siteKey, workspaceEnv, workspacesEnabled } from "./workspaces.js";
 
 /**
  * Server-only Supabase client foundation.
@@ -16,6 +16,7 @@ const clients = new Map<string, SupabaseClient>();
 
 export function getServiceClient(): SupabaseClient | null {
   if (workspacesEnabled()) requireWorkspace();
+  if (sharedCms()) return null; // Never send a site request to a stale dedicated credential.
   const key = siteKey();
   const cached = clients.get(key);
   if (cached) return cached;

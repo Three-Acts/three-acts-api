@@ -1,5 +1,5 @@
 import { LEGACY_SITE_FEATURES, parseSiteFeatures, type SiteFeature } from "../contracts/site-contract.js";
-import { currentAgency, currentSite, currentWorkspace, environmentPrefix, MAIN_SITE_SLUG, DEFAULT_WORKSPACE } from "./workspaces.js";
+import { sharedCms, currentAgency, currentSite, currentWorkspace, environmentPrefix, MAIN_SITE_SLUG, DEFAULT_WORKSPACE } from "./workspaces.js";
 import { ApiError } from "./http.js";
 import { canManageShopAtSite, sharedShopBinding, shopFeatureConflict, unconfigured } from "./shop/project-binding.js";
 
@@ -22,7 +22,7 @@ function resolveFeatureConfiguration(value: unknown): SiteFeature[] {
 export function inheritedSiteFeatures(workspaceKey: string, siteSlug: string): SiteFeature[] {
   const value = configuredEnvironmentFeatures(workspaceKey, siteSlug);
   return value === undefined
-    ? [...LEGACY_SITE_FEATURES]
+    ? (sharedCms() ? [] : [...LEGACY_SITE_FEATURES])
     : resolveFeatureConfiguration([...new Set(value.split(",").map((part) => part.trim()).filter(Boolean))]);
 }
 
@@ -36,6 +36,9 @@ export function siteFeatures(): SiteFeature[] {
   const workspaceKey = currentWorkspace()?.key ?? DEFAULT_WORKSPACE;
   const site = currentSite() ?? { slug: MAIN_SITE_SLUG };
   const features = effectiveSiteFeatures(workspaceKey, site);
+  if (sharedCms() && features.some((feature) => feature !== "analytics")) {
+    throw new ApiError(503, "features_unconfigured", "This site requires a dedicated transactional backend.");
+  }
   const shop = sharedShopBinding();
   if (shopFeatureConflict(shop, site.slug, features)) unconfigured();
 

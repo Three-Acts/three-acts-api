@@ -922,3 +922,47 @@ test("a registry outage fails safely without returning stale permissions", async
   setAgencyStoreForTests(new Unavailable());
   refused(await call(collections, { workspace: "cedar-house", token: hannah }), 503, "agency_unavailable");
 });
+
+test("restricted editors see and open only selected projects and sites, including on a reused session", async t => {
+  await useAgency(t);
+  const root = "workspaces/cedar-house";
+  const scope = { workspace: "cedar-house", token: daniel };
+  const endpoint = root + "/members/" + P.daniel.id + "/access";
+  const grant = { access: { sites: ["journal"], projects: [] } };
+  refused(await api("PATCH", endpoint, daniel, grant), 403);
+  refused(await api("PATCH", endpoint, hannah, {}), 422);
+  refused(await api("PATCH", endpoint, hannah, { access: { sites: ["missing"], projects: [] } }), 422);
+  data(await api("PATCH", endpoint, hannah, grant));
+  const view = data<WorkspaceView>(await api("GET", root, daniel));
+  assert.deepEqual(view.sites.map(s => s.slug), ["journal"]);
+  assert.deepEqual(view.projects.map(p => p.key), ["journal"]);
+  refused(await api("GET", root + "/sites/main/features", daniel), 404);
+  refused(await call(collections, { ...scope, site: "main" }), 403);
+  data(await call(collections, { ...scope, site: "journal" }));
+  data(await api("POST", root + "/projects", hannah, { name: "Campaign", slug: "campaign" }));
+  data(await api("PATCH", endpoint, hannah, { access: { sites: [], projects: ["campaign"] } }));
+  data(await api("POST", root + "/sites", hannah, { name: "New", slug: "new", projectKey: "campaign" }));
+  refused(await call(collections, { ...scope, site: "journal" }), 403);
+  data(await call(collections, { ...scope, site: "new" }));
+  data(await api("PATCH", endpoint, hannah, { access: { sites: [], projects: [] } }));
+  refused(await call(collections, { ...scope, site: "new" }), 403);
+  data(await api("PATCH", endpoint, hannah, { access: null }));
+  data(await call(collections, { ...scope, site: "main" }));
+});
+
+test("site schemas are site-scoped, versioned, additive and administrator managed", async t => {
+  await useAgency(t);
+  setEnv(t, { SOURCE_SHARED_CMS: "1" });
+  const path = "workspaces/cedar-house/sites/journal/schema";
+  const courses = { id: "custom-courses", label: "Courses", fields: [{ key: "summary", type: "text", label: "Summary" }] };
+  const update = { expectedVersion: 0, collections: [courses] };
+  refused(await api("PATCH", path, daniel, update), 403);
+  refused(await api("GET", path, daniel), 403);
+  refused(await api("PATCH", path, hannah, { ...update, collections: [{ ...courses, sql: "select 1" }] }), 422);
+  assert.deepEqual(data(await api("PATCH", path, hannah, update)), { version: 1, collections: [courses] });
+  refused(await api("PATCH", path, hannah, update), 409);
+  refused(await api("PATCH", path, hannah, { expectedVersion: 1, collections: [] }), 422);
+  refused(await api("PATCH", path, hannah, { expectedVersion: 1, collections: [{ ...courses, fields: [] }] }), 422);
+  assert.deepEqual(data(await api("GET", path.replace("journal", "main"), hannah)), { version: 0, collections: [] });
+  assert.deepEqual(data(await api("GET", path, hannah)), { version: 1, collections: [courses] });
+});

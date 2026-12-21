@@ -17,7 +17,7 @@ import { getAuthSecret } from "../auth/config.js";
 import { authenticate, cmsPerson } from "../auth/sessions.js";
 import { resolveDataDir } from "../cms/file-store.js";
 import { ApiError } from "../http.js";
-import { MAIN_SITE_SLUG, currentSite, currentWorkspace, environmentPrefix, isHosted, siteDatabaseOrigin, type Scope } from "../workspaces.js";
+import { MAIN_SITE_SLUG, currentSite, currentWorkspace, environmentPrefix, isHosted, sharedCms, siteDatabaseOrigin, type Scope } from "../workspaces.js";
 import { importAgencyFromEnvironment } from "./import.js";
 import { FileAgencyStore, MemoryAgencyStore, SupabaseAgencyStore, type AgencyStore, type StoredAgency } from "./store.js";
 
@@ -145,11 +145,15 @@ export async function resolveAgencyScope(workspaceKey: string, siteSlug: string,
   if (!site) throw new ApiError(404, "site_not_found", "Site not found in this workspace.");
   const project = projectForSite(workspace, site);
   if (!project) throw new ApiError(503, "site_project_unconfigured", "This site's project needs to be configured.");
-  assertSiteConfigured(doc, workspace.key, site.slug);
+  if (sharedCms()) {
+    if (!process.env.AGENCY_SUPABASE_URL || !process.env.AGENCY_SUPABASE_SERVICE_ROLE_KEY) {
+      throw new ApiError(503, "agency_unconfigured", "The shared database is unavailable.");
+    }
+  } else assertSiteConfigured(doc, workspace.key, site.slug);
   return {
     workspace: { key: workspace.key, slug: workspace.slug, name: workspace.name, members: [], sites: workspace.sites },
     project,
-    site: { slug: site.slug, name: site.name, siteUrl: site.siteUrl, previewImageUrl: site.previewImageUrl, features: site.features },
+    site: { collections: site.collections, slug: site.slug, name: site.name, siteUrl: site.siteUrl, previewImageUrl: site.previewImageUrl, features: site.features },
     agency: doc
   };
 }
