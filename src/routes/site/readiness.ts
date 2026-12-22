@@ -24,7 +24,7 @@ export default withApi(["GET"], async (_request, response) => {
     const features = siteFeatures();
     if (features.includes("commerce")) {
       sitePricing();
-      publicPaymentOptions();
+      await publicPaymentOptions();
     }
     if (isHosted() && workspaceEnv("VERCEL_DEPLOY_HOOK_URL")) {
       if (workspaceEnv("PUBLISH_VERIFY_ORIGIN")) verificationOrigin(workspaceEnv("PUBLISH_VERIFY_ORIGIN"));

@@ -424,7 +424,7 @@ const flagshipArticles: ArticleSpec[] = [
     excerpt: "Neither the public site nor the CMS ever holds a database credential or a payment key. Every browser write goes through apps/api — no exceptions.",
     body: paragraphs(
       `Neither the public site nor the CMS ever holds a database credential, a payment provider key or an identity store connection. Every browser write, and every auth call, goes through apps/api — that's not a convention, it's the one architectural rule the rest of the template is built to make hard to violate.`,
-      `Sign-up and sign-in post to \`/api/auth/*\`, the API prices the cart and starts hosted checkout sessions through \`HostedPaymentProvider\`, and the contact, newsletter and inquiry forms all land on \`/api/forms/submit\`. Each of those routes uses the System Write Path — \`createSystemRecord\`/\`updateSystemRecord\` — to write orders, customers and form submissions regardless of the collection's usual editor-facing rules.`,
+      `Sign-up and sign-in post to \`/api/auth/*\`, the API prices the cart and starts hosted checkout sessions through the website's own payment provider, and the contact, newsletter and inquiry forms all land on \`/api/forms/submit\`. Each of those routes uses the System Write Path — \`createSystemRecord\`/\`updateSystemRecord\` — to write orders, customers and form submissions regardless of the collection's usual editor-facing rules.`,
       `That's also why orders and customers are Record Source "site": an editor can view, edit the fields that are theirs, and delete, but New and Import are hidden, because only Checkout should ever invent an order. Read-only fields like an order's total or a customer's email follow the same logic — an editor sees the value, never an input, and only the system write path can change it.`,
       `Same-origin by default keeps this simple: apps/web and apps/cms call \`/api/*\`, and a dev-server proxy or a Vercel rewrite bridges it to the deployed apps/api project, so there's no CORS configuration for normal traffic. Direct cross-origin calls are opt-in through \`API_ALLOWED_ORIGINS\`, not the default.`,
       `If you're building on top of ${shopLink("api-app")}, this is the boundary to respect: add a new privileged operation as a new route in apps/api, never as a client-side call from ${shopLink("web-app")} or ${shopLink("cms-app")}.`
@@ -746,9 +746,9 @@ const guideTasks: GuideTask[] = [
   {
     key: "wire-payment",
     task: "wire up a real payment provider",
-    steps: "implement `HostedPaymentProvider` in the API, register the adapter and complete sandbox testing before selecting it with `PAYMENT_PROVIDER`",
+    steps: "choose or write an adapter in the website's `src/payments.ts`, add the provider's test keys to the website's Vercel project and complete a test payment before switching to live keys",
     time: "time for redirects, webhook verification and recovery tests",
-    gotcha: "the local `PaymentProvider.charge` simulator cannot start or verify hosted sessions. Follow the API guide in `docs/payment-adapters.md`",
+    gotcha: "the local payment simulator never contacts a provider. Follow the website's `docs/payments.md`",
     product: "ecommerce-package"
   },
   {

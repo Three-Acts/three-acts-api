@@ -72,7 +72,6 @@ const routes = {
   "/api/finance/recovery": () => import("../routes/finance/recovery.js"),
   "/api/site/features": () => import("../routes/site/features.js"),
   "/api/shop/checkout/status": () => import("../routes/shop/checkout/status.js"),
-  "/api/finance/webhooks/stripe/[workspace]/[site]": () => import("../routes/finance/webhooks/stripe.js"),
   "/api/finance/reconcile": () => import("../routes/finance/reconcile.js"),
   "/api/shop/checkout": () => import("../routes/shop/checkout.js"),
   "/api/shop/orders": () => import("../routes/shop/orders.js"),
@@ -254,8 +253,6 @@ export async function dispatch(incoming: IncomingMessage, outgoing: ServerRespon
       const raw = await readRawBody(incoming, /^\/api\/cms\/preview\/?$/.test(url.pathname) ? 4096 : requestBodyLimit);
       if (url.pathname === "/api/enquiries" || url.pathname === "/api/enquiries/") {
         body = raw.toString("utf8");
-      } else if (url.pathname.startsWith("/api/finance/webhooks/")) {
-        body = raw;
       } else {
         body = decodeBody(raw, incoming.headers["content-type"]);
       }

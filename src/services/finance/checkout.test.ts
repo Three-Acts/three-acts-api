@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import type { CheckoutRequest } from "../../contracts/commerce/api-contract.js";
+import type { FindPaymentRequest, StartPaymentRequest } from "../../contracts/commerce/website-payments.js";
 import type { AuthUser } from "../../domains/auth/index.js";
-import { createProviderRegistry, sitePaymentMethods } from "./registry.js";
 import { createHostedCheckout, getHostedStatus } from "./checkout.js";
-import type { HostedPaymentProvider, HostedSession, HostedSessionRequest, VerifiedEvent } from "./provider.js";
-import type { AttemptStore, CheckoutAttempt, CheckoutPlan } from "./store.js";
+import { fakeSite as scope, fakeWebsite, memoryAttempts } from "./fake-website.js";
+import type { CheckoutPlan } from "./store.js";
+import { websiteProvider } from "./website-provider.js";
 
-const scope = "tenant/shop";
 const key = "19f144f0-a30f-49dc-a5b9-37b4771b4390";
 const otherKey = "012a91d9-41ed-4f04-8beb-124787ea2562";
 const placed = Date.parse("2026-12-11T09:00:00Z");
+const minutes = (count: number) => count * 60_000;
 const shopper: AuthUser = {
   id: "person", customerId: "customer", email: "client@example.test", name: "Client", scope: "shop"
 };
@@ -36,311 +37,305 @@ function plan(id: string): Promise<CheckoutPlan> {
     }
   });
 }
+const neverPrice = () => { throw new Error("A replay must not price the cart again."); };
 
-function fixture({ loseResponse = false }: { loseResponse?: boolean } = {}) {
-  let attempt: CheckoutAttempt | null = null;
-  let event: VerifiedEvent | null = null;
-  let providerResult: HostedSession | null = null;
+/** The engine, the real website provider and a website, with only the database and the clock replaced. */
+async function fixture(t: TestContext) {
+  const website = await fakeWebsite(t);
   let time = placed;
-  let fingerprint = "original-credential";
-  let discovery: HostedSession | null | Error = null;
-  let releaseCount = 0;
-  const searches: Parameters<HostedPaymentProvider["findSession"]>[0][] = [];
-  let settlements = 0;
-  const calls: HostedSessionRequest[] = [];
-
-  const store: AttemptStore = {
-    async getByKey(site, digest) {
-      return attempt && attempt.site_key === site && attempt.key_hash === digest ? attempt : null;
-    },
-    async getById(site, id) {
-      return attempt && attempt.site_key === site && attempt.id === id ? attempt : null;
-    },
-    async reserve(input) {
-      if (attempt) throw new Error("Checkout reserved twice.");
-      attempt = {
-        id: input.id, site_key: input.siteKey, provider: input.provider, key_hash: input.keyHash,
-        request_hash: input.requestHash, principal: input.principal, amount_minor: input.amountMinor, currency: input.currency,
-        status: "reserved", provider_reference: null, redirect_url: null, order_number: input.orderNumber,
-        checkout_payload: input.snapshot, created_at: new Date(placed).toISOString()
-      };
-      return attempt;
-    },
-    async recordSession(session) {
-      assert.ok(attempt);
-      attempt = { ...attempt, status: "pending", provider_reference: session.reference, redirect_url: session.redirectUrl ?? null };
-      return attempt;
-    },
-    async releaseUncreated() {
-      assert.ok(attempt);
-      assert.equal(attempt.provider_reference, null);
-      attempt = { ...attempt, status: "expired", checkout_payload: null };
-      releaseCount++;
-      return attempt;
-    },
-    async settle(session) {
-      assert.ok(attempt);
-      if (attempt.status !== session.status) settlements++;
-      attempt = { ...attempt, status: session.status, provider_reference: session.reference, redirect_url: null };
-      return attempt;
-    }
-  };
-
-  const provider: HostedPaymentProvider = {
-    id: "stripe",
-    mode: "demo",
-    methods: ["card"],
-    acceptsAmount: (currency, amount) => currency === "zar" && amount >= 50,
-    validReference: (reference) => reference.startsWith("cs_"),
-    get credentialFingerprint() { return fingerprint; },
-    async findSession(input) {
-      searches.push(input);
-      if (discovery instanceof Error) throw discovery;
-      return discovery;
-    },
-    async start(input) {
-      calls.push(input);
-      providerResult = {
-        ...input, status: "pending", reference: "cs_test_fixture", redirectUrl: "https://checkout.stripe.com/c/pay/cs_test_fixture"
-      };
-      if (loseResponse && calls.length === 1) throw new Error("Provider response lost after creation.");
-      return providerResult;
-    },
-    async retrieve() {
-      assert.ok(providerResult);
-      return providerResult;
-    },
-    verifyWebhook() {
-      return event;
-    }
-  };
-  const checkout = createHostedCheckout({ scope, store, provider, now: () => time });
+  const attempts = memoryAttempts(() => new Date(placed).toISOString());
+  const engine = createHostedCheckout({ scope, store: attempts.store, provider: websiteProvider, now: () => time });
   return {
-    checkout, calls, store, provider, searches,
-    releaseCount: () => releaseCount,
-    credentials: (value: string) => { fingerprint = value; },
-    discovery: (value: HostedSession | null | Error) => { discovery = value; },
-    current: () => attempt,
-    providerSession: () => {
-      assert.ok(providerResult);
-      return providerResult;
-    },
-    event: (value: VerifiedEvent | null) => { event = value; },
-    timestamp: (value: number) => { time = value; },
-    settlements: () => settlements,
-    verifiedSession: (value: HostedSession) => { providerResult = value; }
+    website, ...attempts,
+    at: (value: number) => { time = value; },
+    start: (input = request, user: AuthUser | null = null, idempotencyKey: unknown = key, prepare = plan) =>
+      website.onSite(() => engine.start(input, user, idempotencyKey, prepare)),
+    reconcile: (id = attempts.current().id, reference?: string) => website.onSite(() => engine.reconcile(id, reference)),
+    status: (user: AuthUser | null = null, idempotencyKey: unknown = key, receipt = false, site = scope) =>
+      getHostedStatus(attempts.store, site, attempts.current().id, user, idempotencyKey, receipt),
+    /** A start whose reply never arrived, although the website created the payment. */
+    async lostStart(input = request, user: AuthUser | null = null) {
+      website.lose.add("start");
+      await assert.rejects(this.start(input, user), { status: 503, code: "payment_unavailable" });
+      website.lose.delete("start");
+    }
   };
 }
 
-test("a lost Stripe response retries the reserved facts and uses the same expiry and provider key", async () => {
-  const f = fixture({ loseResponse: true });
-  await assert.rejects(f.checkout.start(request, null, key, plan), /Provider response lost/);
-  f.timestamp(placed + 8 * 60_000);
-  const result = await f.checkout.start(request, null, key, () => {
-    throw new Error("A retry should never reprice an existing reservation.");
+test("a lost reply retries the reserved facts with the same expiry and creates one payment", async (t) => {
+  const f = await fixture(t);
+  await f.lostStart();
+  f.at(placed + minutes(8));
+  const result = await f.start(request, null, key, neverPrice);
+  const [first, second] = f.website.inputs<StartPaymentRequest>("start");
+  assert.deepEqual(first, second);
+  assert.deepEqual(first, {
+    attemptId: f.current().id, amountMinor: 1200, currency: "zar", paymentMethod: "card", email: "client@example.test",
+    successUrl: `https://shop.example.test/checkout/complete?attempt=${f.current().id}`, cancelUrl: "https://shop.example.test/checkout",
+    expiresAt: placed / 1000 + 45 * 60, account: f.website.account
   });
-  assert.deepEqual(f.calls[0], f.calls[1]);
-  assert.equal(f.calls[0].expiresAt, placed / 1000 + 45 * 60);
-  assert.equal(result.payment.attemptId, f.calls[0].attemptId);
-  assert.equal(result.payment.redirectUrl, "https://checkout.stripe.com/c/pay/cs_test_fixture");
-  await assert.rejects(f.checkout.start({ ...request, notes: "Changed checkout" }, null, key, plan), {
-    code: "idempotency_conflict"
+  assert.deepEqual(result.payment, {
+    attemptId: first.attemptId, status: "pending", testPayment: true, redirectUrl: `https://pay.example.test/${first.attemptId}`
   });
-  await assert.rejects(f.checkout.start(request, shopper, key, plan), { code: "idempotency_conflict" });
-  assert.equal(f.calls.length, 2);
+  assert.equal(f.website.payments.length, 1);
+  await assert.rejects(f.start({ ...request, notes: "Changed checkout" }), { code: "idempotency_conflict" });
+  await assert.rejects(f.start(request, shopper), { code: "idempotency_conflict" });
+  assert.equal(f.website.inputs("start").length, 2);
 });
 
-test("after a lost response the same key cannot silently replace an email choice", async () => {
-  const f = fixture({ loseResponse: true });
+test("an existing attempt replays without asking what the website accepts", async (t) => {
+  const f = await fixture(t);
+  await f.start();
+  f.website.refuse = { describe: "payments_off" };
+  assert.equal((await f.start(request, null, key, neverPrice)).payment.status, "pending");
+  assert.equal(f.website.inputs("describe").length, 1);
+  // Past the time to pay, the replay asks what became of the payment.
+  f.website.payments[0].status = "paid";
+  delete f.website.payments[0].redirectUrl;
+  f.at(placed + minutes(45));
+  const { payment } = await f.start(request, null, key, neverPrice);
+  assert.deepEqual(payment, { attemptId: f.current().id, status: "paid", testPayment: true, orderNumber: `TA-${f.current().id}` });
+  await assert.rejects(f.start(request, null, otherKey), { status: 503, code: "payment_unavailable" });
+  assert.equal(f.counts.reserved, 1);
+});
+
+test("after a lost response the same key cannot silently replace an email choice", async (t) => {
+  const f = await fixture(t);
   const optedOut = { ...request, marketingOptInChanged: true, marketingOptIn: false };
-  await assert.rejects(f.checkout.start(optedOut, shopper, key, plan), /Provider response lost/);
-  await assert.rejects(f.checkout.start({ ...optedOut, marketingOptIn: true }, shopper, key, plan), {
-    code: "idempotency_conflict"
-  });
-  assert.equal(f.calls.length, 1);
-  assert.equal(f.current()?.status, "reserved");
+  await f.lostStart(optedOut, shopper);
+  await assert.rejects(f.start({ ...optedOut, marketingOptIn: true }, shopper), { code: "idempotency_conflict" });
+  assert.equal(f.website.inputs("start").length, 1);
+  assert.equal(f.current().status, "reserved");
 });
 
-test("an abandoned reserved checkout cannot create a new Stripe session after the bounded window", async () => {
-  const f = fixture({ loseResponse: true });
-  await assert.rejects(f.checkout.start(request, null, key, plan), /Provider response lost/);
-  f.timestamp(placed + 10 * 60_000);
-  await assert.rejects(f.checkout.start(request, null, key, plan), {
-    code: "payment_reconciliation_required", details: { attemptId: f.calls[0].attemptId }
-  });
-  await assert.rejects(f.checkout.start(request, shopper, key, plan), { code: "idempotency_conflict", details: undefined });
-  await assert.rejects(f.checkout.start({ ...request, notes: "Changed" }, null, key, plan), { code: "idempotency_conflict", details: undefined });
-  const status = await getHostedStatus(f.store, scope, f.calls[0].attemptId, null, key);
-  assert.deepEqual(status.payment, { attemptId: f.calls[0].attemptId, status: "pending" });
-  assert.equal(f.calls.length, 1);
+test("an abandoned reservation cannot create a payment after the retry window", async (t) => {
+  const f = await fixture(t);
+  await f.lostStart();
+  f.at(placed + minutes(10));
+  const { id } = f.current();
+  await assert.rejects(f.start(), { code: "payment_reconciliation_required", details: { attemptId: id } });
+  await assert.rejects(f.start(request, shopper), { code: "idempotency_conflict", details: undefined });
+  await assert.rejects(f.start({ ...request, notes: "Changed" }), { code: "idempotency_conflict", details: undefined });
+  assert.deepEqual((await f.status()).payment, { attemptId: id, status: "pending", testPayment: true });
+  assert.equal(f.website.inputs("start").length, 1);
 });
 
-test("webhook settles one matching reserved checkout, and strict caller binding protects status", async () => {
-  const f = fixture({ loseResponse: true });
-  await assert.rejects(f.checkout.start(request, shopper, key, plan), /Provider response lost/);
-  const session = f.providerSession();
-  f.event({ ...session, siteKey: "other/shop", status: "paid" });
-  await f.checkout.verify(Buffer.alloc(0), "fixture");
-  assert.equal(f.current()?.status, "reserved");
-  f.event({ ...session, amountMinor: 1, status: "paid" });
-  await assert.rejects(f.checkout.verify(Buffer.alloc(0), "fixture"), { code: "payment_mismatch" });
-  f.event({ ...session, status: "paid" });
-  await f.checkout.verify(Buffer.alloc(0), "fixture");
-  await f.checkout.verify(Buffer.alloc(0), "fixture");
-  assert.equal(f.settlements(), 1);
-  await assert.rejects(getHostedStatus(f.store, scope, session.attemptId, null, key), { code: "checkout_not_found" });
-  await assert.rejects(getHostedStatus(f.store, scope, session.attemptId, shopper, otherKey), { code: "checkout_not_found" });
-  await assert.rejects(getHostedStatus(f.store, "other/shop", session.attemptId, shopper, key), { code: "checkout_not_found" });
-  assert.deepEqual(await getHostedStatus(f.store, scope, session.attemptId, shopper, key), {
-    payment: { attemptId: session.attemptId, status: "paid", orderNumber: `TA-${session.attemptId}` }
-  });
-  assert.equal(f.calls.length, 1);
+test("a payment settles once, only for the right amount and currency, and status needs the original caller", async (t) => {
+  const f = await fixture(t);
+  await f.start(request, shopper);
+  const [payment] = f.website.payments;
+  const { id } = f.current();
+  delete payment.redirectUrl;
+  for (const wrong of [{ amountMinor: 1 }, { amountMinor: 120_000 }, { currency: "usd" }]) {
+    f.website.payments[0] = { ...payment, ...wrong, status: "paid" };
+    await assert.rejects(f.reconcile(), { status: 409, code: "payment_mismatch" });
+  }
+  assert.equal(f.current().status, "pending");
+  f.website.payments[0] = { ...payment, status: "paid" };
+  const paid = { payment: { attemptId: id, status: "paid", testPayment: true, orderNumber: `TA-${id}` } };
+  assert.deepEqual(await f.reconcile(), paid);
+  assert.deepEqual(await f.reconcile(), paid);
+  assert.equal(f.counts.settled, 1);
+  await assert.rejects(f.status(null), { code: "checkout_not_found" });
+  await assert.rejects(f.status(shopper, otherKey), { code: "checkout_not_found" });
+  await assert.rejects(f.status(shopper, key, false, "other/shop"), { code: "checkout_not_found" });
+  assert.deepEqual(await f.status(shopper), paid);
 });
 
-test("recovery verifies a supplied Stripe reference and never creates a new Checkout Session", async () => {
-  const f = fixture({ loseResponse: true });
-  await assert.rejects(f.checkout.start(request, null, key, plan), /Provider response lost/);
-  const session = f.providerSession();
-  await assert.rejects(f.checkout.reconcile(session.attemptId), { code: "payment_reference_required" });
-  f.verifiedSession({ ...session, currency: "usd", status: "paid" });
-  await assert.rejects(f.checkout.reconcile(session.attemptId, session.reference), { code: "payment_mismatch" });
-  f.verifiedSession({ ...session, status: "expired", redirectUrl: undefined });
-  assert.deepEqual(await f.checkout.reconcile(session.attemptId, session.reference), {
-    payment: { attemptId: session.attemptId, status: "expired" }
-  });
-  assert.equal(f.calls.length, 1);
-});
-
-test("hosted checkout validates idempotency and accepted payment methods before reservation", async () => {
-  const f = fixture();
-  await assert.rejects(f.checkout.start(request, null, undefined, plan), { code: "idempotency_key_required" });
-  await assert.rejects(f.checkout.start({ ...request, paymentMethod: "eft" }, null, key, plan), {
-    code: "unsupported_payment_method"
-  });
-  assert.equal(f.current(), null);
-  assert.equal(f.calls.length, 0);
-});
-
-test("credential rotation permits status recovery only for an exact retry by the original buyer", async () => {
-  const f = fixture({ loseResponse: true });
-  await assert.rejects(f.checkout.start(request, shopper, key, plan), /Provider response lost/);
-  const { attemptId } = f.providerSession();
-  f.credentials("replacement");
-  await assert.rejects(f.checkout.start(request, null, key, plan), { code: "idempotency_conflict", details: undefined });
-  await assert.rejects(f.checkout.start({ ...request, notes: "edited" }, shopper, key, plan), {
-    code: "idempotency_conflict", details: undefined
-  });
-  await assert.rejects(f.checkout.start(request, shopper, key, plan), {
-    code: "payment_credentials_changed", details: { attemptId }, message: "Check this payment before trying again."
-  });
-  assert.deepEqual(await getHostedStatus(f.store, scope, attemptId, shopper, key), { payment: { attemptId, status: "pending" } });
-  assert.equal(f.calls.length, 1);
-});
-
-test("old reservations release only after complete provider discovery proves no original session", async () => {
-  const f = fixture({ loseResponse: true });
-  await assert.rejects(f.checkout.start(request, null, key, plan), /Provider response lost/);
-  const { attemptId } = f.providerSession();
-  f.timestamp(placed + 60 * 60_000);
-
-  f.credentials("different-account");
-  await assert.rejects(f.checkout.reconcile(attemptId), { code: "payment_credentials_changed" });
-  assert.equal(f.searches.length, 0);
-  f.credentials("original-credential");
-  f.discovery(new Error("Provider listing incomplete."));
-  await assert.rejects(f.checkout.reconcile(attemptId), /Provider listing incomplete/);
-  assert.equal(f.releaseCount(), 0);
-
-  f.discovery(null);
-  assert.deepEqual(await f.checkout.reconcile(attemptId), { payment: { attemptId, status: "expired" } });
-  assert.deepEqual(f.searches.at(-1), {
-    attemptId, siteKey: scope, createdAfter: placed / 1000 - 60, createdBefore: placed / 1000 + 46 * 60
-  });
-  assert.deepEqual(await f.checkout.reconcile(attemptId), { payment: { attemptId, status: "expired" } });
-  assert.equal(f.releaseCount(), 1);
-  assert.equal(f.calls.length, 1);
-});
-
-test("discovery of a paid session after an ambiguous reservation settles it and keeps the inventory claim", async () => {
-  const f = fixture({ loseResponse: true });
-  await assert.rejects(f.checkout.start(request, null, key, plan), /Provider response lost/);
-  const session = f.providerSession();
-  f.timestamp(placed + 60 * 60_000);
-  f.discovery({ ...session, status: "paid" });
-  assert.deepEqual(await f.checkout.reconcile(session.attemptId), {
-    payment: { attemptId: session.attemptId, status: "paid", orderNumber: `TA-${session.attemptId}` }
-  });
-  assert.equal(f.releaseCount(), 0);
-  assert.equal(f.settlements(), 1);
-});
-
-test("a site-selected EFT adapter uses the same checkout, reference checks and settlement after a provider switch", async () => {
-  const f = fixture();
-  const calls: HostedSessionRequest[] = [];
-  let verified: HostedSession;
-  const bank: HostedPaymentProvider = {
-    ...f.provider,
-    id: "bank-fixture",
-    methods: ["eft", "card"],
-    validReference: (reference) => /^bank-[0-9]+$/.test(reference),
-    async start(input) {
-      calls.push(input);
-      verified = { ...input, status: "paid", reference: "bank-123" };
-      return { ...verified, status: "pending", redirectUrl: "https://bank.example.test/payment" };
-    },
-    async retrieve() { return verified; }
+test("a reply about another attempt or another payment settles nothing", async (t) => {
+  const f = await fixture(t);
+  await f.start();
+  const [payment] = f.website.payments;
+  const swap = (change: object) => {
+    f.website.tamper = undefined;
+    f.website.payments[0] = { ...payment, status: "paid", redirectUrl: undefined };
+    const { find } = Array.prototype;
+    f.website.payments.find = function (this: typeof f.website.payments, ...args: Parameters<typeof find>) {
+      const found = find.apply(this, args);
+      return found && { ...found, ...change };
+    } as typeof f.website.payments.find;
   };
-  const registry = createProviderRegistry([
-    { id: "bank-fixture", credentialKeys: [], create: () => bank },
-    { id: "stripe", credentialKeys: [], create: () => f.provider }
-  ]);
-  const read = (key: string) => key === "PAYMENT_MODE" ? "demo" : undefined;
-  const provider = registry.resolve("bank-fixture", read);
-  assert.deepEqual(sitePaymentMethods(provider, "eft"), ["eft"]);
-  assert.throws(() => sitePaymentMethods(provider, "gift_card"), { code: "payment_methods_invalid" });
-  assert.throws(() => registry.resolve("unknown", read), { code: "payment_unconfigured" });
-
-  const checkout = createHostedCheckout({ scope, store: f.store, provider, now: () => placed });
-  const input = { ...request, paymentMethod: "eft" as const };
-  await assert.rejects(checkout.start(input, shopper, key, async (id) => ({ ...await plan(id), currency: "usd" })),
-    { code: "invalid_payment_amount" });
-  assert.equal(f.current(), null);
-  const { payment } = await checkout.start(input, shopper, key, plan);
-  assert.equal(f.current()?.provider, "bank-fixture");
-  assert.equal(calls[0].paymentMethod, "eft");
-  assert.equal(payment.redirectUrl, "https://bank.example.test/payment");
-  await assert.rejects(f.checkout.start(input, shopper, key, plan), { code: "payment_mode_changed" });
-  await assert.rejects(f.checkout.reconcile(payment.attemptId), { code: "payment_mode_changed" });
-  await assert.rejects(checkout.reconcile(payment.attemptId, "cs_test_wrong"), { code: "invalid_payment_reference" });
-  assert.equal(f.calls.length, 0);
-  assert.equal(f.settlements(), 0);
-
-  const original = registry.resolve(f.current()?.provider, read);
-  const recovery = createHostedCheckout({ scope, store: f.store, provider: original, now: () => placed });
-  assert.equal((await recovery.reconcile(payment.attemptId)).payment.status, "paid");
-  assert.equal((await recovery.reconcile(payment.attemptId)).payment.status, "paid");
-  assert.equal(f.settlements(), 1);
-  assert.equal(calls.length, 1);
+  swap({ attemptId: "8f1b6f0e-2f52-4c57-9a0c-1c9c40c6b7aa" });
+  await assert.rejects(f.reconcile(), { code: "payment_mismatch" });
+  swap({ reference: "pay_99" });
+  await assert.rejects(f.reconcile(), { code: "payment_mismatch" });
+  swap({});
+  await assert.rejects(f.reconcile(f.current().id, "pay_99"), { code: "payment_mismatch" });
+  await assert.rejects(f.reconcile(f.current().id, "pay 1"), { status: 400, code: "invalid_payment_reference" });
+  assert.equal(f.current().status, "pending");
+  assert.equal((await f.reconcile(f.current().id, "pay_1")).payment.status, "paid");
 });
 
-test("a provider switch cannot discover or release another adapter's reserved hold", async () => {
-  const f = fixture({ loseResponse: true });
-  await assert.rejects(f.checkout.start(request, null, key, plan), /response lost/);
-  const provider = { ...f.provider, id: "second-fixture" };
-  const switched = createHostedCheckout({ scope, store: f.store, provider, now: () => placed + 70 * 60_000 });
-  await assert.rejects(switched.reconcile(f.providerSession().attemptId), { code: "payment_mode_changed" });
-  assert.equal(f.searches.length, 0);
-  assert.equal(f.releaseCount(), 0);
+test("recovery checks a supplied reference and never starts another payment", async (t) => {
+  const f = await fixture(t);
+  await f.lostStart();
+  await assert.rejects(f.reconcile(), { code: "payment_reference_required" });
+  const [payment] = f.website.payments;
+  delete payment.redirectUrl;
+  Object.assign(payment, { currency: "usd", status: "paid" });
+  await assert.rejects(f.reconcile(f.current().id, "pay_1"), { code: "payment_mismatch" });
+  Object.assign(payment, { currency: "zar", status: "expired" });
+  assert.deepEqual(await f.reconcile(f.current().id, "pay_1"), {
+    payment: { attemptId: f.current().id, status: "expired", testPayment: true }
+  });
+  assert.equal(f.website.inputs("start").length, 1);
 });
 
-test("guest status projects only paid order lines and current refund facts after binding checks", async () => {
-  const f = fixture();
-  const { payment: { attemptId } } = await f.checkout.start(request, null, key, plan);
-  const status = () => getHostedStatus(f.store, scope, attemptId, null, key, true);
-  const items = [
-    { title: "Brand", quantity: 2, lineTotal: 10 },
-    { title: "Setup", quantity: 1, lineTotal: 4 }
-  ];
+test("the key, method, amount and currency are checked before stock is held", async (t) => {
+  const f = await fixture(t);
+  for (const invalid of [null, "not-a-key"]) await assert.rejects(f.start(request, null, invalid), { code: "idempotency_key_required" });
+  await assert.rejects(f.start({ ...request, paymentMethod: "eft" }, null, key, neverPrice), { code: "unsupported_payment_method" });
+  const priced = (change: Partial<CheckoutPlan>) => async (id: string) => ({ ...await plan(id), ...change });
+  await assert.rejects(f.start(request, null, key, priced({ amountMinor: 49 })), { code: "invalid_payment_amount", message: /0\.49.*0\.50/ });
+  f.website.currencies = { zar: { min: 50, max: 1000 }, jpy: { min: 1, max: 99_999_999 } };
+  for (const change of [{}, { currency: "usd" }, { currency: "jpy" }]) {
+    // Yen has no cents, so its amount in hundredths would be a hundred times too much.
+    await assert.rejects(f.start(request, null, key, priced(change)), { code: "invalid_payment_amount" });
+  }
+  assert.equal(f.counts.reserved, 0);
+  assert.equal(f.website.inputs("start").length, 0);
+});
+
+test("a site that takes EFT uses the same checkout", async (t) => {
+  const f = await fixture(t);
+  Object.assign(f.website, { methods: ["eft", "card"], account: { ...f.website.account, provider: "bank-fixture" } });
+  await f.start({ ...request, paymentMethod: "eft" }, shopper);
+  assert.equal(f.website.inputs<StartPaymentRequest>("start")[0].paymentMethod, "eft");
+  assert.equal(f.current().provider, "bank-fixture");
+});
+
+test("an account that changed after the quote is used for the new attempt, never the one in the quote", async (t) => {
+  const f = await fixture(t);
+  await f.website.onSite(() => websiteProvider.describe());
+  f.website.account = { provider: "fixture", mode: "live", fingerprint: "live-key" };
+  assert.equal((await f.website.onSite(() => websiteProvider.describe())).mode, "test", "a quote may be a minute old");
+  assert.equal((await f.start()).payment.testPayment, undefined);
+  assert.equal(f.current().mode, "live");
+  assert.deepEqual(f.website.inputs<StartPaymentRequest>("start")[0].account, f.website.account);
+});
+
+test("an account that changes between the reservation and the start takes no payment", async (t) => {
+  const f = await fixture(t);
+  const swap = async (id: string) => {
+    f.website.account = { ...f.website.account, fingerprint: "replacement-key" };
+    return plan(id);
+  };
+  await assert.rejects(f.start(request, shopper, key, swap), (error: { code: string; details: unknown }) => {
+    assert.equal(error.code, "payment_credentials_changed");
+    assert.deepEqual(error.details, { attemptId: f.current().id });
+    return true;
+  });
+  assert.equal(f.website.payments.length, 0);
+  // The buyer can still find the attempt, and nobody else can.
+  await assert.rejects(f.start(request, null), { code: "idempotency_conflict", details: undefined });
+  assert.deepEqual((await f.status(shopper)).payment, { attemptId: f.current().id, status: "pending", testPayment: true });
+});
+
+test("a new key of the same account still settles a payment that has a reference", async (t) => {
+  const f = await fixture(t);
+  await f.start();
+  f.website.account.fingerprint = "rolled-key";
+  Object.assign(f.website.payments[0], { status: "paid", redirectUrl: undefined });
+  assert.equal((await f.reconcile()).payment.status, "paid");
+});
+
+test("test and live never settle each other, and neither does another provider", async (t) => {
+  for (const mode of ["live", "test"] as const) {
+    await t.test(`reserved as ${mode}`, async (t) => {
+      const f = await fixture(t);
+      const original = { provider: "fixture", mode, fingerprint: "original-key" };
+      f.website.account = original;
+      await f.start();
+      Object.assign(f.website.payments[0], { status: "paid", redirectUrl: undefined });
+      for (const other of [{ mode: mode === "live" ? "test" as const : "live" as const }, { provider: "second-fixture" }]) {
+        f.website.account = { ...original, ...other };
+        await assert.rejects(f.reconcile(), { status: 409, code: "payment_credentials_changed" });
+      }
+      assert.equal(f.current().status, "pending");
+      f.website.account = original;
+      assert.equal((await f.reconcile()).payment.status, "paid");
+    });
+  }
+});
+
+test("a start answered by another account is not recorded", async (t) => {
+  const f = await fixture(t);
+  f.website.beforeReply = async () => {
+    // The website checked the request against one key and answered with another.
+    if (f.website.payments.length) f.website.account.mode = "live";
+  };
+  await assert.rejects(f.start(), { code: "payment_credentials_changed" });
+  assert.equal(f.current().status, "reserved");
+  assert.equal(f.current().provider_reference, null);
+});
+
+test("an old reservation is released only when its own account proves there is no payment", async (t) => {
+  const f = await fixture(t);
+  f.website.refuse = { start: "provider_unavailable" };
+  await assert.rejects(f.start(), { code: "payment_unavailable" });
+  f.website.refuse = {};
+  f.at(placed + minutes(59));
+  await assert.rejects(f.reconcile(), { code: "payment_reference_required" });
+  f.at(placed + minutes(60));
+  const { account } = f.website;
+  for (const change of [{ fingerprint: "another-key" }, { mode: "live" as const }, { provider: "second-fixture" }]) {
+    f.website.account = { ...account, ...change };
+    await assert.rejects(f.reconcile(), { code: "payment_credentials_changed" });
+  }
+  f.website.account = account;
+  f.website.refuse = { find: "provider_unavailable" };
+  await assert.rejects(f.reconcile(), { code: "payment_unavailable" });
+  assert.equal(f.counts.released, 0);
+  f.website.refuse = {};
+  const expired = { payment: { attemptId: f.current().id, status: "expired", testPayment: true } };
+  assert.deepEqual(await f.reconcile(), expired);
+  assert.deepEqual(f.website.inputs<FindPaymentRequest>("find").at(-1), {
+    attemptId: f.current().id, createdAfter: placed / 1000 - 60, createdBefore: placed / 1000 + 46 * 60
+  });
+  assert.deepEqual(await f.reconcile(), expired);
+  assert.equal(f.counts.released, 1);
+});
+
+test("a paid payment found after a lost reply settles and keeps its stock", async (t) => {
+  const f = await fixture(t);
+  await f.lostStart();
+  f.at(placed + minutes(60));
+  Object.assign(f.website.payments[0], { status: "paid", redirectUrl: undefined });
+  assert.equal((await f.reconcile()).payment.status, "paid");
+  assert.deepEqual({ settled: f.counts.settled, released: f.counts.released }, { settled: 1, released: 0 });
+});
+
+test("an open test payment is released once its website takes live payments and its time is over", async (t) => {
+  for (const lost of [true, false]) {
+    await t.test(lost ? "without a reference" : "with a reference", async (t) => {
+      const f = await fixture(t);
+      if (lost) await f.lostStart();
+      else await f.start();
+      f.website.payments.length = 0;
+      f.at(placed + minutes(105));
+      f.website.refuse = { retrieve: "provider_unavailable", find: "provider_unavailable" };
+      await assert.rejects(f.reconcile(), { code: "payment_unavailable" }, "its test account may still answer");
+      f.website.account = { provider: "fixture", mode: "live", fingerprint: "live-key" };
+      f.at(placed + minutes(104));
+      await assert.rejects(f.reconcile());
+      f.at(placed + minutes(105));
+      assert.equal((await f.reconcile()).payment.status, "expired");
+      assert.equal(f.counts.released, 1);
+    });
+  }
+  const live = await fixture(t);
+  live.website.account.mode = "live";
+  await live.start();
+  live.at(placed + minutes(24 * 60));
+  live.website.refuse = { retrieve: "provider_unavailable" };
+  await assert.rejects(live.reconcile(), { code: "payment_unavailable" });
+  assert.equal(live.counts.released, 0, "a live payment is never given up without an answer");
+});
+
+test("guest status shows paid order lines and refunds only to the original guest", async (t) => {
+  const f = await fixture(t);
+  await f.start();
+  const items = [{ title: "Brand", quantity: 2, lineTotal: 10 }, { title: "Setup", quantity: 1, lineTotal: 4 }];
   let reads = 0;
   f.store.receipt = async () => {
     reads++;
@@ -352,63 +347,35 @@ test("guest status projects only paid order lines and current refund facts after
       })))
     };
   };
-  assert.equal((await status()).payment.receipt, undefined);
-  const session = f.providerSession();
-  const paid = { ...session, status: "paid" as const };
-  const refund = { reference: "re_one", amountMinor: 300, status: "succeeded" as const };
-  const verify = () => f.checkout.verify(Buffer.alloc(0), "fixture");
-  let writes = 0;
-  f.store.recordRefund = async (original, provider, evidence) => {
-    assert.equal(original.reference, session.reference);
-    assert.equal(provider, "stripe");
-    const current = f.current();
-    assert.ok(current);
-    current.refunded_minor = evidence.amountMinor;
-    writes++;
-    return current;
-  };
-  f.event({ ...paid, refund });
-  await assert.rejects(verify(), { code: "payment_mismatch" });
-  assert.equal(f.settlements(), 0);
-  // No browser read or return is needed to settle and replay one original payment.
-  f.event(paid);
-  await verify();
-  await verify();
-  assert.equal(f.settlements(), 1);
-  assert.equal((await getHostedStatus(f.store, scope, attemptId, null, key, false)).payment.receipt, undefined);
-  await assert.rejects(getHostedStatus(f.store, scope, attemptId, shopper, key, true), { code: "checkout_not_found" });
-  await assert.rejects(getHostedStatus(f.store, scope, attemptId, null, otherKey, true), { code: "checkout_not_found" });
-  await assert.rejects(getHostedStatus(f.store, "another/site", attemptId, null, key, true), { code: "checkout_not_found" });
+  assert.equal((await f.status(null, key, true)).payment.receipt, undefined);
+  Object.assign(f.website.payments[0], { status: "paid", redirectUrl: undefined });
+  await f.reconcile();
+  assert.equal((await f.status(null, key, false)).payment.receipt, undefined);
+  await assert.rejects(f.status(shopper, key, true), { code: "checkout_not_found" });
+  await assert.rejects(f.status(null, otherKey, true), { code: "checkout_not_found" });
+  await assert.rejects(f.status(null, key, true, "another/site"), { code: "checkout_not_found" });
   assert.equal(reads, 0);
-  const before = (await status()).payment;
+  const before = (await f.status(null, key, true)).payment;
   assert.deepEqual(before.receipt, {
     items, currency: "ZAR", total: 12, subtotal: 14, discountTotal: 2, shippingTotal: 0, taxTotal: 0
   });
   assert.equal(before.refund, undefined);
-  f.event({ ...paid, reference: "cs_another", refund });
-  await assert.rejects(verify(), { code: "payment_mismatch" });
-  f.event({ ...paid, siteKey: "other/shop", refund });
-  await verify();
-  assert.equal(writes, 0);
-  f.event({ ...paid, refund });
-  await verify();
-  assert.equal(writes, 1);
-  assert.deepEqual((await status()).payment, { ...before, refund: { currency: "ZAR", total: 12, refundedTotal: 3 } });
-  assert.equal(f.settlements(), 1);
+  f.current().refunded_minor = 300;
+  assert.deepEqual((await f.status(null, key, true)).payment, { ...before, refund: { currency: "ZAR", total: 12, refundedTotal: 3 } });
   f.store.receipt = async () => { throw new Error("Receipt lookup unavailable"); };
-  assert.equal((await status()).payment.orderNumber, before.orderNumber);
-  assert.equal((await status()).payment.receipt, null);
+  assert.equal((await f.status(null, key, true)).payment.orderNumber, before.orderNumber);
+  assert.equal((await f.status(null, key, true)).payment.receipt, null);
 });
 
-test("a failed payment and a paid member never get the guest receipt", async () => {
+test("a failed payment and a paid member never get the guest receipt", async (t) => {
   for (const user of [null, shopper]) {
-    const f = fixture();
-    const { payment: { attemptId } } = await f.checkout.start(request, user, key, plan);
-    f.event({ ...f.providerSession(), status: user ? "paid" : "failed" });
-    await f.checkout.verify(Buffer.alloc(0), "fixture");
+    const f = await fixture(t);
+    await f.start(request, user);
+    Object.assign(f.website.payments[0], { status: user ? "paid" : "failed", redirectUrl: undefined });
+    await f.reconcile();
     let reads = 0;
     f.store.receipt = async () => { reads++; return null; };
-    const { payment } = await getHostedStatus(f.store, scope, attemptId, user, key, true);
+    const { payment } = await f.status(user, key, true);
     assert.equal(payment.receipt, undefined);
     assert.equal(reads, 0);
     if (!user) assert.equal(payment.orderNumber, undefined);

@@ -6,24 +6,17 @@ import { collectionRegistry } from "../../domains/cms-schema/index.js";
 import { MemoryDataStore } from "../cms/memory-store.js";
 import { setDataStoreForTests } from "../cms/resolve-store.js";
 import { createHostedCheckout } from "../finance/checkout.js";
-import { hostedProviders } from "../finance/registry.js";
-import type { AttemptStore, CheckoutAttempt } from "../finance/store.js";
+import { fakeSite, fakeWebsite, memoryAttempts } from "../finance/fake-website.js";
+import { websiteProvider } from "../finance/website-provider.js";
 import { checkout, prepareHostedCheckout, previewDiscount, quote } from "./checkout.js";
 
 const lines = [{ slug: "book", quantity: 1 }];
 const discounts = { GIVEAWAY: 100, SMALL: 9.51, LIMIT: 9.5, PAID: 2, PENCE: 9.71, SAVE: 9 };
 
 async function shop(t: TestContext, currency = "USD", inventory = 2) {
-  const env = process.env;
-  process.env = {
-    NODE_ENV: "test", PAYMENT_PROVIDER: "stripe", PAYMENT_RETURN_ORIGIN: "https://shop.example.test",
-    SUPABASE_URL: "https://database.example.test", SUPABASE_SERVICE_ROLE_KEY: "fixture-only",
-    STRIPE_SECRET_KEY: "sk_test_fixture", STRIPE_WEBHOOK_SECRET: "whsec_fixture"
-  };
-  t.after(() => {
-    process.env = env;
-    setDataStoreForTests(undefined);
-  });
+  const website = await fakeWebsite(t);
+  website.currencies = Object.fromEntries(Object.entries({ usd: 50, gbp: 30 }).map(([code, min]) => [code, { min, max: 99_999_999 }]));
+  t.after(() => setDataStoreForTests(undefined));
   const store = new MemoryDataStore();
   setDataStoreForTests(store);
   const products = collectionRegistry.find(c => c.id === "products")!;
@@ -37,41 +30,21 @@ async function shop(t: TestContext, currency = "USD", inventory = 2) {
       id: code, publishStatus: "published",
       values: { code, amount, discountType: code === "GIVEAWAY" ? "percentage" : "fixed_amount", active: true, timesUsed: 0, usageLimit: 1 }
     })));
-  return store;
+  const set = (name: string, value: object | string) => {
+    process.env[website.prefix + name] = typeof value === "string" ? value : JSON.stringify(value);
+  };
+  return { store, website, set };
 }
+type Website = Awaited<ReturnType<typeof fakeWebsite>>;
 
-// Exercise the real replay, pricing, provider limits and reservation boundary, without I/O.
-function hosted() {
-  const holds: (string | undefined)[] = [];
-  let attempt: CheckoutAttempt | null = null;
-  const store: AttemptStore = {
-    async getByKey(_, digest) { return attempt?.key_hash === digest ? attempt : null; },
-    async reserve(input) {
-      holds.push(input.discountId);
-      attempt = {
-        id: input.id, site_key: input.siteKey, provider: input.provider, key_hash: input.keyHash,
-        request_hash: input.requestHash, principal: input.principal, amount_minor: input.amountMinor,
-        currency: input.currency, status: "reserved", provider_reference: null, redirect_url: null,
-        order_number: input.orderNumber, checkout_payload: input.snapshot, created_at: new Date().toISOString()
-      };
-      return attempt;
-    },
-    async recordSession(session) {
-      assert.ok(attempt);
-      attempt = { ...attempt, status: "pending", provider_reference: session.reference, redirect_url: session.redirectUrl ?? null };
-      return attempt;
-    },
-    async getById() { throw new Error("Unexpected lookup"); },
-    async settle() { throw new Error("Unexpected settlement"); },
-    async releaseUncreated() { throw new Error("Unexpected release"); }
-  };
-  const provider = hostedProviders.resolve("stripe");
-  const payments: number[] = [];
-  provider.start = async input => {
-    payments.push(input.amountMinor);
-    return { ...input, status: "pending", reference: "cs_test_fixture", redirectUrl: "https://checkout.example.test" };
-  };
-  const checkout = createHostedCheckout({ scope: "fixture/main", provider, store });
+const preview = (website: Website, code: string, items = lines, country?: string) => website.onSite(() => previewDiscount(code, items, country));
+const estimate = (website: Website, discountCode: string, country = "US") =>
+  website.onSite(() => quote({ lines, discountCode, country, shippingMethod: "domestic" }));
+
+// Exercise the real replay, pricing, website limits and reservation boundary, without a database.
+function hosted(website: Website) {
+  const { store, counts } = memoryAttempts();
+  const checkout = createHostedCheckout({ scope: fakeSite, provider: websiteProvider, store });
   const key = randomUUID();
   function start(discountCode: string, country = "US") {
     const request: CheckoutRequest = {
@@ -79,103 +52,102 @@ function hosted() {
       customer: { name: "Reader", email: "reader@example.test" },
       shipping: { name: "Reader", address: "Main", city: "Town", postalCode: "12345", method: "domestic", country }
     };
-    return checkout.start(request, null, key, id => prepareHostedCheckout(request, null, id));
+    return website.onSite(() => checkout.start(request, null, key, id => prepareHostedCheckout(request, null, id)));
   }
-  return { holds, payments, start };
+  return { counts, start };
 }
 
 test("zero and one cent below minimum fail before reservation, the minimum works once on retry", async t => {
-  await shop(t);
-  const { holds, payments, start } = hosted();
+  const { website, set } = await shop(t);
+  const { counts, start } = hosted(website);
   for (const [discountCode, message] of [["GIVEAWAY", /free orders/], ["SMALL", /\$0\.49.*\$0\.50/]] as const) {
-    const preview = await previewDiscount(discountCode, lines);
-    assert.equal(preview.valid, false);
-    assert.match(preview.reason!, /This code leaves/i);
-    assert.match(preview.reason!, discountCode === "GIVEAWAY" ? /nothing to pay.*Try another code/ : /\$0\.49 to pay.*\$0\.50/);
-    await assert.rejects(quote({ lines, discountCode, country: "US", shippingMethod: "domestic" }), { code: "invalid_payment_amount", message });
+    const result = await preview(website, discountCode);
+    assert.equal(result.valid, false);
+    assert.match(result.reason!, /This code leaves/i);
+    assert.match(result.reason!, discountCode === "GIVEAWAY" ? /nothing to pay.*Try another code/ : /\$0\.49 to pay.*\$0\.50/);
+    await assert.rejects(estimate(website, discountCode), { code: "invalid_payment_amount", message });
     await assert.rejects(start(discountCode), { code: "invalid_payment_amount", message });
   }
-  assert.deepEqual(holds, []);
-  assert.deepEqual(payments, []);
+  assert.equal(counts.reserved, 0);
+  assert.deepEqual(website.payments, []);
 
-  const preview = await previewDiscount("LIMIT", lines);
-  assert.equal(preview.valid, true);
-  assert.equal(preview.breakdown?.total, 0.5);
-  const result = await quote({ lines, discountCode: "LIMIT", country: "US", shippingMethod: "domestic" });
-  assert.deepEqual(result.breakdown, preview.breakdown);
+  const allowed = await preview(website, "LIMIT");
+  assert.equal(allowed.valid, true);
+  assert.equal(allowed.breakdown?.total, 0.5);
+  assert.deepEqual((await estimate(website, "LIMIT")).breakdown, allowed.breakdown);
   const checkout = await start("LIMIT");
   // A changed price policy would fail if a replay repriced the old basket.
-  process.env.SHOP_PRICING = "unavailable";
+  set("SHOP_PRICING", "unavailable");
   assert.deepEqual(await start("LIMIT"), checkout);
-  assert.deepEqual(holds, ["LIMIT"]);
-  assert.deepEqual(payments, [50]);
+  assert.equal(counts.reserved, 1);
+  assert.deepEqual(website.payments.map(({ amountMinor }) => amountMinor), [50]);
 });
 
 test("a stock shortage blocks pricing without rejecting a code that works on the corrected quantity", async t => {
-  await shop(t, "USD", 1);
-  const blocked = await previewDiscount("SAVE", [{ slug: "book", quantity: 2 }]);
+  const { website } = await shop(t, "USD", 1);
+  const blocked = await preview(website, "SAVE", [{ slug: "book", quantity: 2 }]);
   assert.equal(blocked.valid, false);
   assert.equal(blocked.cartBlocked, true);
   assert.match(blocked.reason!, /Only 1 left/);
-  const corrected = await previewDiscount("SAVE", lines);
+  const corrected = await preview(website, "SAVE");
   assert.equal(corrected.valid, true);
   assert.equal(corrected.breakdown?.total, 1);
-  const invalid = await previewDiscount("MISSING", lines);
+  const invalid = await preview(website, "MISSING");
   assert.equal(invalid.valid, false);
   assert.equal(invalid.cartBlocked, undefined);
 });
 
 test("the same remaining amount can clear a different currency’s minimum", async t => {
-  await shop(t, "GBP");
-  const preview = await previewDiscount("SMALL", lines, "GB");
-  assert.equal(preview.valid, true);
-  assert.equal(preview.breakdown?.total, 0.49);
-  const payment = hosted();
-  await payment.start("SMALL", "GB");
-  assert.deepEqual(payment.payments, [49]);
-  const rejected = await previewDiscount("PENCE", lines, "GB");
+  const { website } = await shop(t, "GBP");
+  const allowed = await preview(website, "SMALL", lines, "GB");
+  assert.equal(allowed.valid, true);
+  assert.equal(allowed.breakdown?.total, 0.49);
+  await hosted(website).start("SMALL", "GB");
+  assert.deepEqual(website.payments.map(({ amountMinor }) => amountMinor), [49]);
+  const rejected = await preview(website, "PENCE", lines, "GB");
   assert.equal(rejected.valid, false);
   assert.match(rejected.reason!, /This code leaves £0\.29 to pay.*£0\.30/);
 });
 
 test("charged delivery can make a full discount payable, and changing destination can undo that", async t => {
-  await shop(t);
-  process.env.SHOP_PRICING = JSON.stringify({
+  const { website, set } = await shop(t);
+  set("SHOP_PRICING", {
     currency: "USD", vatRate: 0, pricesIncludeVat: true,
     shipping: { domesticCountry: "US", domestic: 0.49, international: 3, freeOverInclVat: 50 }
   });
   for (const [discountCode, total] of [["PAID", 11], ["GIVEAWAY", 3]] as const) {
-    const preview = await previewDiscount(discountCode, lines, "ZA");
-    assert.equal(preview.valid, true);
-    assert.equal(preview.breakdown?.total, total);
-    const result = await quote({ lines, discountCode, country: "ZA", shippingMethod: "domestic" });
-    assert.deepEqual(result.breakdown, preview.breakdown);
-    const checkout = hosted();
-    await checkout.start(discountCode, "ZA");
-    assert.deepEqual(checkout.payments, [total * 100]);
+    const result = await preview(website, discountCode, lines, "ZA");
+    assert.equal(result.valid, true);
+    assert.equal(result.breakdown?.total, total);
+    assert.deepEqual((await estimate(website, discountCode, "ZA")).breakdown, result.breakdown);
+    await hosted(website).start(discountCode, "ZA");
+    assert.equal(website.payments.at(-1)?.amountMinor, total * 100);
   }
-  assert.equal((await previewDiscount("GIVEAWAY", lines, "US")).valid, false);
+  assert.equal((await preview(website, "GIVEAWAY", lines, "US")).valid, false);
 });
 
 test("payment setup failures do not invalidate promotions, local mock and simulated preview still accept zero", async t => {
-  const store = await shop(t);
-  delete process.env.STRIPE_WEBHOOK_SECRET;
-  await assert.rejects(previewDiscount("PAID", lines), { code: "payment_unavailable", status: 503 });
-  delete process.env.PAYMENT_PROVIDER;
+  const { store, website, set } = await shop(t);
+  website.refuse = { describe: "payments_off" };
+  await assert.rejects(preview(website, "PAID"), { code: "payment_unavailable", status: 503 });
+  delete process.env[website.prefix + "PAYMENT_PROVIDER"];
   for (const mode of ["local", "preview"]) {
-    if (mode === "preview") Object.assign(process.env, { VERCEL_ENV: "preview", PAYMENT_MODE: "demo", PAYMENT_PROVIDER: "mock" });
-    const preview = await previewDiscount("GIVEAWAY", lines);
-    assert.equal(preview.valid, true);
-    assert.equal(preview.breakdown?.total, 0);
-    const result = await quote({ lines, discountCode: "GIVEAWAY", country: "US", shippingMethod: "domestic" });
-    assert.deepEqual(result.breakdown, preview.breakdown);
+    if (mode === "preview") {
+      set("PAYMENT_PROVIDER", "mock");
+      set("PAYMENT_MODE", "demo");
+      Object.assign(process.env, { VERCEL_ENV: "preview", CMS_WORKSPACES: process.env.CMS_WORKSPACES!.replace(website.origin, "https://shop.example.test") });
+    }
+    const result = await preview(website, "GIVEAWAY");
+    assert.equal(result.valid, true);
+    assert.equal(result.breakdown?.total, 0);
+    assert.deepEqual((await estimate(website, "GIVEAWAY")).breakdown, result.breakdown);
   }
   const key = `simulated:${randomUUID()}`;
-  const submit = () => checkout({
+  const submit = () => website.onSite(() => checkout({
     lines, discountCode: "GIVEAWAY", paymentMethod: "card",
     customer: { name: "Reader", email: "reader@example.test" },
     shipping: { name: "Reader", address: "Main", city: "Town", postalCode: "12345", method: "domestic", country: "US" }
-  }, null, key);
+  }, null, key));
   const { order } = await submit();
   assert.equal(order.total, 0);
   assert.equal((await submit()).order.orderNumber, order.orderNumber);
@@ -184,5 +156,5 @@ test("payment setup failures do not invalidate promotions, local mock and simula
   assert.equal((await store.getRecord(codes, "GIVEAWAY"))?.values.timesUsed, 1);
   const products = collectionRegistry.find(c => c.id === "products")!;
   assert.equal((await store.listLiveRecords(products, {})).records[0].values.inventory, 1);
-  assert.equal((await previewDiscount("GIVEAWAY", lines)).valid, false);
+  assert.equal((await preview(website, "GIVEAWAY")).valid, false);
 });

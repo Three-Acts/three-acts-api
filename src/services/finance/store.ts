@@ -1,7 +1,10 @@
+import type { WebsitePayment, WebsiteRefund } from "../../contracts/commerce/website-payments.js";
 import { ApiError } from "../http.js";
 import { getServiceClient } from "../supabase.js";
-import type { HostedSession, VerifiedRefund } from "./provider.js";
 import type { ReceiptRow } from "./receipt.js";
+
+/** A payment the website verified, for one site's attempt. */
+export type HostedSession = WebsitePayment & { siteKey: string };
 
 export type CheckoutProduct = {
   id: string;
@@ -36,7 +39,7 @@ export type CheckoutAttempt = {
   id: string;
   site_key: string;
   provider: string;
-  /** Unknown on attempts made before the mode was recorded. */
+  /** Set by the database from the reservation. Nothing settles without it. */
   mode?: "live" | "demo" | null;
   key_hash: string;
   request_hash: string;
@@ -67,8 +70,10 @@ export interface AttemptStore {
   reserve(attempt: NewAttempt): Promise<CheckoutAttempt>;
   recordSession(session: HostedSession, provider: string): Promise<CheckoutAttempt>;
   releaseUncreated(attempt: CheckoutAttempt): Promise<CheckoutAttempt>;
+  /** Expires an abandoned test attempt, with or without a payment. */
+  releaseTest(attempt: CheckoutAttempt): Promise<CheckoutAttempt>;
   settle(session: HostedSession & { status: "paid" | "failed" | "expired" }, provider: string): Promise<CheckoutAttempt>;
-  recordRefund?(session: HostedSession, provider: string, refund: VerifiedRefund): Promise<CheckoutAttempt>;
+  recordRefund?(session: HostedSession, provider: string, refund: WebsiteRefund): Promise<CheckoutAttempt>;
   receipt?(attempt: CheckoutAttempt): Promise<ReceiptRow | null>;
 }
 
@@ -131,6 +136,18 @@ export function paymentStore(): AttemptStore {
     };
   }
 
+  function expire(attempt: CheckoutAttempt, reference: string | null) {
+    return rpc("finance_settle_checkout", {
+      p_site_key: attempt.site_key,
+      p_id: attempt.id,
+      p_provider: attempt.provider,
+      p_reference: reference,
+      p_amount_minor: attempt.amount_minor,
+      p_currency: attempt.currency,
+      p_status: "expired"
+    });
+  }
+
   return {
     getByKey: (siteKey, keyHash) => get(siteKey, "key_hash", keyHash),
     getById: (siteKey, id) => get(siteKey, "id", id),
@@ -152,15 +169,8 @@ export function paymentStore(): AttemptStore {
       ...verifiedArguments(session, provider),
       p_redirect_url: session.redirectUrl ?? null
     }),
-    releaseUncreated: (attempt) => rpc("finance_settle_checkout", {
-      p_site_key: attempt.site_key,
-      p_id: attempt.id,
-      p_provider: attempt.provider,
-      p_reference: null,
-      p_amount_minor: attempt.amount_minor,
-      p_currency: attempt.currency,
-      p_status: "expired"
-    }),
+    releaseUncreated: (attempt) => expire(attempt, null),
+    releaseTest: (attempt) => expire(attempt, attempt.provider_reference),
     settle: (session, provider) => rpc("finance_settle_checkout", {
       ...verifiedArguments(session, provider),
       p_status: session.status

@@ -4,7 +4,7 @@ import { getServiceClient } from "../supabase.js";
 import { siteKey } from "../workspaces.js";
 import { hostedCheckout } from "./checkout.js";
 
-type Lease = { attempt_id: string; lease_id: string; provider_name: string };
+type Lease = { attempt_id: string; lease_id: string };
 type Issue = NonNullable<RecoveryAttempt["issue"]>;
 type Outcome = "paid" | "expired" | "failed" | "pending";
 type RecoveryWork = {
@@ -19,7 +19,7 @@ function unavailable(): never {
 
 function issueFor(error: unknown): Issue {
   if (error instanceof ApiError) {
-    if (["payment_credentials_changed", "payment_provider_unconfigured", "payment_mode_invalid", "secret_unreadable"].includes(error.code)) return "credentials";
+    if (error.code === "payment_credentials_changed") return "credentials";
     if (["payment_mismatch", "payment_conflict"].includes(error.code)) return "mismatch";
   }
   return "unavailable";
@@ -59,7 +59,7 @@ export async function recoverPayments() {
       return data as Lease[];
     },
     async check(row) {
-      return (await hostedCheckout(row.provider_name).reconcile(row.attempt_id)).payment.status;
+      return (await hostedCheckout().reconcile(row.attempt_id)).payment.status;
     },
     async defer(row, issue) {
       const { error } = await client.rpc("finance_defer_recovery", {
