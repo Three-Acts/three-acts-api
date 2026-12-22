@@ -6,6 +6,8 @@ Pages, site settings and custom collections save previous editable values in the
 
 Shared sites retain up to 20 versions per record. The most recent versions that fit take priority within a 2 MiB budget per site. That budget shrinks as current records and the file queue approach the shared 8 MiB limit. A large version may be skipped. Deleting a record removes its edit history. Administrators can also review [publication checkpoints](shared-source.md#consistency-and-history).
 
+A site with a [shop](shared-source.md#shops-and-customer-accounts) keeps product and discount history in the shop, as on a dedicated site.
+
 ## Dedicated sites and local stores
 
 For each dedicated site, apply [the record versions migration](../../schema/migrations/20261218103100_record_versions.sql) to its dedicated Supabase database before enabling the history client. The migration installs triggers on the existing editorial tables, discounts and redirects. Future custom editorial tables get the same trigger through `npm run schema:extensions`. History starts with the first content change after installation. There is no backfill.

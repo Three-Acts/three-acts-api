@@ -1,11 +1,11 @@
-# One Supabase project for editorial sites
+# One Supabase project for agency websites
 
-Use this mode for agency-managed editorial websites. A new site starts empty and can also use forms and analytics. Keep sites with accounts, transactions or scheduled operations on the dedicated backend. This switch applies to an entire API deployment. Do not enable it on a mixed deployment. R2 storage, private file access, website builds and domain configuration remain separate.
+Use this mode for agency-managed websites. A new site starts empty and can also use forms, analytics, and its own [shop and customer accounts](#shops-and-customer-accounts). Keep sites that need scheduled publishing on the dedicated backend. This switch applies to an entire API deployment. Do not enable it on a mixed deployment. R2 storage, private file access, website builds and domain configuration remain separate.
 
 ## Install once
 
 1. In a fresh Supabase project install `schema/agency/agency-documents.sql` and `schema/migrations/20261212091000_request_limits.sql`. Grant the API role `select, insert, update` on `public.agency_documents`. Existing agency stores keep their directory and version.
-2. Apply `schema/shared/001_source.sql` once for a new database. For an existing installation of the original shared schema, apply `schema/shared/002_directory_writes.sql` to update the directory trigger for hosted PostgREST. It creates a private schema and projects the existing agency directory into relational tables. On all shared installations apply `schema/shared/003_history_and_schema.sql` once to enable administrator history and safe schema removal. It preserves existing content. Apply `schema/shared/004_staging.sql` once to store reviewed staging snapshots. Apply `schema/shared/005_forms.sql` once to receive form submissions. Without it the rest of the CMS keeps working, and form requests return `503 forms_not_installed`. Do not install dedicated website migrations here.
+2. Apply `schema/shared/001_source.sql` once for a new database. For an existing installation of the original shared schema, apply `schema/shared/002_directory_writes.sql` to update the directory trigger for hosted PostgREST. It creates a private schema and projects the existing agency directory into relational tables. On all shared installations apply `schema/shared/003_history_and_schema.sql` once to enable administrator history and safe schema removal. It preserves existing content. Apply `schema/shared/004_staging.sql` once to store reviewed staging snapshots. Apply `schema/shared/005_forms.sql` once to receive form submissions. Without it the rest of the CMS keeps working, and form requests return `503 forms_not_installed`. Apply `schema/shared/006_shops.sql` once and then `schema/shared/007_shop_template.sql` to allow shops. Without them everything else keeps working, and turning on a shop returns `503 shops_not_installed`. Do not install dedicated website migrations here.
 3. Back up the current directory and every existing website. Freeze changes before copying. This migration provisions empty sites. It does **not** import records from separate site databases. For populated sites, convert working and live values, preserve IDs, references, media paths and publication state, and reconcile counts and revisions before switching. Keep the old deployment available until verification.
 4. Set `SOURCE_SHARED_CMS=1`, `AGENCY_SUPABASE_URL` and `AGENCY_SUPABASE_SERVICE_ROLE_KEY` on the API. Use a server-only Supabase secret. Keep the usual authentication, owner, origins and R2 settings. A first-ever owner still needs the [agency bootstrap](client-workspaces.md). Never put these secrets in Vite or client code.
 5. Sign in, create a site in Source, open it and test a private draft. Check `GET /api/site/readiness` with the site's immutable `X-Workspace` and `X-Site` values. Verify public reads separately. For rollback after writes, reconcile changes before restoring a previous deployment. Switching the flag alone does not copy data back.
@@ -79,6 +79,26 @@ Site administrators set up to five default addresses and up to five per form. A 
 
 The [HTTP contract](../http-contract.md) lists the `/forms` and `/usage` routes.
 
+## Shops and customer accounts
+
+Turning on `commerce`, `auth` or `order-history` for a site creates its shop. Nobody runs SQL per site. A site administrator saves the features, Source installs the shop, and only then turns the features on. If the installation fails, the features stay as they were.
+
+Each shop is a private PostgreSQL schema with the same tables, functions, triggers, grants and policies as a dedicated site. Its products, orders, customers, discounts, accounts, saved carts and payment attempts never enter the shared content tables. The schema is not exposed through the Supabase API, and no API role can use it. The API calls three fixed functions that only the service role can run. They find the shop from the website in the request, check the person's current access again, and accept a fixed list of tables and functions.
+
+This isolation is enforced by those functions and the API. Shops still share one database, its connection limit, its backups and one service key. Give a client a dedicated project if their contract requires a separate database.
+
+**Publishing.** Products, categories and content publish in one database transaction under one revision. If either part changed since the review, or fails, neither is published. Staging works the same way. Publication checkpoints hold content only. Products use [record history](record-history.md) instead.
+
+**Copying, archiving and restoring.** A copied site gets its own empty shop. If that installation fails, the copy is still created with those features off. Archiving refuses while the shop has open payments or can't be read. It keeps the shop, and restoring brings it back. Turning the features off hides the shop and keeps its data. Source never deletes a shop.
+
+### Updating shops
+
+`007_shop_template.sql` is generated from `schema/migrations`. After adding a migration, run `npm run --silent schema:shops > schema/shared/007_shop_template.sql`. A test fails while the file is out of date. The generator stops if a statement could reach outside one shop.
+
+Apply the new `007_shop_template.sql` once per agency database. It updates every shop in one transaction. Never edit a migration that shops already have. The template refuses it.
+
+Take a backup first, and apply the file before deploying an API version that needs the new migration.
+
 ## Consistency and history
 
 Each CMS record has a workspace, site, collection, ID and JSONB payload. A request reads one bounded snapshot for collection queries and cross-collection validation. A commit writes only changed rows if the site generation still matches. Refresh and retry HTTP 409 after a concurrent edit. The initial adapter supports up to 3,000 records and 8 MiB of combined JSON payload and file queue per site. Plan database-side pagination before onboarding larger sites.
@@ -87,7 +107,7 @@ Editors can review and restore [previous changes to individual records](record-h
 
 A reviewed publication can promote the entire queue or only individually reviewed saved drafts and queued changes. The API checks the current site revision and record modification times before committing. A reviewed publication saves a private checkpoint of live values, redirects and custom collection definitions atomically with the new site revision. These are text and structured content snapshots. They exclude binary assets, deployments, credentials, drafts and transaction data. Monitor storage because each publication retains a snapshot. Administrators can use `list_versions`, `get_version` and `restore_item_version` through MCP or `GET` and `POST /api/cms/history`. Restore validates one editorial item and leaves the live copy untouched. Recreating a deleted item issues a new ID. Review references before publishing. Whole-site undo and automatic checkpoint deletion are unavailable. Maintain separate database and asset backups.
 
-Run `bash integration/shared-source.sh` against a disposable local PostgreSQL installation and `npm --prefix tools/source-mcp test` for the stdio contract. The first command also covers form intake, isolation between sites, retries, limits, notifications and a database without `005_forms.sql`. The main API test suite covers scope changes, invitations and collection validation.
+Run `bash integration/shared-source.sh` against a disposable local PostgreSQL installation and `npm --prefix tools/source-mcp test` for the stdio contract. The first command also covers form intake, isolation between sites, retries, limits, notifications and a database without `005_forms.sql`. It installs two shops in one database, compares each with a dedicated installation, and checks that no table, function or request crosses between them. The main API test suite covers scope changes, invitations and collection validation.
 
 ## Managed hosting
 
