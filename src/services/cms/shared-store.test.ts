@@ -162,11 +162,11 @@ test("shared selection leaves other queued items intact and exposes only approve
     assert.ok(updated && updated !== "conflict");
     const selected = { [media.tableName]: [review(updated)] };
     await assert.rejects(store.publishReviewed({ ...selected, [collection().tableName]: [] }), { code: "conflict" });
-    assert.deepEqual((await store.images()).files, {});
+    assert.deepEqual((await store.replacements()).files, {});
     const result = await store.publishSelected([media], selected, "initial");
     assert.equal(result.published, 1);
     assert.equal((await store.getRecord(collection(), queued.id))?.publishStatus, "queued_to_publish");
-    assert.deepEqual(Object.values((await store.images()).files), [new URL(replacement).pathname]);
+    assert.deepEqual(Object.values((await store.replacements()).files), [new URL(replacement).pathname]);
     assert.doesNotMatch(JSON.stringify(records[media.id][0].liveValues), /Private|assetName|editHistory/);
     await store.publishReviewed({ [collection().tableName]: [review(queued)] }, result.revision);
     assert.equal((await store.getRecord(collection(), queued.id))?.publishStatus, "published");
@@ -178,10 +178,42 @@ test("a record inserted as published is live at once under a new revision", asyn
   await run(async store => {
     const c = collection();
     await store.insertRecords(c, [{ publishStatus: "not_published", values: { slug: "draft", title: "Draft" } }]);
-    assert.equal((await store.images()).revision, "initial");
+    assert.equal((await store.replacements()).revision, "initial");
     await store.insertRecords(c, [{ id: "fixed", publishStatus: "published", values: { slug: "live", title: "Live" } }]);
-    assert.match((await store.images()).revision, /^published-/);
+    assert.match((await store.replacements()).revision, /^published-/);
     assert.deepEqual((await store.listLiveRecords(c, {})).records.map(row => row.values.title), ["Live"]);
   });
   assert.deepEqual(records[custom].find(row => row.id === "fixed")?.liveValues, { slug: "live", title: "Live" });
+});
+
+test("documents and videos replace on the next publish like images, and only with the same kind", async t => {
+  const { run, records } = fixture(t);
+  const base = "https://cedar-house--journal-assets.example.org/";
+  const files = [
+    { type: "application/pdf", old: "pdf/menu_42b16320-8808-480b-8231-83302a784bae.pdf", next: "pdf/menu-2_52b16320-8808-480b-8231-83302a784bae.pdf" },
+    { type: "text/csv", old: "media/prices_62b16320-8808-480b-8231-83302a784bae.csv", next: "media/prices-2_72b16320-8808-480b-8231-83302a784bae.csv" },
+    { type: "video/mp4", old: "videos/tour_82b16320-8808-480b-8231-83302a784bae.mp4", next: "videos/tour-2_92b16320-8808-480b-8231-83302a784bae.mp4" }
+  ];
+  await run(async store => {
+    const media = collection("media-library");
+    for (const { type, old, next } of files) {
+      const [asset] = await store.insertRecords(media, [
+        { publishStatus: "published", values: { file: base + old, fileType: type, assetName: "Private" } }
+      ]);
+      const swap = (fileType: string, file = base + next) => store.updateRecord(media, {
+        ...asset, values: { ...asset.values, file, fileType, previousFiles: JSON.stringify([base + old]) }
+      });
+      await assert.rejects(swap("image/webp"), { code: "validation", message: /with another (document|video)/ });
+      await assert.rejects(swap(type === "video/mp4" ? "application/pdf" : "video/mp4"), { code: "validation" });
+      await assert.rejects(swap(type, "https://elsewhere.example/" + next), { code: "validation" });
+      const updated = await swap(type);
+      assert.ok(updated && updated !== "conflict");
+      assert.equal(updated.publishStatus, "queued_to_publish");
+      assert.equal((await store.replacements()).files["/" + old], undefined);
+      assert.equal((await store.replacements(new Set([updated.id]))).files["/" + old], "/" + next);
+      await store.publishSelected([media], { [media.tableName]: [review(updated)] });
+      assert.equal((await store.replacements()).files["/" + old], "/" + next);
+    }
+  });
+  assert.doesNotMatch(JSON.stringify(records["media-library"].map(row => row.liveValues)), /Private|fileType/);
 });

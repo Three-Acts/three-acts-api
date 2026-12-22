@@ -79,7 +79,7 @@ async function assemble(collections: CmsCollection[], queued: Map<string, CmsRec
   const snapshot: Snapshot = { site: siteKey(), revision, collections: {}, redirects: [] };
   if (sharedCms()) {
     const media = queued.get("media-library") ?? [];
-    const { files } = await sharedStore().images(new Set(media.map(row => row.id)));
+    const { files } = await sharedStore().replacements(new Set(media.map(row => row.id)));
     if (Object.keys(files).length) snapshot.media = files;
   }
   let remaining = maxRows;
