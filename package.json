@@ -14,6 +14,7 @@
     "typecheck": "tsc --noEmit",
     "schema:sql": "tsx scripts/print-schema.ts",
     "schema:extensions": "tsx scripts/print-schema-extensions.ts",
+    "schema:shops": "tsx scripts/print-shop-template.ts",
     "schema:json": "tsx scripts/print-schema-json.ts",
     "schema:diff": "tsx scripts/diff-schema.ts",
     "schema:migrate": "tsx scripts/diff-schema.ts --write",
