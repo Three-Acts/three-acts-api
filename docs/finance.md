@@ -52,6 +52,16 @@ A stock and promotion reservation commits before the API calls Stripe. The API s
 - To retire a site, first turn off new commerce traffic. Keep its registry entry and credentials while reconciling all reserved and pending rows, then remove its Finance environment values and retire the registry entry. Source blocks site and workspace retirement while any configured Stripe or reconciliation credentials remain.
 - Issuing refunds, subscriptions and invoicing remain external operations.
 
+## Test payments
+
+Apply `20261222084903_test_payments.sql`. The reservation records the provider's mode, and settlement copies it to the order. A payment verified in another mode cannot settle the attempt.
+
+- The quote returns `payment.testMode: true` so checkout can say that no money will be taken. Checkout, status and receipt responses return `payment.testPayment: true`. Orders in Source and in shopper history have `testPayment: true`.
+- A test payment adds nothing to the customer's order count, lifetime value or order dates, and cannot verify a review.
+- It still reserves stock and uses promotions like a live order, so correct those after testing on a site with real stock.
+
+Attempts made before the migration have no recorded mode and settle as before.
+
 ## Optional reconciliation of external card refunds
 
 Apply `20261212111400_verified_refunds.sql` before deploying. For an opted-in site set `PAYMENT_REFUNDS=true` and subscribe the existing signed Stripe destination to [refund.created, refund.updated and refund.failed](https://docs.stripe.com/api/events/types). Keep the original credentials and callback active for payments subject to refunds. Verify test-mode delivery before enabling a live environment.

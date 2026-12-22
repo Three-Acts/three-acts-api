@@ -90,7 +90,13 @@ export type QuoteResponse = {
   currency: string;
   /** The site selects the provider. Pass one offered method back to checkout.
    * Older deployments may omit the public provider identifier. */
-  payment?: { mode: "hosted"; provider?: string; methods: PaymentMethod[] };
+  payment?: {
+    mode: "hosted";
+    provider?: string;
+    methods: PaymentMethod[];
+    /** No money is taken. Say so at checkout. */
+    testMode?: true;
+  };
 };
 
 /** Details of a 409 quote_changed response. Confirm again before checkout. */
@@ -105,6 +111,8 @@ export type HostedCheckoutResponse = {
   payment: {
     attemptId: string;
     status: "pending" | "paid" | "failed" | "expired";
+    /** Made in the provider’s test mode. No money was taken. */
+    testPayment?: true;
     redirectUrl?: string;
     orderNumber?: string;
     /** The checkout succeeded originally. A later refund changes the net paid. */

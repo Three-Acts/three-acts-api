@@ -257,6 +257,7 @@ db fixture_courses --file=integration/sellable-products.sql
 db fixture_courses --file=src/services/shop/product-selection.test.sql
 db fixture_courses --file=integration/finance-postgres.sql
 db fixture_courses --file=integration/finance-refunds.sql
+db fixture_courses --file=integration/test-payments.sql
 db fixture_courses --file=integration/simulated-checkout.sql
 db fixture_courses --file=integration/checkout-preference-postgres.sql
 db fixture_courses --file=integration/saved-carts.sql

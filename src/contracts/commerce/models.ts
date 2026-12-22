@@ -114,6 +114,8 @@ export type Order = PriceBreakdown & {
   orderNumber: string;
   /** Present only when the server confirms this was a simulated checkout. */
   simulated?: true;
+  /** Paid in the provider’s test mode. No money was taken. */
+  testPayment?: true;
   /** Verified amount returned in the order currency. Total remains the original purchase. */
   refundedTotal?: number;
   customerEmail: string;
