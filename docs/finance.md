@@ -99,7 +99,7 @@ Payments keep settling while the shop is off.
 3. Settle what is left. The API answers `payments_unsettled` and says which of these it is:
    - A payment is still open. Wait for it to finish, or resolve it in the [review list](payment-recovery.md#review-payments).
    - Money arrived after a checkout ended. Check it in the review list, then mark it as handled.
-   - An administrator closed a payment, but the customer's payment page may still be open. Wait, at most until an hour after that checkout began. The API says how long. If the provider has already said that the payment failed or expired, there is nothing to wait for.
+   - An administrator closed a payment, but the customer's payment page may still be open. Wait at most an hour. The API says how long. If the provider has already said that the payment failed or expired, there is nothing to wait for.
 
 The same applies to every site in a workspace that you delete. Archived sites are checked too. If one still needs a person, restore it first. A site that never had a shop can go at once.
 

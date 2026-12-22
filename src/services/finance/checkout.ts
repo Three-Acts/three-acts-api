@@ -23,6 +23,7 @@ const checkoutLifetimeSeconds = 45 * 60;
  * How long after a checkout began money may still arrive for it. Nobody may pay
  * after `expiresAt`, which is 45 minutes. The rest is time for the provider to
  * report the last payment. Only after this does a missing payment prove anything.
+ * A provider that still waits for an older payment gets this long from its answer.
  */
 const paymentWindowMs = 60 * 60 * 1000;
 const providerClockMarginSecs = 60;
@@ -392,7 +393,8 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
         if (error instanceof ApiError && error.code === "payment_unavailable") return undefined;
         throw error;
       });
-      const payableUntil = new Date(Date.parse(attempt.created_at) + paymentWindowMs).toISOString();
+      const until = (start: number) => new Date(start + paymentWindowMs).toISOString();
+      const payableUntil = until(Date.parse(attempt.created_at));
       if (!reply?.payment || !concerns(attempt, reply.payment)) {
         return unpaid(await store.close(attempt, actor, { reference: null, issue: null, payableUntil }));
       }
@@ -407,8 +409,12 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
           issue = "mismatch";
         }
       }
-      const final = status !== "pending" && isSameAccount(attempt, account);
-      return unpaid(await store.close(attempt, actor, { reference: found, issue, payableUntil: final ? null : payableUntil }));
+      const answered = isSameAccount(attempt, account);
+      return unpaid(await store.close(attempt, actor, {
+        reference: found, issue,
+        // An old payment that the provider still waits for can be paid from now on too.
+        payableUntil: !answered ? payableUntil : status === "pending" ? until(now()) : null
+      }));
     },
 
     async handleLatePayment(attemptId: string, actor: string): Promise<ResolvePaymentResponse> {

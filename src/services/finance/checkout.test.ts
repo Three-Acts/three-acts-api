@@ -546,6 +546,16 @@ test("a closed attempt is read again until the provider rules out a payment or i
     await f.close();
     assert.equal(f.current().payable_until, null);
   });
+  await t.test("the provider still waits for a payment that is hours old", async (t) => {
+    const f = await fixture(t);
+    await f.start();
+    f.at(placed + minutes(150));
+    await f.close();
+    assert.equal(f.current().payable_until, new Date(placed + minutes(210)).toISOString());
+    Object.assign(f.website.payments[0], { status: "paid", redirectUrl: undefined });
+    await f.reconcile();
+    assert.equal(f.issue(), "late_payment");
+  });
   await t.test("the reference found by the close is kept", async (t) => {
     const f = await fixture(t);
     await f.lostStart();
