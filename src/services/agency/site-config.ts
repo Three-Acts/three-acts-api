@@ -21,7 +21,13 @@ type Body = Record<string, unknown>;
 export type SiteConfigView = {
   version: number;
   shop: ShopPricing | null;
-  source: { shop: Source; payments?: Source; email?: Source };
+  source: {
+    shop: Source;
+    payments?: Source;
+    email?: Source;
+    /** Where each supported credential comes from, by name. */
+    credentials?: Record<string, Source>;
+  };
   /** The rest is for agency admins only. */
   payments?: SitePayments | null;
   email?: SiteEmail | null;
@@ -62,6 +68,11 @@ function environmentPayments(read: (name: string) => string | undefined): SitePa
   };
 }
 
+/** The site's own email key, or the agency's. Payment credentials are never the agency's. */
+function environmentCredential(read: (name: string) => string | undefined, name: string): string | undefined {
+  return name === "RESEND_API_KEY" ? process.env.EMAIL_PROVIDER?.trim() && process.env[name]?.trim() : read(name);
+}
+
 /** Environment values are shown for sections that aren't stored. Secret values are never read here. */
 function view(key: string, site: Site, agencyAdmin: boolean): SiteConfigView {
   const config = site.config;
@@ -81,7 +92,11 @@ function view(key: string, site: Site, agencyAdmin: boolean): SiteConfigView {
     source: {
       shop: shopSource,
       payments: sourceOf(config?.payments, read("PAYMENT_PROVIDER")),
-      email: sourceOf(config?.email, from)
+      email: sourceOf(config?.email, from),
+      credentials: Object.fromEntries(secretNames().map((name) => {
+        const stored = storedCredential(config, name);
+        return [name, sourceOf(stored === "stored", !stored && environmentCredential(read, name))];
+      }))
     },
     providers: hostedProviders.catalog,
     encryption: secretsEnabled()

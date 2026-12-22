@@ -26,13 +26,14 @@ Keep a secure copy of the key. If it is lost or changed, saved credentials stop 
     "STRIPE_SECRET_KEY": { "set": true, "updatedAt": "2026-12-22T08:00:00.000Z" },
     "STRIPE_WEBHOOK_SECRET": { "set": true, "updatedAt": "2026-12-22T08:00:00.000Z" }
   },
-  "source": { "shop": "stored", "payments": "stored", "email": "stored" },
+  "source": { "shop": "stored", "payments": "stored", "email": "stored",
+    "credentials": { "STRIPE_SECRET_KEY": "stored", "STRIPE_WEBHOOK_SECRET": "stored", "RESEND_API_KEY": "environment" } },
   "providers": [],
   "encryption": true
 }
 ```
 
-`shop`, `payments` and `email` hold the values in use, or `null`. `source` is `stored`, `environment` or `none`. `secrets` lists saved credentials only. A site admin who isn't an agency admin receives `version`, `shop` and `source.shop`.
+`shop`, `payments` and `email` hold the values in use, or `null`. `source` is `stored`, `environment` or `none`. `source.credentials` says the same for each supported credential. For `RESEND_API_KEY`, `environment` means the agency’s key. `secrets` lists saved credentials only. A site admin who isn't an agency admin receives `version`, `shop` and `source.shop`.
 
 A change sends `expectedVersion` and any of `shop`, `payments`, `email` and `secrets`. Each section is replaced as a whole. `null` clears a section or a single credential. If someone else saved first, the API answers `409 config_changed`. See [site pricing](site-pricing.md) for the `shop` fields.
 
