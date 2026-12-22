@@ -1,7 +1,7 @@
 import { getAuthSecret } from "../../services/auth/config.js";
 import { submissionPermissions } from "../../domains/forms/permissions.js";
 import { inboxRule } from "../../services/forms/inbox-rules.js";
-import { notifyResponder } from "../../services/forms/inbox.js";
+import { notifyRecipients, notifyResponder } from "../../services/forms/inbox.js";
 import { limitOpenForms } from "../../services/forms/open-forms.js";
 import { sharedReceipt } from "../../services/forms/shared-submissions.js";
 import { limitRequest } from "../../services/request-limit.js";
@@ -149,6 +149,7 @@ export default withApi(["POST"], async (request, response) => {
       }
     });
     if (created && rule?.recipient) await notifyResponder(rule.recipient, id);
+    if (created && rule?.recipients) await notifyRecipients(rule.recipients, id, values);
     received();
   }
 
