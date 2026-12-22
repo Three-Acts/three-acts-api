@@ -3,7 +3,7 @@ import {
 } from "../../../contracts/commerce/website-payments.js";
 import { checkoutAttemptId, hostedCheckout } from "../../../services/finance/checkout.js";
 import { isPaymentReference } from "../../../services/finance/website-provider.js";
-import { ApiError, ok, withApi } from "../../../services/http.js";
+import { ApiError, json, withApi } from "../../../services/http.js";
 import { siteKey, workspaceEnv } from "../../../services/workspaces.js";
 
 function readNotice(body: string): PaymentNotice {
@@ -21,7 +21,8 @@ function readNotice(body: string): PaymentNotice {
 
 /**
  * The website asks the API to look at a payment. Anything but a 2xx makes the
- * provider send it again, so success means the result is stored. Works while
+ * provider send it again, so 200 means the result is stored. 202 means the named
+ * refund is not final, and the provider reports it again when it is. Works while
  * the shop is switched off, because a payment may already be on its way.
  */
 export default withApi(["POST"], async (request, response) => {
@@ -34,12 +35,15 @@ export default withApi(["POST"], async (request, response) => {
     throw new ApiError(401, "invalid_signature", "The payment notice was not signed by this website.");
   }
   const notice = readNotice(body);
+  let result: "stored" | "refund_pending";
   try {
-    await hostedCheckout().notice(notice);
+    result = await hostedCheckout().notice(notice);
   } catch (error) {
     // Nobody reads the provider's copy of this answer, so leave a trace here.
     if (error instanceof ApiError) console.warn(`[payments] ${siteKey()} notice for ${notice.attemptId}: ${error.code}`);
     throw error;
   }
-  ok(response, { received: true });
+  // An adapter that never reports its refunds as final shows up here.
+  if (result === "refund_pending") console.info(`[payments] ${siteKey()} notice for ${notice.attemptId}: refund not final yet`);
+  json(response, result === "stored" ? 200 : 202, { ok: true, data: { received: true } });
 }, "required");

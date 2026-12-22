@@ -283,21 +283,25 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
       })));
     },
 
-    /** Looks at a payment the website named. What happened to it comes only from the website's signed answer. */
-    async notice({ attemptId, reference, refundReference }: PaymentNotice): Promise<void> {
+    /**
+     * Looks at a payment the website named. What happened to it comes only from
+     * the website's signed answer. `refund_pending` means the refund it named is
+     * not final, so there is nothing to store until the provider's next notice.
+     */
+    async notice({ attemptId, reference, refundReference }: PaymentNotice): Promise<"stored" | "refund_pending"> {
       const attempt = await store.getById(scope, attemptId);
       if (!attempt) missingAttempt();
       if (attempt.provider_reference && attempt.provider_reference !== reference) throw mismatch();
       const reply = await provider.retrieve({ attemptId, reference, ...(refundReference === undefined ? {} : { refundReference }) });
       const settled = await apply(attempt, reply, reference);
       // A late payment has no order to refund. An administrator handles it.
-      if (refundReference === undefined || settled.late_payment_at) return;
+      if (refundReference === undefined || settled.late_payment_at) return "stored";
       const { payment, refund } = reply;
-      if (!refund) {
-        throw new ApiError(409, "refund_not_final", "The payment provider has not finished this refund yet.");
-      }
-      if (refund.reference !== refundReference || settled.status !== "paid" || refund.amountMinor > settled.amount_minor) throw mismatch();
+      if (settled.status !== "paid") throw mismatch();
+      if (!refund) return "refund_pending";
+      if (refund.reference !== refundReference || refund.amountMinor > settled.amount_minor) throw mismatch();
       await store.recordRefund({ ...payment, siteKey: scope }, attempt.provider, refund);
+      return "stored";
     },
 
     async reconcile(attemptId: string, providerReference?: string): Promise<HostedCheckoutResponse> {

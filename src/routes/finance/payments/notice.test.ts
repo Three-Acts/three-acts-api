@@ -154,7 +154,6 @@ test("anything that is not stored asks the provider to send the notice again", a
 test("a refund is recorded only from the website's answer, for a paid attempt and within its amount", async (t) => {
   const { website, database, deliver } = await fixture(t);
   const notice = { attemptId, reference: "pay_1", refundReference: "re_1" };
-  assert.equal((await deliver(notice)).code, "refund_not_final");
   website.refunds.push({ reference: "re_1", amountMinor: 4251, status: "succeeded" });
   assert.equal((await deliver(notice)).code, "payment_mismatch");
   const refunds = () => database.writes.filter(({ name }) => name === "finance_record_refund").map(({ facts }) => facts);
@@ -166,4 +165,46 @@ test("a refund is recorded only from the website's answer, for a paid attempt an
   database.row.status = "failed";
   assert.equal((await deliver(notice)).code, "payment_mismatch");
   assert.equal(refunds().length, 1);
+});
+
+test("a refund that is not final is accepted without storing it, and anything uncertain is not", async (t) => {
+  const { website, database, deliver } = await fixture(t);
+  const info = t.mock.method(console, "info", () => undefined);
+  const notice = { attemptId, reference: "pay_1", refundReference: "re_1" };
+  const refunds = () => database.writes.filter(({ name }) => name === "finance_record_refund").length;
+
+  // The payment is settled on the way. The provider reports the refund again once it is final.
+  assert.deepEqual(await deliver(notice), { status: 202, code: undefined, cache: "no-store" });
+  assert.equal(database.row.status, "paid");
+  assert.equal(refunds(), 0);
+  assert.match(String(info.mock.calls[0].arguments[0]), /refund not final yet$/);
+  assert.equal((await deliver(notice)).status, 202);
+
+  const [payment] = website.payments;
+  website.refuse = { retrieve: "provider_unavailable" };
+  assert.equal((await deliver(notice)).status, 503, "the website could not say");
+  website.refuse = {};
+  website.tamper = (sent) => ({ ...sent, body: sent.body.replace("4250", "4251") });
+  assert.equal((await deliver(notice)).status, 503, "a reply that was changed");
+  website.tamper = undefined;
+  website.payments[0] = { ...payment, amountMinor: 4251 };
+  assert.equal((await deliver(notice)).status, 409, "a payment that does not match");
+  website.payments[0] = payment;
+  website.account.mode = "live";
+  assert.equal((await deliver(notice)).status, 409, "another account");
+  website.account.mode = "test";
+  website.payments[0] = { ...payment, status: "pending", redirectUrl: "https://pay.example.test/1" };
+  database.row.status = "pending";
+  assert.equal((await deliver(notice)).status, 409, "a refund of a payment that was never made");
+  website.payments[0] = payment;
+  website.refunds.push({ reference: "re_1", amountMinor: 4251, status: "succeeded" });
+  assert.equal((await deliver(notice)).status, 409, "a refund larger than its payment");
+  website.refunds[0] = { reference: "re_2", amountMinor: 100, status: "succeeded" };
+  website.refunds.find = () => website.refunds[0];
+  assert.equal((await deliver(notice)).status, 409, "another refund");
+  assert.equal(refunds(), 0);
+
+  website.refunds[0] = { reference: "re_1", amountMinor: 100, status: "succeeded" };
+  assert.equal((await deliver(notice)).status, 200);
+  assert.equal(refunds(), 1);
 });
