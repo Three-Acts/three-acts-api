@@ -10,7 +10,7 @@ Each website takes its own payments. Its code chooses the provider, and its Verc
 
 ## Set up a site
 
-1. Apply these migrations to the site's own database, in this order, after the earlier ones: `20261211100000_finance_checkout.sql`, `20261212093000_payment_recovery.sql`, `20261212111400_verified_refunds.sql`, `20261212112800_checkout_preference.sql`, `20261222084903_test_payments.sql` and `20261222093000_late_payments.sql`. On a shared installation, apply `schema/shared/006_shops.sql` and `007_shop_template.sql` again instead. See [updating shops](cms/shared-source.md#updating-shops).
+1. Apply these migrations to the site's own database, in this order, after the earlier ones: `20261211100000_finance_checkout.sql`, `20261212093000_payment_recovery.sql`, `20261212111400_verified_refunds.sql`, `20261212112800_checkout_preference.sql`, `20261222084903_test_payments.sql` and `20261222093000_late_payments.sql`. On a shared installation, apply the current `schema/shared/007_shop_template.sql` once to the agency database instead. See [updating shops](cms/shared-source.md#updating-shops).
 2. Set the [site's prices](site-pricing.md). The provider must accept the site's currency.
 3. Check the site's address in Source. The API calls the website there. Use the address that serves the site, not one that redirects to it. The API does not follow redirects.
 4. Give the API and the website the same key, `PAYMENT_SITE_SECRET`. Source does this for websites it creates. For any other website, generate at least 32 random characters. Set them in the API with the workspace and site prefix, and in the website's Vercel project for Production only.

@@ -93,9 +93,9 @@ This isolation is enforced by those functions and the API. Shops still share one
 
 ### Updating shops
 
-`007_shop_template.sql` is generated from `schema/migrations`. After adding a migration, run `npm run --silent schema:shops > schema/shared/007_shop_template.sql`. A test fails while the file is out of date. The generator stops if a statement could reach outside one shop.
+`007_shop_template.sql` is generated from `schema/migrations` and `schema/shared/source_shop.sql`, which lists the tables and functions the API may use. After adding a migration or changing that list, run `npm run --silent schema:shops > schema/shared/007_shop_template.sql`. A test fails while the file is out of date. The generator stops if a statement could reach outside one shop.
 
-Apply the new `007_shop_template.sql` once per agency database. It updates every shop in one transaction. Never edit a migration that shops already have. The template refuses it.
+Apply the new `007_shop_template.sql` once per agency database. It updates every shop and the list in one transaction. Nothing else has to be applied, and `006_shops.sql` can't be applied twice. Never edit a migration that shops already have. The template refuses it.
 
 Take a backup first, and apply the file before deploying an API version that needs the new migration.
 
