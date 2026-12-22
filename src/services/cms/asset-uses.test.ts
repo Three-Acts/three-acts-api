@@ -222,3 +222,12 @@ for (const snapshot of ["working", "published", "staging"] as const) {
     });
   });
 }
+
+test("restores reject pending deletions for both flat and folder-based site objects", async t => {
+  const { store } = await setup(t);
+  for (const prefix of ["", "videos/", "media/"]) {
+    const url = "https://site-assets.example.org/" + prefix + "tour-42b16320-8808-480b-8231-83302a784bae.mp4";
+    await store.queueFileDeletions([url], new Date().toISOString());
+    await assert.rejects(assertRestorableAssets({ src: url + "?v=1" }), /queued for deletion/);
+  }
+});

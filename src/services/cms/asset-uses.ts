@@ -155,7 +155,9 @@ function fileLinks(rows: CmsRecord["values"][]) {
       if (typeof value !== "string" || !value.includes("/")) continue;
       const text = value.replace(/\\+\//g, "/");
       for (const [url] of text.matchAll(/(?:https?:\/\/|\/)[^\s"'<>\\)\]},?#]+/g)) {
-        if (url.includes("/cms-") || siteObject(url.split("/").slice(-2).join("/"))) urls.add(url);
+        // Both root-level legacy uploads and current folder-based keys use the
+        // generated filename. Only the current site's blob store may resolve it.
+        if (url.includes("/cms-") || siteObject(url.slice(url.lastIndexOf("/") + 1))) urls.add(url);
       }
     }
   }
