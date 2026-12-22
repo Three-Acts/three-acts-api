@@ -81,7 +81,6 @@ const inbox = "/cms/collections/form-submissions/records";
 try {
   await call("POST", "/forms/submit", { body: { form: "contact" }, status: 404 });
   for (const site of ["journal", "shop"]) await call("PATCH", settings(site) + "/features", { token: admin, body: { features: ["forms"] } });
-  await call("PATCH", settings("journal") + "/features", { token: admin, body: { features: ["forms", "commerce"] }, status: 422 });
   await call("PATCH", settings("journal") + "/forms", { token: admin, body: {
     expectedVersion: 0, recipients: { default: [SAMPLE_PEOPLE.hannah.email, "former@example.test"], forms: {} }
   } });

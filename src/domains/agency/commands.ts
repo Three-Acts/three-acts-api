@@ -1,4 +1,4 @@
-import { LEGACY_SITE_FEATURES, parseSiteFeatures, type SiteFeature, type SiteFeatureSettings } from "../../contracts/site-contract.js";
+import { LEGACY_SITE_FEATURES, SHOP_FEATURES, parseSiteFeatures, type SiteFeature, type SiteFeatureSettings } from "../../contracts/site-contract.js";
 import {
   adminMembers,
   agencyCapabilities,
@@ -628,7 +628,8 @@ export const duplicateSite: Command<DuplicateSiteInput, Site> = (doc, context, i
   const copy: Site = createSite(doc, context, {
     key: workspace.key, name: input.name, slug: input.slug, projectKey: source.projectKey
   });
-  copy.features = [...features];
+  // The copy starts without a shop. Its own is installed after it exists, and these features are turned on then.
+  copy.features = source.shop ? features.filter((feature) => !SHOP_FEATURES.has(feature)) : [...features];
   if (source.collections) copy.collections = structuredClone(source.collections);
   if (source.schemaVersion !== undefined) copy.schemaVersion = source.schemaVersion;
   if (source.forms !== undefined) copy.forms = structuredClone(source.forms);
@@ -690,6 +691,8 @@ export const siteFeatureSettings: Command<SiteFeatureTarget, SiteFeatureSettings
 
 type UpdateSiteFeatureTarget = SiteFeatureTarget & {
   features: unknown;
+  /** The site's shop has just been installed, or already was. */
+  shopInstalled?: boolean;
   validate?: (workspace: Workspace, site: Site, features: readonly SiteFeature[]) => void;
 };
 
@@ -706,6 +709,7 @@ export const setSiteFeatures: Command<UpdateSiteFeatureTarget, SiteFeatureSettin
       throw invalid("features", error instanceof Error ? error.message : "Choose supported website capabilities.");
     }
   }
+  if (input.shopInstalled) site.shop = true;
   const settings = configuredSiteFeatureSettings(site, input.inherited);
   input.validate?.(workspace, site, settings.features);
   return settings;

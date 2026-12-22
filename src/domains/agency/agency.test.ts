@@ -32,6 +32,7 @@ import {
   resendInvitation,
   restoreSite,
   revokeInvitation,
+  setSiteFeatures,
   setWorkspaceAccess,
   slugify,
   teamView,
@@ -554,6 +555,21 @@ test("duplicating copies the setup without secrets, addresses or another person'
   // A plain older site has none of the optional settings.
   const plain = run(sample(), P.ama.id, duplicateSite, { key, siteSlug: "main", name: "Copy", slug: "copy", inherited: () => [] }).result;
   assert.deepEqual(plain, { slug: "copy", name: "Copy", createdAt: NOW, features: [] });
+});
+
+test("a shop belongs to one site", () => {
+  const key = "cedar-house";
+  const target = { key, siteSlug: "shop", features: ["analytics", "auth", "commerce"] };
+  // Only a completed installation marks the site, and turning commerce off keeps the mark.
+  assert.equal(cedar(run(sample(), P.hannah.id, setSiteFeatures, target).doc).sites.find(({ slug }) => slug === "shop")!.shop, undefined);
+  let doc = run(sample(), P.hannah.id, setSiteFeatures, { ...target, shopInstalled: true }).doc;
+  refused(doc, P.daniel.id, setSiteFeatures, { ...target, shopInstalled: true }, "forbidden", 403);
+  const copy = run(doc, P.ama.id, duplicateSite, { key, siteSlug: "shop", name: "Copy", slug: "copy" }).result;
+  assert.equal(copy.shop, undefined);
+  assert.deepEqual(copy.features, ["analytics"]);
+  doc = run(doc, P.hannah.id, setSiteFeatures, { ...target, features: [] }).doc;
+  doc = run(doc, P.hannah.id, archiveSite, { key, siteSlug: "shop" }).doc;
+  assert.equal(run(doc, P.hannah.id, restoreSite, { key, siteSlug: "shop" }).result.shop, true);
 });
 
 test("ownership moves only from the owner to an admin", () => {

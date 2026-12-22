@@ -35,6 +35,9 @@ export const siteApiPaths = {
     `/cms/agency/workspaces/${encodeURIComponent(workspaceKey)}/sites/${encodeURIComponent(siteSlug)}/features` as const
 };
 
+/** Accounts, commerce and order history keep customer and order records. */
+export const SHOP_FEATURES: ReadonlySet<SiteFeature> = new Set(["auth", "commerce", "order-history"]);
+
 /** Ensures storage, API consumers, and build tooling agree on the same dependency rules. */
 export function parseSiteFeatures(input: unknown): SiteFeature[] {
   if (!Array.isArray(input) || input.some((feature) => !SITE_FEATURES.includes(feature))) {

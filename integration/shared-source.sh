@@ -50,3 +50,4 @@ printf 'Passed comparison of %s objects and grants with a dedicated site\n' "$(g
 
 node --import tsx integration/shared-editor.mjs "$base"
 node --import tsx integration/shared-forms.mjs "$base"
+node --import tsx integration/shared-shops.mjs "$base"

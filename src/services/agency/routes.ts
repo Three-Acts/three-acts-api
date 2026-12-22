@@ -34,7 +34,6 @@ import {
   resendInvitation,
   restoreSite,
   revokeInvitation,
-  setSiteFeatures,
   siteFeatureSettings,
   teamView,
   transferOwnership,
@@ -57,12 +56,12 @@ import { ApiError, ok, readJsonBody } from "../http.js";
 import { writeInitialSiteSettings } from "../cms/initial-settings.js";
 import { getBlobStore } from "../cms/resolve-store.js";
 import { projectSharing, projectSharingConfigured, requireUnboundContentSite } from "../cms/project-content.js";
-import { inheritedSiteFeatures, sharedSiteFeatures } from "../features.js";
+import { inheritedSiteFeatures } from "../features.js";
 import { requireFinanceUnconfiguredForRetirement, settledFinanceSites } from "../finance/lifecycle.js";
-import { shopBindingForSite, shopFeatureConflict } from "../shop/project-binding.js";
 import { requireUnboundShopSite } from "../shop/project-binding.js";
 import { agencyEnabled, sharedCms } from "../workspaces.js";
 import { EmailDeliveryError, sendInvitationEmail } from "./mailer.js";
+import { copyShopFeatures, saveSiteFeatures } from "./site-features.js";
 import { cmsOrigin, invitationUrl, mutateAgency, queryAgency, requireAgencyPerson, requireSchemaGuard, touchPerson } from "./service.js";
 
 type Body = Record<string, unknown>;
@@ -352,20 +351,7 @@ route("GET", "workspaces/:key/sites/:siteSlug/features", async ({ doc, person, p
 });
 route("PATCH", "workspaces/:key/sites/:siteSlug/features", async (context) => {
   const { key, siteSlug } = context.params;
-  const { result } = await run(context, setSiteFeatures, {
-    key,
-    siteSlug,
-    features: context.body.features,
-    inherited: () => inheritedSiteFeatures(key, siteSlug),
-    validate: (workspace, site, features) => {
-      if (sharedCms() && features.some((feature) => !sharedSiteFeatures.has(feature))) {
-        throw invalid("features", "Shared sites currently support editorial content, forms and analytics only.");
-      }
-      const conflict = shopFeatureConflict(shopBindingForSite(workspace, site), site.slug, features);
-      if (conflict) throw invalid("features", conflict);
-    }
-  });
-  return result;
+  return saveSiteFeatures(context.doc, context.person, key, siteSlug, context.body.features);
 });
 route("PATCH", "workspaces/:key/sites/:siteSlug", async (context) => {
   const { doc } = await run(context, updateSite, {
@@ -388,6 +374,7 @@ route("POST", "workspaces/:key/sites/:siteSlug/duplicate", async (context) => {
   }
   const { doc, result } = await run(context, duplicateSite, copy);
   await writeInitialSiteSettings(key, result.slug, context.person.id);
+  await copyShopFeatures(doc, context.person, key, siteSlug, result.slug);
   return workspaceDetailView(doc, context.person.id, key);
 });
 route("POST", "workspaces/:key/sites/:siteSlug/restore", async (context) => {

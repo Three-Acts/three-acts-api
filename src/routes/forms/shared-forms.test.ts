@@ -310,5 +310,7 @@ test("site administrators edit form settings with a version check, and nobody el
   assert.deepEqual((await agencyCall(site, "usage", P.hannah)).data,
     { records: 4, maxRecords: 3000, bytes: 900, maxBytes: 8388608, submissions: 8000, maxSubmissions: 10000 });
   assert.equal((await agencyCall(site, "features", P.hannah, { features: ["forms", "analytics"] })).status, 200);
-  for (const feature of ["commerce", "auth"]) assert.equal((await agencyCall(site, "features", P.hannah, { features: [feature] })).status, 422);
+  for (const feature of ["commerce", "auth"]) assert.equal((await agencyCall(site, "features", P.hannah, { features: [feature] })).status, 503);
+  // This database can't install a shop, so the saved features stay as they were.
+  assert.deepEqual((await agencyCall<{ features: string[] }>(site, "features", P.hannah)).data?.features, ["forms", "analytics"]);
 });

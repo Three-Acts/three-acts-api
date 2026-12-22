@@ -11,6 +11,7 @@ import {
 import { writeInitialSiteSettings } from "../cms/initial-settings.js";
 import { managedBucketName } from "../cms/site-buckets.js";
 import { mutateAgency, queryAgency } from "./service.js";
+import { copyShopFeatures } from "./site-features.js";
 
 type Request = { doc: AgencyDocument; person: { id: string }; body: Record<string, unknown>; params: Record<string, string> };
 
@@ -116,6 +117,8 @@ export async function provision(request: Request, retry = false, source?: string
   };
   const reservation = await mutateAgency(reserve, id, undefined);
   let host = reservation.result;
+  // Before the first build, which reads the site's features.
+  if (!retry && source !== undefined) await copyShopFeatures(reservation.doc, request.person, key, source, slug);
   const siteCreatedAt = reservation.doc.workspaces.find(w => w.key === key)!.sites.find(s => s.slug === slug)!.createdAt;
   const save: Command<Partial<SiteHosting>, SiteHosting> = (doc, _, patch) => {
     const site = authorize(doc, id, key).sites.find(s => s.slug === slug);
