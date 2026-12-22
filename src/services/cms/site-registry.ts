@@ -10,6 +10,7 @@ import {
 } from "../../domains/cms-schema/index.js";
 import { ApiError } from "../http.js";
 import { currentSite, sharedCms, workspaceEnv } from "../workspaces.js";
+import { siteFeatures } from "../features.js";
 import { formOptionsForSource } from "../forms/definitions.js";
 
 const scalarTypes = ["text", "textarea", "number", "boolean", "datetime"] as const;
@@ -203,17 +204,35 @@ function withFormOptions(registry: CmsCollection[]): CmsCollection[] {
   } : collection);
 }
 
+/** Without a shop there are no products to choose. The stored column keeps any earlier value. */
+function withoutShopFields(registry: CmsCollection[]): CmsCollection[] {
+  try {
+    if (siteFeatures().includes("commerce")) return registry;
+  } catch {
+    // Collections that depend on a feature report its misconfiguration themselves.
+    return registry;
+  }
+  return registry.map((collection) => collection.id === "testimonials"
+    ? { ...collection, fields: collection.fields.filter(({ key }) => key !== "product") }
+    : collection);
+}
+
+/** Built-in fields that depend on how this site is set up. */
+function forSite(registry: CmsCollection[]): CmsCollection[] {
+  return withoutShopFields(withFormOptions(registry));
+}
+
 export function siteCollectionRegistry(): CmsCollection[] {
   const shared = sharedCms();
   const input = shared ? JSON.stringify(currentSite()?.collections ?? []) : workspaceEnv("CMS_EDITORIAL_COLLECTIONS");
-  if (input === undefined) return withFormOptions(collectionRegistry);
-  if (cached?.input === input && cached.shared === shared) return shared ? cached.registry : withFormOptions(cached.registry);
+  if (input === undefined) return forSite(collectionRegistry);
+  if (cached?.input === input && cached.shared === shared) return shared ? cached.registry : forSite(cached.registry);
   try {
     const registry = shared
       ? [...systemCollections, ...parseSharedCollections(input)]
       : [...collectionRegistry, ...parseEditorialCollections(input)];
     cached = { input, shared, registry };
-    return shared ? registry : withFormOptions(registry);
+    return shared ? registry : forSite(registry);
   } catch {
     throw new ApiError(503, "collections_unconfigured", "Check the website's editorial collection configuration.");
   }
