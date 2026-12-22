@@ -314,49 +314,6 @@ try {
   assert.deepEqual(await lookup([original]), { [original]: key(next) });
   console.log("Verified image-only publication, review conflicts, history, staging and site isolation");
 
-  // Archiving, access changes and project deletion must all survive the directory trigger and its foreign keys.
-  const agency = async (method, path, body, status = 200) => {
-    const res = await originalFetch(new URL("/api/cms/agency/workspaces/cedar-house" + path, endpoint), {
-      method, headers: { authorization: "Bearer " + adminToken, "content-type": "application/json" },
-      ...(body && { body: JSON.stringify(body) })
-    });
-    const reply = await res.json();
-    assert.equal(res.status, status, method + " " + path + " " + JSON.stringify(reply).slice(0, 300));
-    return reply.data;
-  };
-  const directory = () => query("select active||'|'||coalesce(project,'-') from source_private.sites where workspace='cedar-house' and slug='journal'");
-  const grants = () => query("select string_agg(site,',' order by site) from source_private.site_access where workspace='cedar-house' and person=" + literal(person.id));
-  const stored = () => query("select md5(string_agg(to_jsonb(r)::text,'' order by to_jsonb(r)::text)) from source_private.records r where workspace='cedar-house' and site='journal'");
-  const grant = sites => agency("PATCH", "/members/" + person.id + "/access", { access: { projects: [], sites } });
-  const listed = async () => (await agency("GET", "/members")).members.find(m => m.id === person.id).access.sites;
-  await agency("POST", "/projects", { name: "Campaign", slug: "campaign" });
-  await agency("PATCH", "/sites/journal/project", { projectKey: "campaign" });
-  const content = stored();
-  const published = await live();
-  assert.equal((await agency("DELETE", "/sites/journal")).archivedSites[0].slug, "journal");
-  assert.match(directory(), /^false/);
-  assert.equal(stored(), content);
-  await assert.rejects(live());
-  assert.deepEqual(await listed(), ["journal"]);
-  await grant(["journal", "main"]);
-  assert.equal(grants(), "journal,main");
-  await agency("DELETE", "/projects/campaign");
-  await agency("POST", "/sites", { name: "Journal", slug: "journal" }, 409);
-  const back = await agency("POST", "/sites/journal/restore", {});
-  assert.deepEqual(back.archivedSites, []);
-  assert.match(directory(), /^true/);
-  assert.doesNotMatch(directory(), /campaign/);
-  assert.equal(stored(), content);
-  assert.deepEqual(await live(), published);
-  await asEditor("get_site_settings");
-  // Cleared while archived means gone after the restore.
-  await agency("DELETE", "/sites/journal");
-  await grant(["main"]);
-  assert.equal(grants(), "main");
-  await agency("POST", "/sites/journal/restore", {});
-  await asEditor("get_site_settings", {}, 403);
-  assert.deepEqual(await live(), published);
-  console.log("Passed archive, access changes, project deletion and restore against PostgreSQL");
   // Documents follow the same path, and must stay documents.
   const pdf = await asAdmin("upload_asset", { ...image, fileName: "menu.pdf", assetName: "Menu", contentType: "application/pdf" });
   const swap = { recordId: pdf.id, expectedModifiedAt: pdf.modifiedAt, data: image.data, confirm: true };
@@ -446,6 +403,50 @@ try {
   assert.equal(query("select count(*) from source_private.checkpoints where workspace='cedar-house' and site='harbour'"), "1");
   assert.equal((await run("harbour", false, () => listPublishedRecords("site-settings", {}))).total, 1);
   console.log("Passed initial published settings for a new site");
+
+  // Archiving, access changes and project deletion must all survive the directory trigger and its foreign keys.
+  const agency = async (method, path, body, status = 200) => {
+    const res = await originalFetch(new URL("/api/cms/agency/workspaces/cedar-house" + path, endpoint), {
+      method, headers: { authorization: "Bearer " + adminToken, "content-type": "application/json" },
+      ...(body && { body: JSON.stringify(body) })
+    });
+    const reply = await res.json();
+    assert.equal(res.status, status, method + " " + path + " " + JSON.stringify(reply).slice(0, 300));
+    return reply.data;
+  };
+  const directory = () => query("select active||'|'||coalesce(project,'-') from source_private.sites where workspace='cedar-house' and slug='journal'");
+  const grants = () => query("select string_agg(site,',' order by site) from source_private.site_access where workspace='cedar-house' and person=" + literal(person.id));
+  const stored = () => query("select md5(string_agg(to_jsonb(r)::text,'' order by to_jsonb(r)::text)) from source_private.records r where workspace='cedar-house' and site='journal'");
+  const grant = sites => agency("PATCH", "/members/" + person.id + "/access", { access: { projects: [], sites } });
+  const listed = async () => (await agency("GET", "/members")).members.find(m => m.id === person.id).access.sites;
+  await agency("POST", "/projects", { name: "Campaign", slug: "campaign" });
+  await agency("PATCH", "/sites/journal/project", { projectKey: "campaign" });
+  const content = stored();
+  const published = await live();
+  assert.equal((await agency("DELETE", "/sites/journal")).archivedSites[0].slug, "journal");
+  assert.match(directory(), /^false/);
+  assert.equal(stored(), content);
+  await assert.rejects(live());
+  assert.deepEqual(await listed(), ["journal"]);
+  await grant(["journal", "main"]);
+  assert.equal(grants(), "journal,main");
+  await agency("DELETE", "/projects/campaign");
+  await agency("POST", "/sites", { name: "Journal", slug: "journal" }, 409);
+  const back = await agency("POST", "/sites/journal/restore", {});
+  assert.deepEqual(back.archivedSites, []);
+  assert.match(directory(), /^true/);
+  assert.doesNotMatch(directory(), /campaign/);
+  assert.equal(stored(), content);
+  assert.deepEqual(await live(), published);
+  await asEditor("get_site_settings");
+  // Cleared while archived means gone after the restore.
+  await agency("DELETE", "/sites/journal");
+  await grant(["main"]);
+  assert.equal(grants(), "main");
+  await agency("POST", "/sites/journal/restore", {});
+  await asEditor("get_site_settings", {}, 403);
+  assert.deepEqual(await live(), published);
+  console.log("Passed archive, access changes, project deletion and restore against PostgreSQL");
   console.log("Passed real MCP → HTTP → SQL edits, history, media, isolation, conflicts and guarded schema changes");
 } finally {
   await Promise.all([admin.close(), editor.close(), remote.close()]);
