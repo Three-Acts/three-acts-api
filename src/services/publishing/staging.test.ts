@@ -70,7 +70,7 @@ test("staging snapshots hold reviewed and live content only, with a site-specifi
   process.env = {
     NODE_ENV: "test",
     CMS_WORKSPACES: JSON.stringify([{ slug: "alpha", name: "Alpha", members: [], sites: [
-      { slug: "main", name: "Main" }, { slug: "blog", name: "Journal" }
+      { slug: "main", name: "Main" }, { slug: "blog", name: "Journal", siteUrl: "https://journal.example.org" }
     ] }]),
     WORKSPACE_ALPHA__SITE_BLOG_SUPABASE_URL: db,
     WORKSPACE_ALPHA__SITE_BLOG_SUPABASE_SERVICE_ROLE_KEY: "fake-role",
@@ -117,6 +117,8 @@ test("staging snapshots hold reviewed and live content only, with a site-specifi
     assert.equal(response.headers.get("cache-control"), "private, no-store");
     const snapshot = (await response.json()).data as Awaited<ReturnType<typeof readStaging>>;
     assert.equal(snapshot.site, "alpha/blog");
+    assert.equal((snapshot as { productionUrl?: string }).productionUrl, "https://journal.example.org");
+    assert.equal("productionUrl" in await readStaging(), false);
     assert.equal(snapshot.revision, revision);
     assert.deepEqual(snapshot.redirects, [{ sourcePath: "/old", targetUrl: "/new", statusCode: 308, permanent: true }]);
     assert.deepEqual(snapshot.collections[collectionId].map((r) => r.values.name), ["new", "rewrite", "unchanged", "public"]);

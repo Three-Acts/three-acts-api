@@ -1,5 +1,5 @@
 import { checkBuild } from "../../services/agency/providers.js";
-import { managedHosting } from "../../services/workspaces.js";
+import { currentSite, managedHosting } from "../../services/workspaces.js";
 import { ok, withApi } from "../../services/http.js";
 import { readStaging, requireStagingSecret } from "../../services/publishing/staging.js";
 
@@ -10,5 +10,7 @@ export default withApi(["GET"], async (request, response) => {
   const snapshot = await readStaging();
   const host = managedHosting();
   if (host) await checkBuild(host, request.headers["x-staging-deployment"], snapshot.revision);
-  ok(response, snapshot);
+  // Read now rather than stored, so a new domain reaches the next staging build.
+  const productionUrl = currentSite()?.siteUrl ?? host?.productionUrl;
+  ok(response, { ...snapshot, ...(productionUrl && { productionUrl }) });
 }, "required");
