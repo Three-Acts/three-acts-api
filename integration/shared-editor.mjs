@@ -8,6 +8,7 @@ import { createServer } from "node:http";
 import { dispatch } from "../src/http/dispatch.ts";
 import { connect } from "../tools/source-mcp/test-client.mjs";
 import { MemoryBlobStore } from "../src/services/cms/memory-store.ts";
+import { flatKey, siteBucket } from "../src/services/cms/site-buckets.ts";
 import { setBlobStoreForTests } from "../src/services/cms/resolve-store.ts";
 import { createRecord, listCollections, listPublishedRecords, publishQueued, saveRecord, setPublishStatus } from "../src/services/cms/service.ts";
 import { withWorkspace } from "../src/services/workspaces.ts";
@@ -247,6 +248,58 @@ try {
   assert.notEqual(recreated.id, draft.id);
   assert.equal(recreated.values.tickets, 42);
   assert.equal((await live()).total, 0);
+  // Match Source's public R2 layout without ever talking to a real bucket.
+  const origin = "https://images.example.org";
+  process.env.R2_PUBLIC_ORIGIN = origin;
+  process.env.R2_SITE_DOMAIN = "images.example.org";
+  const prefix = siteBucket("cedar-house/journal").origin + "/";
+  setBlobStoreForTests({
+    name: "memory",
+    async upload({ path }) { const key = flatKey(path); return { path: key, url: prefix + key }; },
+    locate(url) { return url.startsWith(prefix) ? { bucket: "fixture", path: url.slice(prefix.length) } : null; }
+  });
+  const image = { fileName: "a.webp", assetName: "Cover", contentType: "image/webp", data: "YQ==", confirm: true };
+  const cover = await asAdmin("upload_asset", image);
+  const key = record => new URL(record.values.file).pathname;
+  const original = key(cover);
+  assert.equal(original, "/a_" + cover.id + ".webp");
+  const lookup = async (paths, site = "journal") => {
+    const res = await originalFetch(new URL("/api/site/media", endpoint), {
+      method: "POST", headers: { "content-type": "application/json", "x-workspace": w.key, "x-site": site },
+      body: JSON.stringify({ paths })
+    });
+    assert.equal(res.status, 200);
+    return (await res.json()).data.files;
+  };
+  async function replace(previous, fileName) {
+    const { contentType, data, confirm } = image;
+    return asAdmin("replace_asset", { recordId: cover.id, expectedModifiedAt: previous.modifiedAt, contentType, fileName, data, confirm });
+  }
+  assert.deepEqual((await asAdmin("review_queue")).reviewed, []);
+  const first = await replace(cover, "new.webp");
+  const stale = (await asAdmin("review_queue")).reviewed;
+  assert.deepEqual(stale, [{ collectionId: "media-library", id: cover.id, modifiedAt: first.modifiedAt }]);
+  assert.deepEqual(await lookup([original]), {});
+  await asAdmin("publish_site", { target: "staging", reviewed: stale, confirm: true });
+  assert.deepEqual((await readStage()).media, { [original]: key(first) });
+  assert.equal((await readStage()).collections["media-library"], undefined);
+  assert.deepEqual(await lookup([original]), {});
+  const next = await replace(first, "third.webp");
+  await asAdmin("publish_site", { ...production, reviewed: stale }, 409);
+  assert.deepEqual((await readStage()).media, { [original]: key(first) });
+  const exact = (await asAdmin("review_queue")).reviewed;
+  assert.equal((await asAdmin("publish_site", { ...production, reviewed: exact })).published, 1);
+  assert.deepEqual((await asAdmin("review_queue")).reviewed, []);
+  assert.deepEqual(await lookup([original]), { [original]: key(next) });
+  assert.deepEqual(await lookup([key(first)]), { [key(first)]: key(next) });
+  assert.deepEqual(await lookup([original], "main"), {});
+  const latest = (await asAdmin("list_assets")).records.find(row => row.id === cover.id);
+  const edited = await asAdmin("update_asset", { recordId: cover.id, expectedModifiedAt: latest.modifiedAt, values: { altText: "Private metadata" } });
+  assert.deepEqual((await asAdmin("review_queue")).reviewed, []);
+  assert.deepEqual(await lookup([original]), { [original]: key(next) });
+  await replace(edited, "fourth.webp");
+  assert.deepEqual(await lookup([original]), { [original]: key(next) });
+  console.log("Verified image-only publication, review conflicts, history, staging and site isolation");
   console.log("Passed real MCP → HTTP → SQL edits, history, media, isolation, conflicts and guarded schema changes");
 } finally {
   await Promise.all([admin.close(), editor.close(), remote.close()]);

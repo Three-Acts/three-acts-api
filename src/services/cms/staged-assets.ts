@@ -1,3 +1,4 @@
+import { libraryKey } from "./site-buckets.js";
 import { CmsError, type CmsCollection, type CmsRecord } from "../../domains/cms-schema/index.js";
 import { getBlobStore, getDataStore } from "./resolve-store.js";
 import type { QueuedFileDeletion } from "./store.js";
@@ -13,11 +14,11 @@ export async function stageAsset(url: string): Promise<void> {
 }
 
 function receipt(file: unknown) {
-  if (typeof file !== "string" || !file.includes("/media_library/file/")) return;
+  if (typeof file !== "string") return;
   const url = file.replace(/[?#].*$/, "");
-  if (!uploadPath.test(url)) return; // Legacy uploads used a flat UUID-prefixed filename.
+  if (!uploadPath.test(url) && !libraryKey.test(url.split("/").at(-1)!)) return;
   const blob = getBlobStore().locate(url);
-  const id = blob && uploadPath.exec(blob.path)?.[1];
+  const id = blob && (uploadPath.exec(blob.path) ?? libraryKey.exec(blob.path))?.[1];
   if (id) return { id, url };
 }
 

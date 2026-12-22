@@ -1,3 +1,4 @@
+import { approvedImage, imageAliases, queueImage } from "./image-replacements.js";
 import { isDeepStrictEqual } from "node:util";
 import { createClient } from "@supabase/supabase-js";
 import { CmsError, type CmsCollection, type CmsRecord, type ListRecordsOptions, type PublishStatus } from "../../domains/cms-schema/index.js";
@@ -73,6 +74,11 @@ class SharedStore implements CmsDataStore {
     return this.snapshot ??= rpc<Snapshot>("read");
   }
 
+  async images(reviewed?: ReadonlySet<string>) {
+    const snapshot = await this.read();
+    return { revision: snapshot.revision, files: imageAliases(snapshot.records["media-library"] ?? [], reviewed) };
+  }
+
   async stage(snapshot: { revision: string }) {
     const { generation } = await this.read();
     const saved = await rpc<string>("stage", { generation, snapshot });
@@ -144,7 +150,16 @@ class SharedStore implements CmsDataStore {
     return this.edit(c, engine => engine.insert(rows));
   }
   updateRecord(c: CmsCollection, record: CmsRecord, expected?: string, options?: UpdateRecordOptions) {
-    return this.edit(c, engine => engine.update(record, expected, options?.liveValuesPatch));
+    if (c.id !== "media-library") return this.edit(c, engine => engine.update(record, expected, options?.liveValuesPatch));
+    return this.mutate(state => {
+      const engine = this.engine(state, c);
+      const previous = engine.get(record.id);
+      const saved = engine.update(record, expected);
+      if (!previous || !saved || saved === "conflict") return saved;
+      const row = state.records[c.id].find(item => item.id === record.id)!;
+      queueImage(previous, row);
+      return engine.get(row.id);
+    }).then(({ result }) => result);
   }
   deleteRecord(c: CmsCollection, id: string) {
     return this.edit(c, engine => engine.delete(id));
@@ -167,6 +182,12 @@ class SharedStore implements CmsDataStore {
         const reviewed = new Map(expected.map(row => [row.id, row.modifiedAt]));
         if (actual.length !== expected.length || actual.some(row => reviewed.get(row.id) !== row.modifiedAt)) conflict();
         published += engine.publishQueued();
+        if (c.id === "media-library" && actual.length) {
+          const ids = new Set(actual.map(row => row.id));
+          for (const row of state.records[c.id]) {
+            if (ids.has(row.id)) row.liveValues = approvedImage(row.values);
+          }
+        }
       }
       return published;
     }, true);

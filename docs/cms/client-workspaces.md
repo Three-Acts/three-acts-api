@@ -161,3 +161,30 @@ Staging combines live content with the saved queue, leaving unpublished drafts a
 3. Build a preview of the standalone repo against the target workspace. Check a published page with media, a draft change, a form submission, and the deployment status. Confirm media requests go to the configured Cloudflare hostname. Switch the existing site to the new repo once the preview passes.
 
 An API deployment with `CMS_WORKSPACES` unset uses the original single-site mode. Prepare client builds to send `X-Workspace` before enabling workspace mode on an API shared with existing sites. Old requests that omit the workspace header will fail on scoped routes after activation.
+
+### Dedicated website buckets
+
+Set `R2_SITE_DOMAIN` to the Cloudflare zone name, `R2_SITE_ZONE_ID` to its ID and
+`R2_UPLOAD_ORIGIN` to the Source editor HTTPS origin. Store the Cloudflare R2
+Admin Read & Write token and its ID as `R2_SITE_TOKEN` and `R2_SITE_TOKEN_ID`
+on the API only. This token has account-wide R2 permissions. Keep the original
+bucket and credentials for agency uploads and legacy URLs. Never enable
+public access on the private editor storage bucket.
+
+Managed sites configure the same dedicated public origin for both deployments.
+The first upload also checks setup. The bucket name combines a readable site
+slug and a digest of the immutable workspace/site pair. Files are at the root.
+A library file is named `cover_<uuid>.webp`. A direct field file uses a dash
+before the UUID. The UUID identifies an upload, so replacing a file produces
+a new immutable URL. A setup failure blocks uploads and can be retried.
+
+Before enabling this on an existing site, copy the verified objects with
+`flatKey`, preserve content type and cache headers, check the custom hostname
+and update both deployments' `PUBLIC_MEDIA_ORIGIN` and Source file references
+together. Keep old addresses accessible for existing releases and rollbacks.
+Never move private files or agency logos into website buckets.
+
+Replace an image in Assets and review the queued change. Staging captures
+the reviewed references independently. Production publishes the approved
+versions to the site's read-only batch lookup at `POST /api/site/media`.
+The lookup returns only matches for requested keys. It never lists the library.
