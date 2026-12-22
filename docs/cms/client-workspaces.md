@@ -85,7 +85,7 @@ A logo uploads as soon as it's chosen, apart from **Save**: `POST /api/cms/agenc
 
 Deleting a workspace removes it from the CMS and from everyone's access. Its websites stop receiving content, form submissions and orders through this API. Their databases, media and deployments stay with the hosting provider.
 
-Archiving a site stops the same things for one site, but keeps its content, settings, access and hosting binding. A workspace admin can restore it later. Its address stays reserved. Members keep a grant for an archived site only while it stays selected in their access; clearing it is permanent. If its project was deleted in the meantime, the site returns on its own. Sites removed before archiving existed can't be restored, and their addresses stay reserved. Remove a site's payment configuration before archiving it.
+Archiving a site stops the same things for one site, but keeps its content, settings, access and hosting binding. A workspace admin can restore it later. Its address stays reserved. Members keep a grant for an archived site only while it stays selected in their access; clearing it is permanent. If its project was deleted in the meantime, the site returns on its own. Sites removed before archiving existed can't be restored, and their addresses stay reserved. Before archiving a site that takes payments, pause its payments in Source and wait for open ones to settle. Payment settings held in the environment must be removed instead.
 
 Duplicating a site creates a new, empty one with the same collections, features, forms and configuration in the same project. Content, media, addresses and saved secrets aren't copied.
 
@@ -96,6 +96,8 @@ Invitations last 14 days and work once. The link is `<CMS_ORIGIN>/invitations#<t
 An invitation only works while the person who sent it may still invite people there. If they're removed, demoted, or clients lose **Clients can invite people**, their pending links stop working; another admin can resend one to stand behind it. Each team and each workspace holds at most 100 pending invitations.
 
 Set `EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, `EMAIL_FROM` (an address on a domain verified with Resend) and `CMS_ORIGIN` to email invitations. Replies go to the agency's reply-to address. Without a provider, the CMS shows the link to copy, and local development also logs it. A new invitation that can't be sent, because the email failed or email or `CMS_ORIGIN` isn't set up, is withdrawn, so nobody waits for an email that never left and trying again works.
+
+A site can send its own emails, such as form replies and account links, from its own address. See [site settings](../site-settings.md#email). Invitations and editor emails always use the agency sender.
 
 Existing editors can choose **Forgot password?** from sign-in or their invitation. The agency uses the same email settings to send a single-use link to `<CMS_ORIGIN>/editor-password` with a fragment token that expires in an hour. Keep the original tab open. After resetting, sign in there or enter the new password to accept a still-valid invitation. Resetting ends earlier editor sessions and grants no access by itself. If delivery is unavailable, ask the agency administrator to check mail configuration. Credentials managed through `CMS_EDITORS` without the agency store require administrator assistance.
 

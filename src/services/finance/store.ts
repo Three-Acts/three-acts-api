@@ -14,6 +14,8 @@ export type CheckoutProduct = {
 };
 
 export type CheckoutSnapshot = {
+  /** The database keeps this on the attempt and carries it to the order. */
+  mode?: "live" | "demo";
   order: Record<string, string | number | boolean | null>;
   customer: { updateProfile: boolean; marketingOptIn: boolean; marketingOptInChanged?: boolean };
   provider: { email: string; successUrl: string; cancelUrl: string; credentialFingerprint?: string };
@@ -34,6 +36,8 @@ export type CheckoutAttempt = {
   id: string;
   site_key: string;
   provider: string;
+  /** Unknown on attempts made before the mode was recorded. */
+  mode?: "live" | "demo" | null;
   key_hash: string;
   request_hash: string;
   principal: string;

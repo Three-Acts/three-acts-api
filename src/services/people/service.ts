@@ -15,7 +15,7 @@ import { createSystemRecords, findRecords, getRecord } from "../cms/service.js";
 import { getAuthSecret } from "../auth/config.js";
 import { getIdentityStore, type Identity } from "../auth/identity-store.js";
 import { linkMatchesPassword, readAccountLink, signAccountLink, type AccountLinkPurpose } from "../auth/account-links.js";
-import { escapeHtml, sendEmail } from "../email.js";
+import { escapeHtml, sendSiteEmail, siteEmailConfigured } from "../email.js";
 import { ApiError } from "../http.js";
 import { currentSite, currentWorkspace, isHosted, requireWorkspace, siteKey, workspacesEnabled } from "../workspaces.js";
 
@@ -212,7 +212,7 @@ async function sendAccountEmail(identity: Identity, name: string, purpose: Accou
   const origin = currentSite()?.siteUrl;
   const path = `${ACCOUNT_PASSWORD_PATH}#token=${encodeURIComponent(token)}`;
 
-  if (!process.env.EMAIL_PROVIDER?.trim()) {
+  if (!siteEmailConfigured()) {
     // Nothing is sent; the link is never handed to the editor.
     if (!isHosted()) console.info(`[people] ${purpose} link for ${identity.email}: ${origin ?? ""}${path}`);
     return "none";
@@ -220,7 +220,7 @@ async function sendAccountEmail(identity: Identity, name: string, purpose: Accou
   if (!origin) {
     throw new ApiError(409, "site_url_missing", `Add ${siteName()}'s address before emailing ${name}, so the link can open the site.`);
   }
-  await sendEmail({ to: identity.email, ...accountEmailMessage(purpose, siteName(), `${origin}${path}`) });
+  await sendSiteEmail({ to: identity.email, ...accountEmailMessage(purpose, siteName(), `${origin}${path}`) });
   return "email";
 }
 

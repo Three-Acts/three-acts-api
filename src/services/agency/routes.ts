@@ -1,5 +1,6 @@
 import { availability, hostingView, provision } from "./provisioning.js";
 import { managedSites } from "./providers.js";
+import { readSiteConfig, updateSiteConfig } from "./site-config.js";
 import { removeSchemaEntry, siteSchema } from "./site-schema.js";
 import { readSiteForms, readSiteUsage, saveSiteForms } from "./site-forms.js";
 import { randomBytes } from "node:crypto";
@@ -41,6 +42,7 @@ import {
   updateSite,
   updateTeammate,
   updateWorkspace,
+  workspaceCapabilities,
   workspaceDetailView as agencyWorkspace,
   type WorkspaceView,
   type AgencyDocument,
@@ -56,7 +58,7 @@ import { writeInitialSiteSettings } from "../cms/initial-settings.js";
 import { getBlobStore } from "../cms/resolve-store.js";
 import { projectSharing, projectSharingConfigured, requireUnboundContentSite } from "../cms/project-content.js";
 import { inheritedSiteFeatures, sharedSiteFeatures } from "../features.js";
-import { requireFinanceUnconfiguredForRetirement } from "../finance/lifecycle.js";
+import { requireFinanceUnconfiguredForRetirement, settledFinanceSites } from "../finance/lifecycle.js";
 import { shopBindingForSite, shopFeatureConflict } from "../shop/project-binding.js";
 import { requireUnboundShopSite } from "../shop/project-binding.js";
 import { agencyEnabled, sharedCms } from "../workspaces.js";
@@ -129,9 +131,17 @@ function validateSiteMove(workspace: Workspace, site: Site): void {
   requireUnboundContentSite(workspace, site);
 }
 
-function validateSiteRetirement(workspace: Workspace, site: Site): void {
+function validateSiteRetirement(workspace: Workspace, site: Site, settled: ReadonlySet<string>): void {
   validateSiteMove(workspace, site);
-  requireFinanceUnconfiguredForRetirement(workspace.key, site.slug);
+  requireFinanceUnconfiguredForRetirement(workspace.key, site, settled);
+}
+
+/** Checks open payments for sites the actor may retire. The command repeats the permission check. */
+async function settledBeforeRetirement({ doc, person }: Context, key: string, siteSlug?: string): Promise<ReadonlySet<string>> {
+  const workspace = doc.workspaces.find((candidate) => candidate.key === key);
+  const capabilities = workspace && workspaceCapabilities(doc, person.id, workspace);
+  if (!workspace || !(siteSlug === undefined ? capabilities?.delete : capabilities?.manageSites)) return new Set();
+  return settledFinanceSites(key, workspace.sites.filter(({ slug }) => siteSlug === undefined || slug === siteSlug));
 }
 
 
@@ -251,12 +261,15 @@ route("POST", "workspaces/:key/logo", async (context) => {
   return workspaceDetailView(doc, context.person.id, workspace.key);
 });
 route("DELETE", "workspaces/:key", async (context) => {
+  const settled = await settledBeforeRetirement(context, context.params.key);
   const { result } = await run(context, deleteWorkspace, {
     key: context.params.key,
     validateRemoval: (workspace) => {
-      for (const site of workspace.sites) validateSiteRetirement(workspace, site);
-      // Payment settings may have been added back since the site was archived.
-      for (const { site } of workspace.archivedSites ?? []) requireFinanceUnconfiguredForRetirement(workspace.key, site.slug);
+      for (const site of workspace.sites) validateSiteRetirement(workspace, site, settled);
+      // Archiving already required these to settle. Environment settings may have been added back since.
+      for (const { site } of workspace.archivedSites ?? []) {
+        requireFinanceUnconfiguredForRetirement(workspace.key, site, new Set([site.slug]));
+      }
     }
   });
   return { deleted: result.key, name: result.name };
@@ -320,6 +333,10 @@ route("POST", "workspaces/:key/sites/:siteSlug/schema/remove", async (context) =
   await requireSchemaGuard();
   return (await run(context, removeSchemaEntry, { key, siteSlug, expectedVersion, collectionId, fieldKey, kind, confirm })).result;
 });
+route("GET", "workspaces/:key/sites/:siteSlug/config", async ({ doc, person, params }) =>
+  queryAgency(doc, readSiteConfig, person.id, { key: params.key, siteSlug: params.siteSlug }));
+route("PATCH", "workspaces/:key/sites/:siteSlug/config", async ({ doc, person, params, body }) =>
+  updateSiteConfig(doc, person.id, { key: params.key, siteSlug: params.siteSlug }, body));
 route("PATCH", "workspaces/:key/sites/:siteSlug/project", async (context) => {
   const { doc } = await run(context, moveSite, {
     key: context.params.key,
@@ -385,10 +402,11 @@ route("GET", "workspaces/:key/sites/:siteSlug/usage", async ({ doc, person, para
   readSiteUsage(doc, person, { key: params.key, siteSlug: params.siteSlug }));
 // Archives the site. Its content, access and hosting are kept for restoring.
 route("DELETE", "workspaces/:key/sites/:siteSlug", async (context) => {
+  const settled = await settledBeforeRetirement(context, context.params.key, context.params.siteSlug);
   const { doc } = await run(context, archiveSite, {
     key: context.params.key,
     siteSlug: context.params.siteSlug,
-    validateRemoval: validateSiteRetirement
+    validateRemoval: (workspace, site) => validateSiteRetirement(workspace, site, settled)
   });
   return workspaceDetailView(doc, context.person.id, context.params.key);
 });

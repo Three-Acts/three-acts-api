@@ -2,7 +2,7 @@ import { canOpenSite, findPersonByEmail, workspaceRole } from "../../domains/age
 import { cmsOrigin, loadAgency } from "../agency/service.js";
 import { getCmsAuthMode, getCmsEditors } from "../auth/config.js";
 import { mayViewCollection } from "../auth/operations.js";
-import { escapeHtml, sendEmail } from "../email.js";
+import { escapeHtml, sendSiteEmail } from "../email.js";
 import { agencyEnabled, currentSite, currentWorkspace, workspacesEnabled } from "../workspaces.js";
 import type { SubmissionAnswer } from "../../contracts/forms/index.js";
 import type { CmsRecord } from "../../domains/cms-schema/index.js";
@@ -36,7 +36,7 @@ export async function notifyResponder(email: string, recordId: string): Promise<
     const address = await inboxAddress(email);
     if (!address) return;
     const url = address + encodeURIComponent(recordId);
-    const result = await sendEmail({
+    const result = await sendSiteEmail({
       to: email,
       subject: "New form submission",
       text: `Sign in to read the submission: ${url}`,
@@ -105,7 +105,7 @@ export async function notifyRecipients(recipients: string[], recordId: string, v
     const answers = answersOf(values);
     const results = await Promise.allSettled(recipients.map(async (to) => {
       const address = await inboxAddress(to);
-      return sendEmail({ to, ...(address ? answersEmail(site, answers, address + encodeURIComponent(recordId)) : noticeEmail(site)) });
+      return sendSiteEmail({ to, ...(address ? answersEmail(site, answers, address + encodeURIComponent(recordId)) : noticeEmail(site)) });
     }));
     if (results.every((result) => result.status === "fulfilled" && result.value === "email")) return;
   } catch {

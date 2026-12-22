@@ -9,6 +9,7 @@ import type { HostedPaymentProvider, HostedSession } from "./provider.js";
 import { paymentStore, type AttemptStore, type CheckoutAttempt, type CheckoutPlan } from "./store.js";
 import { hostedProviders, sitePaymentMethods } from "./registry.js";
 import { guestReceipt } from "./receipt.js";
+import { admitNewCheckout } from "./admission.js";
 
 // One immutable cutoff keeps Stripe idempotency stable and the stock hold
 // bounded. Stripe requires at least 30 minutes when creating a new Session.
@@ -42,7 +43,7 @@ function missingAttempt(): never {
 
 function sessionMatches(attempt: CheckoutAttempt, session: HostedSession, provider: HostedPaymentProvider): void {
   if (attempt.id !== session.attemptId || attempt.site_key !== session.siteKey || attempt.provider !== provider.id ||
-      !provider.validReference(session.reference) ||
+      (attempt.mode && attempt.mode !== provider.mode) || !provider.validReference(session.reference) ||
       attempt.amount_minor !== session.amountMinor || attempt.currency !== session.currency ||
       (attempt.provider_reference && attempt.provider_reference !== session.reference)) {
     throw new ApiError(409, "payment_mismatch", "The verified payment did not match this checkout.");
@@ -55,6 +56,7 @@ function publicStatus(attempt: CheckoutAttempt): HostedCheckoutResponse {
     payment: {
       attemptId: attempt.id,
       status,
+      ...(attempt.mode === "demo" ? { testPayment: true as const } : {}),
       ...(status === "pending" && attempt.redirect_url ? { redirectUrl: attempt.redirect_url } : {}),
       ...(status === "paid" ? { orderNumber: attempt.order_number } : {}),
       ...(status === "paid" && attempt.refunded_minor ? {
@@ -112,7 +114,7 @@ export function hostedPaymentOptions(currency?: string, total?: number): QuoteRe
   hostedReturnUrls("readiness");
   paymentStore();
   if (currency !== undefined && total !== undefined) assertAmount(provider, currency.toLowerCase(), Math.round(total * 100));
-  return { mode: "hosted", provider: provider.id, methods: sitePaymentMethods(provider) };
+  return { mode: "hosted", provider: provider.id, methods: sitePaymentMethods(provider), ...(provider.mode === "demo" ? { testMode: true as const } : {}) };
 }
 
 /** Preserve diagnostic errors internally and expose one safe category to public callers. */
@@ -152,10 +154,12 @@ type HostedCheckoutOptions = {
   scope: string;
   store: AttemptStore;
   provider: HostedPaymentProvider;
+  /** Runs before a new attempt reserves stock. Existing attempts always continue. */
+  admit?: () => Promise<void>;
   now?: () => number;
 };
 
-export function createHostedCheckout({ scope, store, provider, now = Date.now }: HostedCheckoutOptions) {
+export function createHostedCheckout({ scope, store, provider, admit, now = Date.now }: HostedCheckoutOptions) {
   const providerName = provider.id;
   function assertProvider(attempt: CheckoutAttempt) {
     if (attempt.provider !== providerName) {
@@ -203,6 +207,7 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
         if (!sitePaymentMethods(provider).includes(request.paymentMethod)) {
           throw new ApiError(400, "unsupported_payment_method", "This payment method is unavailable for this site.");
         }
+        await admit?.();
         const id = randomUUID();
         const plan = await prepare(id);
         assertAmount(provider, plan.currency, plan.amountMinor);
@@ -211,6 +216,7 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
           id, siteKey: scope, provider: providerName, keyHash: digest, requestHash, principal,
           snapshot: {
             ...plan.snapshot,
+            mode: provider.mode,
             provider: { ...plan.snapshot.provider, credentialFingerprint: provider.credentialFingerprint }
           }
         });
@@ -303,7 +309,9 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
 
 /** Use a server-selected provider ID for a callback or recovery, never one from checkout input. */
 export function hostedCheckout(providerId = workspaceEnv("PAYMENT_PROVIDER")) {
-  return createHostedCheckout({ scope: siteKey(), store: paymentStore(), provider: hostedProviders.resolve(providerId) });
+  return createHostedCheckout({
+    scope: siteKey(), store: paymentStore(), provider: hostedProviders.resolve(providerId), admit: admitNewCheckout
+  });
 }
 
 export async function reconcileHostedCheckout(attemptId: string, providerReference?: string) {

@@ -1349,6 +1349,12 @@
           "fieldType": "number",
           "fieldKey": "refundedTotal"
         },
+        "test_payment": {
+          "type": "boolean",
+          "kind": "field",
+          "fieldType": "boolean",
+          "fieldKey": "testPayment"
+        },
         "currency": {
           "type": "text",
           "kind": "field",

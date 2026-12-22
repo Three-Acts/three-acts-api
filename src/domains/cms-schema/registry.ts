@@ -380,6 +380,7 @@ export const collectionRegistry: CmsCollection[] = [
       { key: "shippingTotal", label: "Shipping", type: "number", readOnly: true },
       { key: "total", label: "Total", type: "number", required: true, readOnly: true, helpText: "subtotal − discount + tax + shipping." },
       { key: "refundedTotal", label: "Amount refunded", type: "number", readOnly: true, helpText: "Verified refunds in the order currency." },
+      { key: "testPayment", label: "Test payment", type: "boolean", readOnly: true, helpText: "Paid in the provider’s test mode. No money was taken, and sales totals leave it out." },
       { key: "currency", label: "Currency", type: "select", required: true, readOnly: true, options: currencyOptions },
       { key: "placedAt", label: "Placed at", type: "datetime", required: true, readOnly: true },
       { key: "shippingCity", label: "Shipping city", type: "text" },
