@@ -1,4 +1,5 @@
 import type { SiteFeature } from "../../contracts/site-contract.js";
+import type { SiteConfig } from "./site-config.js";
 
 /**
  * The agency document: who is on the agency team, which client workspaces
@@ -67,6 +68,8 @@ export type Site = {
   projectKey?: string;
   /** An absent override inherits the operator configuration. */
   features?: SiteFeature[];
+  /** Commerce, payment and email settings with encrypted credentials. Only the config route returns it. */
+  config?: SiteConfig;
   createdAt: string;
 };
 

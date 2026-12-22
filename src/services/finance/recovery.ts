@@ -19,7 +19,7 @@ function unavailable(): never {
 
 function issueFor(error: unknown): Issue {
   if (error instanceof ApiError) {
-    if (["payment_credentials_changed", "payment_provider_unconfigured", "payment_mode_invalid"].includes(error.code)) return "credentials";
+    if (["payment_credentials_changed", "payment_provider_unconfigured", "payment_mode_invalid", "secret_unreadable"].includes(error.code)) return "credentials";
     if (["payment_mismatch", "payment_conflict"].includes(error.code)) return "mismatch";
   }
   return "unavailable";

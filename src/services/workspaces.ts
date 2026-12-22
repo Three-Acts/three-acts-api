@@ -2,10 +2,11 @@ import { createHmac } from "node:crypto";
 import type { SiteFeature } from "../contracts/site-contract.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { VercelRequest } from "@vercel/node";
-import { projectKeyForSite, type AgencyDocument, type ProjectView } from "../domains/agency/index.js";
+import { projectKeyForSite, type AgencyDocument, type ProjectView, type SiteConfig } from "../domains/agency/index.js";
 import { ApiError } from "./http.js";
+import { storedSetting } from "./site-settings.js";
 
-export type Site = { collections?: unknown[]; slug: string; name: string; siteUrl?: string; previewImageUrl?: string; features?: SiteFeature[] };
+export type Site = { collections?: unknown[]; slug: string; name: string; siteUrl?: string; previewImageUrl?: string; features?: SiteFeature[]; config?: SiteConfig };
 /**
  * `key` is the workspace's immutable identity: environment prefixes, storage
  * paths, the `X-Workspace` header and shop sessions all use it. `slug` is
@@ -223,6 +224,12 @@ export function buildCredential(identity: string, project: string) {
   return createHmac("sha256", root).update(identity + ":" + project).digest("hex");
 }
 
+/** A site's own setting: saved in Source first, then its environment. */
+export function siteEnv(workspaceKey: string, site: Pick<Site, "slug" | "config">, name: string): string | undefined {
+  const stored = storedSetting(site.config, `${workspaceKey}/${site.slug}`, name);
+  return stored ? stored.value : process.env[environmentPrefix(workspaceKey, site.slug) + name];
+}
+
 /** Main sites preserve legacy settings. Additional sites have independent credentials and deploy hooks. */
 export function workspaceEnv(name: string): string | undefined {
   const binding = managedHosting();
@@ -240,8 +247,7 @@ export function workspaceEnv(name: string): string | undefined {
       case "VERCEL_STAGING_DEPLOY_HOOK_URL": return undefined;
     }
   }
-  const prefix = environmentPrefix(currentWorkspace()?.key ?? DEFAULT_WORKSPACE, currentSite()?.slug ?? MAIN_SITE_SLUG);
-  return process.env[`${prefix}${name}`];
+  return siteEnv(currentWorkspace()?.key ?? DEFAULT_WORKSPACE, currentSite() ?? { slug: MAIN_SITE_SLUG }, name);
 }
 
 /** `CMS_WORKSPACES` membership. The agency store answers this itself when it's on. */
