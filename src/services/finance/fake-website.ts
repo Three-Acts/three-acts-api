@@ -6,6 +6,9 @@ import {
   type FindPaymentRequest, type PaymentAccount, type PaymentDescription, type PaymentNotice, type RetrievePaymentRequest,
   type StartPaymentRequest, type WebsitePayment, type WebsitePaymentError, type WebsiteRefund
 } from "../../contracts/commerce/website-payments.js";
+import { sampleAgency } from "../../domains/agency/sample.js";
+import { setAgencyStoreForTests } from "../agency/service.js";
+import { MemoryAgencyStore } from "../agency/store.js";
 import { ApiError } from "../http.js";
 import { withWorkspace } from "../workspaces.js";
 import type { AttemptStore, CheckoutAttempt, RefusedPayment } from "./store.js";
@@ -112,6 +115,7 @@ export async function fakeWebsite(t: TestContext, env: Record<string, string> = 
   const logs = t.mock.method(console, "warn", () => undefined);
   t.after(async () => {
     process.env = previous;
+    setAgencyStoreForTests(undefined);
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   });
@@ -125,6 +129,17 @@ export async function fakeWebsite(t: TestContext, env: Record<string, string> = 
       return { body, signature: await signPaymentMessage(signedWith, signed, now) };
     },
     logged: () => logs.mock.calls.map(({ arguments: [line] }) => String(line)),
+    /** Moves the directory to the agency store, with this site archived. Its database and keys stay the same. */
+    archive() {
+      const [{ sites: [site], ...tenant }] = JSON.parse(process.env.CMS_WORKSPACES!);
+      const at = new Date().toISOString();
+      setAgencyStoreForTests(new MemoryAgencyStore({
+        ...sampleAgency(),
+        workspaces: [{ ...tenant, key: "tenant", createdAt: at, sites: [], archivedSites: [{ site, archivedAt: at, archivedBy: "person" }] }]
+      }));
+      delete process.env.CMS_WORKSPACES;
+      process.env.AGENCY_STORE = "memory";
+    },
     /** Runs as a request for the website's site. */
     onSite: async <T>(work: () => T | Promise<T>): Promise<T> =>
       withWorkspace({ headers: { "x-workspace": "tenant", "x-site": "shop" } }, true, work)

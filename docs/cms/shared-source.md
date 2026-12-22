@@ -102,7 +102,7 @@ This isolation is enforced by those functions and the API. Shops still share one
 
 **Publishing.** Products, categories and content publish in one database transaction under one revision. If either part changed since the review, or fails, neither is published. Staging works the same way. Publication checkpoints hold content only. Products use [record history](record-history.md) instead.
 
-**Copying, archiving and restoring.** A copied site gets its own empty shop. If that installation fails, the copy is still created with those features off. Archiving refuses until the shop has been turned off for a minute and has [no payments left to settle](../finance.md#archive-or-delete-a-site), or when that can't be checked. It keeps the shop, and restoring brings it back. Turning the features off hides the shop and keeps its data. Source never deletes a shop.
+**Copying, archiving and restoring.** A copied site gets its own empty shop. If that installation fails, the copy is still created with those features off. Archiving takes one step. It refuses only while [a person has to act on a payment](../finance.md#archive-or-delete-a-site), or when that can't be checked. In the archived shop the database allows the functions that settle payments already under way, and nothing else. Restoring brings the shop back as it was. `commerce` can't be turned off while the shop has products, nor `auth` while it has customers (`409 capability_in_use`). Turning the features off hides the shop and keeps its orders and settings. Source never deletes a shop.
 
 ### Updating shops
 

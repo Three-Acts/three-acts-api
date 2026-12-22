@@ -4,7 +4,7 @@ Most payments settle when the provider's message arrives. The scheduled check co
 
 ## Schedule the check
 
-Schedule one job for the whole API. It covers every shop, on shared and dedicated databases, including shops that are turned off.
+Schedule one job for the whole API. It covers every shop, on shared and dedicated databases, including shops that are turned off and shops whose site is archived.
 
 1. Apply the [payment migrations](finance.md#set-up-a-site) to every site database.
 2. Set `CRON_SECRET` on the API to 32 to 512 random characters, for example from `openssl rand -hex 32`. [Scheduled publishing](cms/scheduled-publishing.md) uses the same secret.
@@ -34,7 +34,7 @@ Send an alert when:
 
 - a run is missing or doesn't answer with 200. `503 payment_check_failed` means that at least one site couldn't be checked. The others were. The API log names the site.
 - `credentials`, `mismatch` or `unavailable` isn't zero.
-- `review` isn't empty. It names the sites where a payment has been open for two hours, or where money arrived after a checkout ended.
+- `review` isn't empty. It names the sites where a payment has been open for two hours, or where money arrived after a checkout ended. If the site is archived, restore it to look at the payment.
 
 ### What each run does
 

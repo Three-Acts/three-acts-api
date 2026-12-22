@@ -57,7 +57,7 @@ import { writeInitialSiteSettings } from "../cms/initial-settings.js";
 import { getBlobStore } from "../cms/resolve-store.js";
 import { projectSharing, projectSharingConfigured, requireUnboundContentSite } from "../cms/project-content.js";
 import { availableSiteFeatures, inheritedSiteFeatures } from "../features.js";
-import { archivedShops, requireSettledShop, settledShops } from "../finance/lifecycle.js";
+import { allSites, requireSettledShop, settledShops } from "../finance/lifecycle.js";
 import { requireUnboundShopSite } from "../shop/project-binding.js";
 import { agencyEnabled, sharedCms } from "../workspaces.js";
 import { EmailDeliveryError, sendInvitationEmail } from "./mailer.js";
@@ -130,18 +130,14 @@ function validateSiteMove(workspace: Workspace, site: Site): void {
   requireUnboundContentSite(workspace, site);
 }
 
-function validateSiteRetirement(workspace: Workspace, site: Site, settled: ReadonlySet<string>): void {
-  validateSiteMove(workspace, site);
-  requireSettledShop(workspace.key, site, settled);
-}
-
-/** Checks open payments for sites the actor may retire. The command repeats the permission check. */
+/** Checks the payments of sites the actor may retire. The command repeats the permission check. */
 async function settledBeforeRetirement({ doc, person }: Context, key: string, siteSlug?: string): Promise<ReadonlySet<string>> {
   const workspace = doc.workspaces.find((candidate) => candidate.key === key);
   const capabilities = workspace && workspaceCapabilities(doc, person.id, workspace);
   if (!workspace || !(siteSlug === undefined ? capabilities?.delete : capabilities?.manageSites)) return new Set();
-  return settledShops(key, siteSlug === undefined
-    ? [...workspace.sites, ...archivedShops(workspace)] : workspace.sites.filter(({ slug }) => slug === siteSlug));
+  return siteSlug === undefined
+    ? settledShops(key, allSites(workspace), "delete")
+    : settledShops(key, workspace.sites.filter(({ slug }) => slug === siteSlug), "archive");
 }
 
 
@@ -265,8 +261,8 @@ route("DELETE", "workspaces/:key", async (context) => {
   const { result } = await run(context, deleteWorkspace, {
     key: context.params.key,
     validateRemoval: (workspace) => {
-      for (const site of workspace.sites) validateSiteRetirement(workspace, site, settled);
-      for (const site of archivedShops(workspace)) requireSettledShop(workspace.key, site, settled);
+      for (const site of workspace.sites) validateSiteMove(workspace, site);
+      for (const site of allSites(workspace)) requireSettledShop(workspace.key, site, settled, "delete");
     }
   });
   return { deleted: result.key, name: result.name };
@@ -394,7 +390,10 @@ route("DELETE", "workspaces/:key/sites/:siteSlug", async (context) => {
   const { doc } = await run(context, archiveSite, {
     key: context.params.key,
     siteSlug: context.params.siteSlug,
-    validateRemoval: (workspace, site) => validateSiteRetirement(workspace, site, settled)
+    validateRemoval: (workspace, site) => {
+      validateSiteMove(workspace, site);
+      requireSettledShop(workspace.key, site, settled, "archive");
+    }
   });
   return workspaceDetailView(doc, context.person.id, context.params.key);
 });

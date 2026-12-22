@@ -156,18 +156,26 @@ begin
   if rel <> '6' then raise exception 'Checkout did not hold stock in its own shop: %', rel; end if;
 end $$;
 
--- An archived site's payments can be checked. Nothing else about it can be read or changed.
+-- Payments that were under way settle on an archived site. Nothing else about it can be read or changed.
 update source_private.sites set active=false where workspace='one' and slug='main';
 set role service_role;
 do $$
-declare asked jsonb := '{"archived":true,"table":"finance_checkout_attempts","select":["status"],"count":true}';
+declare name text; asked jsonb := '{"archived":true,"table":"finance_checkout_attempts","select":["status"],"count":true}';
 begin
   if (public.source_shop('one','main',null,null,'select',asked)->>'total')::integer <> 2 then raise exception 'Archived payments were not found'; end if;
   perform shop_test.fails(format('select public.source_shop(''one'',''main'',null,null,''select'',%L)',asked-'archived'),'PT404');
   perform shop_test.fails(format('select public.source_shop(''one'',''main'',''owner'',null,''select'',%L)',asked),'PT403');
   perform shop_test.fails(format('select public.source_shop(''one'',''main'',null,null,''select'',%L)',asked||'{"table":"orders"}'),'PT403');
   perform shop_test.fails(format('select public.source_shop(''one'',''main'',null,null,''update'',%L)',asked),'PT403');
-  perform shop_test.fails($q$select public.source_shop('one','main',null,null,'call','{"archived":true,"name":"finance_claim_recovery","arguments":{"p_site_key":"one/main"}}')$q$,'PT403');
+  perform public.source_shop('one','main',null,null,'call','{"archived":true,"name":"finance_claim_recovery","arguments":{"p_site_key":"one/main"}}');
+  -- Refunds are allowed too. This payment doesn't exist.
+  perform shop_test.fails(format('select public.source_shop(''one'',''main'',null,null,''call'',%L)',jsonb_build_object('archived',true,'name','finance_record_refund','arguments',
+    jsonb_build_object('p_site_key','one/main','p_id',gen_random_uuid(),'p_provider','stripe','p_reference','none','p_amount_minor',1,'p_currency','usd','p_refund_reference','none','p_refund_minor',1,'p_refund_status','succeeded'))),'PT404');
+  perform shop_test.fails($q$select public.source_shop('one','main','owner',null,'call','{"archived":true,"name":"finance_claim_recovery","arguments":{"p_site_key":"one/main"}}')$q$,'PT403');
+  foreach name in array array['finance_reserve_checkout','finance_close_checkout','finance_handle_late_payment','register_shop_customer','shopper_orders','commit_simulated_checkout'] loop
+    perform shop_test.fails(format('select public.source_shop(''one'',''main'',null,null,''call'',%L)',jsonb_build_object('archived',true,'name',name,'arguments','{}'::jsonb)),'PT403');
+  end loop;
+  perform shop_test.fails($q$select public.source_shop('one','main',null,null,'call','{"archived":true}')$q$,'PT403');
   perform shop_test.fails(format('select public.source_shop(''one'',''blog'',null,null,''select'',%L)',asked),'PT503');
 end $$;
 reset role;
@@ -280,6 +288,7 @@ declare step integer := (select max(position)+1 from source_private.shop_templat
 begin
   perform source_private.add_shop_step(step,'fixture','alter table {{shop}}.customers add column fixture text;');
   perform shop_test.fails($q$select public.source_shop('one','main',null,null,'select','{"table":"customers","select":["id"]}')$q$,'PT503');
+  perform shop_test.fails($q$select public.source_shop('one','main',null,null,'select','{"archived":true,"table":"finance_checkout_attempts","select":["id"]}')$q$,'PT503');
   perform source_private.upgrade_shops();
   perform public.source_shop('one','main',null,null,'select','{"table":"customers","select":["fixture"]}');
   perform public.source_shop('two','main',null,null,'select','{"table":"customers","select":["fixture"]}');

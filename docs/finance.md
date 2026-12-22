@@ -87,23 +87,29 @@ Refund in the provider's dashboard. The provider tells the website, and the orde
 ## Change keys, provider or account
 
 - **A new key for the same account** works at once. Payments that already have a payment page still settle. A checkout that was starting at that moment may stay in the review list until someone closes it.
-- **Another provider or account** can't answer for open payments. Turn off the shop, wait until no payment is open, change the website, then turn the shop on.
+- **Another provider or account** can't answer for open payments. Archive the site, so nobody can start a checkout, and wait two hours for open payments to finish. Change the website, then restore the site.
 - **A new `PAYMENT_SITE_SECRET`** must change in the API and the website at the same time. Until both match, checkout is unavailable and messages are refused. The provider sends them again.
 
-Payments keep settling while the shop is off.
+Payments keep settling while the shop is off or its site is archived.
 
 ## Archive or delete a site
 
-1. Turn off the shop in Source. Until then the API answers `shop_active`.
+Archiving a site takes one step, also while its shop is selling. New checkouts stop at once, and everything is kept. Payments that were already under way still settle, through the website's messages and the [scheduled check](payment-recovery.md#schedule-the-check). Restoring the site brings the shop back as it was, with the orders that were paid in the meantime. Keep the website online until its open payments have finished, because the API asks it about them.
+
+The API answers `payments_unsettled` while a person has to act first, and says which of these it is:
+
+- Money arrived after a checkout ended. Check it in the [review list](payment-recovery.md#review-payments), then mark it as handled.
+- An administrator closed a payment, but the customer's payment page may still be open. Wait at most an hour. The API says how long. If the provider has already said that the payment failed or expired, there is nothing to wait for.
+
+Deleting a workspace is stricter, because nothing settles a payment after that. Archived sites are checked too:
+
+1. Archive every site that sells. Until then the API answers `shop_active`. A shop that is turned off counts as closed too.
 2. Wait a minute, so checkouts in progress can finish (`shop_closing`).
-3. Settle what is left. The API answers `payments_unsettled` and says which of these it is:
-   - A payment is still open. Wait for it to finish, or resolve it in the [review list](payment-recovery.md#review-payments).
-   - Money arrived after a checkout ended. Check it in the review list, then mark it as handled.
-   - An administrator closed a payment, but the customer's payment page may still be open. Wait at most an hour. The API says how long. If the provider has already said that the payment failed or expired, there is nothing to wait for.
+3. Wait until no payment is open, and handle what needs a person (`payments_unsettled`). To handle a payment of an archived site, restore the site first.
 
-The same applies to every site in a workspace that you delete. Archived sites are checked too. If one still needs a person, restore it first. A site that never had a shop can go at once.
+A site that never had a shop can go at once.
 
-An archived site can't receive messages about payments, so finish refunds first.
+An archived site still records a refund that its website reports. Every other request for the site answers 404 until it is restored.
 
 ## Help a guest find an order
 

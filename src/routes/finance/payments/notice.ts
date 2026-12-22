@@ -23,7 +23,8 @@ function readNotice(body: string): PaymentNotice {
  * The website asks the API to look at a payment. Anything but a 2xx makes the
  * provider send it again, so 200 means the result is stored. 202 means the named
  * refund is not final, and the provider reports it again when it is. Works while
- * the shop is switched off, because a payment may already be on its way.
+ * the shop is switched off or its site archived, because a payment may already be
+ * on its way.
  */
 export default withApi(["POST"], async (request, response) => {
   const signature = request.headers[paymentSignatureHeader];
@@ -46,4 +47,4 @@ export default withApi(["POST"], async (request, response) => {
   // An adapter that never reports its refunds as final shows up here.
   if (result === "refund_pending") console.info(`[payments] ${siteKey()} notice for ${notice.attemptId}: refund not final yet`);
   json(response, result === "stored" ? 200 : 202, { ok: true, data: { received: true } });
-}, "required");
+}, "including-archived");

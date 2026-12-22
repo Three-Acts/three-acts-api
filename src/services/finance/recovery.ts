@@ -137,7 +137,7 @@ export async function recoverSite() {
   return { ...result, review: queue.available && queue.attempts.some((attempt) => attempt.overdue || hasEnded(attempt)) };
 }
 
-/** The scheduled pass over every shop, including shops that are switched off. */
+/** The scheduled pass over every shop, including shops that are switched off or whose site is archived. */
 export async function recoverEverySite() {
   const total = { ...nothing };
   const review: string[] = [];
@@ -145,7 +145,7 @@ export async function recoverEverySite() {
     const { review: needed, ...counts } = await recoverSite();
     for (const name of Object.keys(nothing) as (keyof typeof nothing)[]) total[name] += counts[name];
     if (needed) review.push(siteKey());
-  });
+  }, true);
   if (errors) throw new ApiError(503, "payment_check_failed", "Could not check all shops. Check the payment worker logs.");
   return { sites, ...total, review: review.sort() };
 }
