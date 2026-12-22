@@ -64,13 +64,13 @@ test("Supabase compares the approved queue at write time and refuses stale or un
     const client = createClient("https://cms-provider.invalid", "local-test-key", {
       auth: { persistSession: false, autoRefreshToken: false },
       global: { fetch: async (url, init) => {
-        assert.equal(new URL(String(url)).pathname, "/rest/v1/rpc/cms_publish_reviewed");
-        assert.deepEqual(JSON.parse(String(init?.body)), { queues });
+        assert.equal(new URL(String(url)).pathname, "/rest/v1/rpc/cms_publish_reviewed_at");
+        assert.deepEqual(JSON.parse(String(init?.body)), { queues, live_revision: revision });
         return Response.json(status === 200 ? { published: 1, revision } : { code: "PT" + status }, { status });
       } }
     });
     const store = new SupabaseDataStore(() => client);
-    if (status === 200) assert.deepEqual(await store.publishReviewed(queues), { published: 1, revision });
-    else await assert.rejects(store.publishReviewed(queues), { status, code: status === 409 ? "conflict" : "unavailable" });
+    if (status === 200) assert.deepEqual(await store.publishReviewed(queues, revision), { published: 1, revision });
+    else await assert.rejects(store.publishReviewed(queues, revision), { status, code: status === 409 ? "conflict" : "unavailable" });
   }
 });

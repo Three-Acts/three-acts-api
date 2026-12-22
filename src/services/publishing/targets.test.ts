@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { getDeploymentStatus, triggerDeploy } from "../vercel.js";
+import { domainSettings } from "./domain-address.js";
 import { getPublishing, requireDestination } from "./service.js";
-import { parseTarget, productionDestination, projectHookReady, stagingDestination, stagingLive } from "./targets.js";
+import { parseTarget, publishingAddress, projectHookReady, stagingLive } from "./targets.js";
 
 function setup(t: TestContext) {
   const previous = process.env;
@@ -26,10 +27,9 @@ test("independent projects require an explicit target and refuse a shared or mis
   for (const input of [undefined, [], null, "both", "https://example.com"]) {
     assert.throws(() => parseTarget(input), { code: "invalid_destination" });
   }
-  assert.equal(stagingDestination([staging]), "https://shop-staging.vercel.app");
-  assert.equal(stagingDestination([{ ...staging, redirect: domain.name }]), null);
-  assert.equal(stagingDestination([{ ...staging, verified: false }]), null);
-  assert.equal(stagingDestination([staging, { name: domain.name, verified: true }]), null);
+  assert.equal(publishingAddress("staging", [{ ...domain, name: staging.name }], false), "https://shop-staging.vercel.app");
+  assert.equal(publishingAddress("staging", [domain], false), "https://shop.example.com");
+  assert.equal(publishingAddress("staging", [{ ...domain, redirectTo: "another.example.com" }], false), null);
   process.env.VERCEL_STAGING_DEPLOY_HOOK_URL = process.env.VERCEL_DEPLOY_HOOK_URL;
   assert.equal(projectHookReady("staging"), false);
   process.env.VERCEL_STAGING_DEPLOY_HOOK_URL = "https://api.vercel.com/v1/integrations/deploy/prj_other/hook";
@@ -39,22 +39,34 @@ test("independent projects require an explicit target and refuse a shared or mis
   assert.equal(projectHookReady("staging"), false);
 });
 
-test("production requires a verified serving primary matching the verification origin", (t) => {
+test("manually connected projects accept only verified serving primary domains, including provider aliases", (t) => {
   setup(t);
-  assert.equal(productionDestination([]), null);
-  assert.equal(productionDestination([{ ...domain, name: staging.name }]), null);
-  assert.equal(productionDestination([{ ...domain, primary: false }]), null);
-  assert.equal(productionDestination([{ ...domain, redirectTo: "elsewhere.example.com" }]), null);
-  assert.equal(productionDestination([{ ...domain, status: "invalid" }]), null);
-  assert.equal(productionDestination([{ ...domain, status: "pending" }]), null);
-  assert.equal(productionDestination([domain]), "https://shop.example.com");
+  for (const target of ["staging", "production"] as const) {
+    assert.equal(publishingAddress(target, [], false), null);
+    assert.equal(publishingAddress(target, [{ ...domain, name: "site.vercel.app" }], false), "https://site.vercel.app");
+    assert.equal(publishingAddress(target, [{ ...domain, primary: false }], false), null);
+    assert.equal(publishingAddress(target, [{ ...domain, redirectTo: "elsewhere.example.com" }], false), null);
+    assert.equal(publishingAddress(target, [{ ...domain, status: "invalid" }], false), null);
+    assert.equal(publishingAddress(target, [{ ...domain, status: "pending" }], false), null);
+    assert.equal(publishingAddress(target, [domain], false), "https://shop.example.com");
+    assert.equal(publishingAddress(target, [{ ...domain, name: "localhost" }], true), null);
+  }
   process.env.NODE_ENV = "production";
   process.env.LOCAL_PRODUCTION_ORIGIN = "http://127.0.0.1:12345";
-  assert.equal(productionDestination([domain]), null);
+  assert.equal(publishingAddress("production", [domain], false), null, "Web requires a canonical marker");
+  assert.equal(domainSettings().verificationOrigin, null);
+  process.env.PUBLISH_CANONICAL_ORIGIN = "https://brand.example.com";
+  assert.equal(publishingAddress("production", [domain], true), "https://shop.example.com");
+  assert.equal(domainSettings().verificationOrigin, undefined);
   process.env.PUBLISH_VERIFY_ORIGIN = "https://example.com";
-  assert.equal(productionDestination([domain]), null);
+  assert.equal(publishingAddress("production", [domain], false), null);
+  assert.equal(domainSettings().verificationOrigin, "https://example.com");
   process.env.PUBLISH_VERIFY_ORIGIN = "https://shop.example.com";
-  assert.equal(productionDestination([domain]), "https://shop.example.com");
+  assert.equal(publishingAddress("production", [domain], false), "https://shop.example.com");
+  process.env.PUBLISH_CANONICAL_ORIGIN = "broken";
+  assert.equal(publishingAddress("production", [domain], true), null);
+  delete process.env.STAGING_CONTENT_SECRET;
+  assert.equal(publishingAddress("staging", [domain], true), null);
 });
 
 test("domain checks, deploy hooks and status lookups stay with the selected project", async (t) => {
@@ -67,6 +79,7 @@ test("domain checks, deploy hooks and status lookups stay with the selected proj
       hooks.push(url.pathname.split("/").at(-1)!);
       return Response.json({ job: { id: "job" } });
     }
+    if (/^\/v9\/projects\/prj_\w+$/.test(url.pathname)) return Response.json({ id: url.pathname.split("/").at(-1), name: "shop" });
     if (url.pathname === "/v9/projects/prj_stage/domains") return Response.json({ domains: [staging] });
     if (url.pathname === "/v9/projects/prj_live/domains") return Response.json({ domains: [{ ...domain, verified: true }] });
     if (url.pathname.endsWith("/config")) return Response.json({ misconfigured: !configured });

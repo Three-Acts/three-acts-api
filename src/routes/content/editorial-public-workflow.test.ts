@@ -62,9 +62,16 @@ async function isolatedStore(t: TestContext, backend: "memory" | "file"): Promis
   return reopen;
 }
 
+async function publishAuthor() {
+  const author = await createRecord("authors", { name: "Editor", slug: ARTICLE.author, bio: "Editorial contributor." });
+  await setPublishStatus("authors", [author.id], "queued_to_publish");
+  await publishQueued("authors");
+}
+
 for (const backend of ["memory", "file"] as const) {
   test(`${backend}: article draft, queue, promotion and unpublish reach the public content API correctly`, async (t) => {
     const reopen = await isolatedStore(t, backend);
+    await publishAuthor();
     const created = await createRecord("articles", ARTICLE);
     assert.deepEqual(await readPublicArticles(), { records: [], total: 0 }, "a new article is private");
 
@@ -107,6 +114,7 @@ for (const backend of ["memory", "file"] as const) {
 
   test(`${backend}: an incomplete article blocks a bulk queue before any selected item or public snapshot changes`, async (t) => {
     const reopen = await isolatedStore(t, backend);
+    await publishAuthor();
     const article = await createRecord("articles", ARTICLE);
     await setPublishStatus("articles", [article.id], "queued_to_publish");
     await publishQueued("articles");

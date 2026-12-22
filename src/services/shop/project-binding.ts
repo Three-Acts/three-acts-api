@@ -76,6 +76,6 @@ export function shopFeatureConflict(shop: SharedShop | null, siteSlug: string, f
 
 export function requireUnboundShopSite(workspace: Workspace, site: Site): void {
   if (shopBindingForSite(workspace, site)) {
-    throw new ApiError(409, "project_shop_site_bound", "Reconcile the project shop binding before retiring this website.");
+    throw new ApiError(409, "project_shop_site_bound", "Reconcile the project shop binding before moving or retiring this website.");
   }
 }

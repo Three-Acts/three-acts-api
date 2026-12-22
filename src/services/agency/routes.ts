@@ -11,6 +11,7 @@ import {
   createProject,
   createSite,
   createWorkspace,
+  deleteProject,
   deleteWorkspace,
   directoryView,
   inviteMember,
@@ -22,6 +23,7 @@ import {
   membersView,
   notificationsView,
   readInvitation,
+  moveSite,
   removeMember,
   removeSite,
   removeTeammate,
@@ -117,9 +119,13 @@ async function sendNewInvitation(context: Context, doc: AgencyDocument, invitati
 const routes: Route[] = [];
 const route = (method: string, path: string, handler: Handler) => routes.push({ method, pattern: path.split("/").filter(Boolean), handler });
 
-function validateSiteRetirement(workspace: Workspace, site: Site): void {
+function validateSiteMove(workspace: Workspace, site: Site): void {
   requireUnboundShopSite(workspace, site);
   requireUnboundContentSite(workspace, site);
+}
+
+function validateSiteRetirement(workspace: Workspace, site: Site): void {
+  validateSiteMove(workspace, site);
   requireFinanceUnconfiguredForRetirement(workspace.key, site.slug);
 }
 
@@ -269,6 +275,14 @@ route("GET", "workspaces/:key/projects/:projectKey/sharing", async ({ doc, perso
 route("POST", "workspaces/:key/sites/availability", context => availability(context));
 route("POST", "workspaces/:key/sites/:siteSlug/provision", async context =>
   workspaceDetailView(await provision(context, true), context.person.id, context.params.key));
+route("DELETE", "workspaces/:key/projects/:projectKey", async (context) => {
+  const { doc } = await run(context, deleteProject, {
+    key: context.params.key,
+    projectKey: context.params.projectKey,
+    validateMove: validateSiteMove
+  });
+  return workspaceDetailView(doc, context.person.id, context.params.key);
+});
 route("POST", "workspaces/:key/sites", async (context) => {
   if (managedSites()) return workspaceDetailView(await provision(context), context.person.id, context.params.key);
   const { doc } = await run(context, createSite, {
@@ -297,6 +311,15 @@ route("POST", "workspaces/:key/sites/:siteSlug/schema/remove", async (context) =
   queryAgency(context.doc, siteSchema, context.person.id, { key, siteSlug });
   await requireSchemaGuard();
   return (await run(context, removeSchemaEntry, { key, siteSlug, expectedVersion, collectionId, fieldKey, kind, confirm })).result;
+});
+route("PATCH", "workspaces/:key/sites/:siteSlug/project", async (context) => {
+  const { doc } = await run(context, moveSite, {
+    key: context.params.key,
+    siteSlug: context.params.siteSlug,
+    projectKey: context.body.projectKey,
+    validateMove: validateSiteMove
+  });
+  return workspaceDetailView(doc, context.person.id, context.params.key);
 });
 route("GET", "workspaces/:key/sites/:siteSlug/features", async ({ doc, person, params }) => {
   const { key, siteSlug } = params;

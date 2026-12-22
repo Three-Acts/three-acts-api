@@ -97,6 +97,25 @@ test("Supabase public queries search and sort snapshots, never working values", 
   assert.equal(query.get("order"), "published_data->title.asc,id.asc");
 });
 
+test("Supabase article publication time is independent of working dates and private metadata stays internal", async () => {
+  const { store, requests, row } = fixture();
+  const original = await store.getRecord(collection, "article-1");
+  assert.ok(original);
+  assert.equal(requests.at(-1)?.url.searchParams.get("select"), "*");
+  const saved = await store.updateRecord(collection, workingRecord(original, { title: "Private title" }));
+  assert.ok(saved && saved !== "conflict");
+  assert.notEqual(saved.modifiedAt, timestamp);
+  assert.ok(!Object.hasOwn(requests.at(-1)!.body!, "published_data"));
+  row().cms_article_publication_times = { modified_at: timestamp };
+  const result = await store.listLiveRecords(collection, { sort: { key: "modifiedAt", direction: "desc" } });
+  assert.equal(result.records[0].modifiedAt, timestamp);
+  assert.equal(result.records[0].values.title, live.title);
+  assert.ok(!JSON.stringify(result.records[0]).includes("cms_article_publication_times"));
+  const query = requests.at(-1)!.url.searchParams;
+  assert.equal(query.get("select"), "*,cms_article_publication_times(modified_at)");
+  assert.equal(query.get("order"), "cms_article_publication_times(modified_at).desc,id.asc");
+});
+
 test("Supabase stale writes return conflict without changing the snapshot", async () => {
   const { store, row, rejectWrites } = fixture();
   const original = await store.getRecord(collection, "article-1");

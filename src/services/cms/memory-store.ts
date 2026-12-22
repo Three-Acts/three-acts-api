@@ -1,7 +1,8 @@
 import type { CmsCollection, CmsRecord, ListRecordsOptions, ListRecordsResult, PublishStatus } from "../../domains/cms-schema/index.js";
 import type { SeedCollections } from "../../domains/cms-schema/seed/index.js";
 import { cloneRecord, RecordCollectionEngine } from "./collection-engine.js";
-import { cmsBuckets, markPublished, selectFileDeletions, type CmsBlobStore, type CmsDataStore, type FileDeletionQuery, type NewRecordRow, type QueuedFileDeletion, type StoredBlob, type UpdateRecordOptions } from "./store.js";
+import type { VersionQuery } from "./versions.js";
+import { cmsBuckets, markPublished, selectFileDeletions, type CmsBlobStore, type CmsDataStore, type FileDeletionQuery, type NewRecordRow, type PublicationQueues, type QueuedFileDeletion, type StoredBlob, type UpdateRecordOptions } from "./store.js";
 
 /**
  * In-process `CmsDataStore`/`CmsBlobStore` for local dev without Supabase.
@@ -90,6 +91,11 @@ export class MemoryDataStore implements CmsDataStore {
     return this.engineFor(collection).getSubmissionBrief(recordId);
   }
 
+  async listVersions(collection: CmsCollection, recordId: string, query: VersionQuery) {
+    await this.init();
+    return this.engineFor(collection).listVersions(recordId, query);
+  }
+
   async insertRecords(
     collection: CmsCollection,
     rows: NewRecordRow[]
@@ -108,9 +114,14 @@ export class MemoryDataStore implements CmsDataStore {
     return this.engineFor(collection).update(record, expectedModifiedAt, options?.liveValuesPatch);
   }
 
-  async deleteRecord(collection: CmsCollection, recordId: string): Promise<boolean> {
+  async deleteRecord(collection: CmsCollection, recordId: string, expectedModifiedAt?: string): Promise<boolean> {
     await this.init();
-    return this.engineFor(collection).delete(recordId);
+    return this.engineFor(collection).delete(recordId, expectedModifiedAt);
+  }
+
+  async publishSelected(collections: CmsCollection[], queues: PublicationQueues) {
+    await this.init();
+    return RecordCollectionEngine.publishSelected(collections.map(collection => this.engineFor(collection)), queues);
   }
 
   async publishQueued(collection: CmsCollection): Promise<number> {
@@ -186,6 +197,10 @@ export class MemoryBlobStore implements CmsBlobStore {
     if (!url.startsWith(DEV_STORAGE)) return null;
     const [bucket, ...rest] = url.slice(DEV_STORAGE.length).split("/");
     return cmsBuckets().has(bucket) && rest.length ? { bucket, path: rest.join("/") } : null;
+  }
+
+  async exists(blob: StoredBlob): Promise<boolean> {
+    return this.stored.has(`${DEV_STORAGE}${blob.bucket}/${blob.path}`);
   }
 
   async delete(blob: StoredBlob): Promise<void> {

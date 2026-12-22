@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { CmsError, type SitePersonSource } from "../../domains/cms-schema/index.js";
+import { CmsError, type SitePerson, type SitePersonSource } from "../../domains/cms-schema/index.js";
 import { resolveDataDir } from "../cms/file-store.js";
 import { resolveSiteDataDir } from "../cms/resolve-store.js";
 import { getServiceClient } from "../supabase.js";
@@ -26,6 +26,7 @@ export type Identity = {
   createdAt: string;
   /** Set when an editor disables the account: it can't sign in until enabled. Older stores omit it. */
   disabledAt?: string | null;
+  accessHistory?: SitePerson["accessHistory"];
   /** Stamped on each successful sign-in. */
   lastSignedInAt?: string | null;
   /** How the account came to be; `signed_up` when a store predates it. */
@@ -52,7 +53,7 @@ export interface IdentityStore {
   replacePassword(expected: Identity, passwordHash: string): Promise<Identity | null>;
   /** Every account, newest first. */
   list(): Promise<Identity[]>;
-  findById(id: string): Promise<Identity | null>;
+  findById(id: string, includeAccessHistory?: boolean): Promise<Identity | null>;
   /** Throws `not_found` when the account is gone. */
   update(id: string, patch: IdentityPatch): Promise<Identity>;
   /** Removes the credential only; the customer record and its orders stay. */
@@ -75,6 +76,19 @@ function newIdentity(identity: NewIdentity, email: string): Identity {
 
 function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
+}
+
+/** Match the database trigger. A sign-in or password reset is never an access change. */
+function applyIdentityPatch(identity: Identity, patch: IdentityPatch): Identity {
+  const next = { ...identity, ...patch, ...(patch.disabledAt ? { sessionVersion: randomUUID() } : {}) };
+  if (Boolean(identity.disabledAt) !== Boolean(next.disabledAt)) {
+    const prior = identity.accessHistory ?? (identity.disabledAt ? [{ disabled: true, changedAt: identity.disabledAt }] : []);
+    next.accessHistory = [
+      { disabled: Boolean(next.disabledAt), changedAt: next.disabledAt ?? new Date().toISOString() },
+      ...prior.slice(0, 49)
+    ];
+  }
+  return next;
 }
 
 function isEnoent(error: unknown): boolean {
@@ -168,7 +182,7 @@ export class FileIdentityStore implements IdentityStore {
       const index = identities.findIndex((identity) => identity.id === id);
       if (index < 0) throw new CmsError("not_found", "Account not found.");
       const next = [...identities];
-      next[index] = { ...next[index], ...patch, ...(patch.disabledAt ? { sessionVersion: randomUUID() } : {}) };
+      next[index] = applyIdentityPatch(next[index], patch);
       return { next, result: { ...next[index] } };
     });
   }
@@ -228,7 +242,7 @@ export class MemoryIdentityStore implements IdentityStore {
   async update(id: string, patch: IdentityPatch): Promise<Identity> {
     const index = this.identities.findIndex((identity) => identity.id === id);
     if (index < 0) throw new CmsError("not_found", "Account not found.");
-    this.identities[index] = { ...this.identities[index], ...patch, ...(patch.disabledAt ? { sessionVersion: randomUUID() } : {}) };
+    this.identities[index] = applyIdentityPatch(this.identities[index], patch);
     return { ...this.identities[index] };
   }
 
@@ -250,6 +264,7 @@ type IdentityRow = {
   created_at: string;
   session_version: string | null;
   disabled_at: string | null;
+  access_history?: SitePerson["accessHistory"];
   last_signed_in_at: string | null;
   source: SitePersonSource;
 };
@@ -265,6 +280,7 @@ function toIdentity(row: IdentityRow): Identity {
     createdAt: row.created_at,
     sessionVersion: row.session_version ?? undefined,
     disabledAt: row.disabled_at,
+    accessHistory: row.access_history,
     lastSignedInAt: row.last_signed_in_at,
     source: row.source
   };
@@ -342,9 +358,9 @@ export class SupabaseIdentityStore implements IdentityStore {
     }
   }
 
-  async findById(id: string): Promise<Identity | null> {
+  async findById(id: string, includeAccessHistory = false): Promise<Identity | null> {
     const { data, error } = await this.client.from("shop_identities")
-      .select(IDENTITY_COLUMNS)
+      .select(includeAccessHistory ? IDENTITY_COLUMNS + ",access_history" : IDENTITY_COLUMNS)
       .eq("id", id)
       .maybeSingle()
       .overrideTypes<IdentityRow, { merge: false }>();

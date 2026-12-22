@@ -3,6 +3,8 @@ import test, { type TestContext } from "node:test";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import type { SitePublishing } from "../../domains/cms-schema/index.js";
 import { cloneSeedCollections } from "../../domains/cms-schema/seed/index.js";
+import publish from "../../routes/cms/publish.js";
+import { createRecord, getRecord, setPublishStatus } from "../cms/service.js";
 import publishing from "../../routes/cms/publishing.js";
 import deploy from "../../routes/deploy.js";
 import publishingRoute from "../../routes/cms/publishing/[...path].js";
@@ -17,7 +19,8 @@ import { setAgencyStoreForTests } from "../agency/service.js";
 import { hostedReturnUrls } from "../finance/checkout.js";
 import { currentSite, withWorkspace } from "../workspaces.js";
 import { domainSettings, reconcileAddress, syncDomainAddress } from "./domain-address.js";
-import { domainAction, getPublishing, removeDomain } from "./service.js";
+import { addDomain, domainAction, getPublishing, removeDomain, requireEnvironment, setBranch } from "./service.js";
+import { triggerDeploy } from "../vercel.js";
 
 const ENV_KEYS = ["AUTH_SECRET", "CMS_AUTH_MODE", "CMS_EDITORS", "PUBLISH_TOKEN", "VERCEL_TOKEN", "VERCEL_PROJECT_ID", "VERCEL_API_BASE", "VERCEL_DEPLOY_HOOK_URL", "VERCEL_TEAM_ID"] as const;
 const HOUR = 60 * 60 * 1000;
@@ -85,6 +88,7 @@ function fakeVercel(t: TestContext) {
     const find = (name: string) => domains.find((domain) => domain.name === decodeURIComponent(name));
     let match: RegExpMatchArray | null;
 
+    if (method === "GET" && url.pathname === "/v9/projects/prj_1") return json(200, { id: "prj_1", name: "example" });
     if (method === "GET" && url.pathname === "/v9/projects/prj_1/domains") return json(200, { domains });
     if (method === "GET" && (match = url.pathname.match(/^\/v6\/domains\/([^/]+)\/config$/))) {
       const domain = find(match[1]);
@@ -148,7 +152,7 @@ test("publishing reads the staging address, domains and the live build from Verc
   const result = data<SitePublishing>(await call(publishing, { token }));
   assert.equal(result.connected, true);
   assert.equal(result.rebuild, false, "no deploy hook is set");
-  assert.equal(result.stagingUrl, "https://three-acts-site.vercel.app");
+  assert.equal(result.stagingUrl, null, "a production alias is never staging");
   assert.equal(result.status, "failed", "the newest build failed");
   assert.ok(result.lastPublish && result.lastPublish.records > 0 && result.lastPublish.pages > 0, "counts what's published");
   assert.deepEqual(
@@ -325,4 +329,216 @@ test("branch domains are left out, and a redirect with broken DNS isn't valid or
   );
   assert.ok(result.domains[1].records.some(({ type }) => type === "CNAME"), "the redirect still shows the record to add");
   refused(await call(publishingRoute, { token, method: "POST", path: "domains/www.example.com/primary" }), 400, "validation");
+});
+
+test("GitHub branches are read from the linked repository and changes are confirmed by Vercel per environment", async (t) => {
+  const token = await setup(t);
+  const previous = process.env;
+  process.env = { ...previous, VERCEL_STAGING_PROJECT_ID: "prj_review", STAGING_CONTENT_SECRET: "sample-staging-key-at-least-32-chars",
+    PUBLISH_GITHUB_TOKEN: "repo-only", VERCEL_TEAM_ID: "team_fixture" };
+  t.after(() => { process.env = previous; });
+  const tracked = { prj_review: "develop", prj_1: "main" };
+  const writes: string[] = [];
+  const deployments: unknown[] = [];
+  const requests: Array<[string, string | null]> = [];
+  let ignorePatch = false;
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    const auth = new Headers(init?.headers).get("authorization");
+    requests.push([url.host, auth]);
+    if (url.host === "api.github.com" && url.pathname === "/repos/studio/shop/branches") {
+      return Response.json([{ name: "main" }, { name: "develop" }, { name: "feature/shop" }]);
+    }
+    if (url.searchParams.get("teamId") !== "team_fixture") return Response.json({}, { status: 403 });
+    if (url.pathname === "/v6/deployments") return Response.json({ deployments: [] });
+    if (url.pathname === "/v13/deployments" && init?.method === "POST" && url.searchParams.get("forceNew") === "1") {
+      deployments.push(JSON.parse(String(init.body)));
+      return Response.json({ id: "dpl_123" });
+    }
+    const id = url.pathname.split("/")[3];
+    if (id !== "prj_review" && id !== "prj_1") return Response.json({}, { status: 404 });
+    if (url.pathname.endsWith("/domains")) return Response.json({ domains: [{ name: id === "prj_review" ? "review.vercel.app" : "shop.vercel.app", verified: true }] });
+    if (url.pathname.endsWith("/branch") && init?.method === "PATCH") {
+      const { branch } = JSON.parse(String(init.body));
+      writes.push(id + "/" + branch);
+      if (!ignorePatch) tracked[id] = branch;
+    }
+    return Response.json({ id, name: "shop", link: { org: "studio", repo: "shop", repoId: 42, type: "github",
+      productionBranch: tracked[id], deployHooks: [{ url: "private-hook" }] } });
+  });
+  const get = async () => data<SitePublishing>(await call(publishing, { token }));
+  const first = await get();
+  assert.deepEqual(first.destinations, { staging: "https://review.vercel.app", production: "https://shop.vercel.app" });
+  assert.equal(first.environments?.staging?.repository, "studio/shop");
+  assert.equal(first.environments?.staging?.branch, "develop");
+  assert.doesNotMatch(JSON.stringify(first), /private-hook|repo-only|vercel-token/);
+  assert.deepEqual(data(await call(publishingRoute, { token, path: "staging/branches" })), ["main", "develop", "feature/shop"]);
+  const version = first.environments?.staging?.version;
+  const change = (branch: string) => call<SitePublishing>(publishingRoute, { token, method: "POST", path: "staging/branches", body: { branch, version } });
+  refused(await change("unknown"), 400);
+  const result = data(await change("feature/shop"));
+  assert.equal(result.environments?.staging?.branch, "feature/shop");
+  assert.equal(result.environments?.production?.branch, "main");
+  refused(await change("main"), 409);
+  assert.deepEqual(writes, ["prj_review/feature/shop"]);
+  tracked.prj_1 = "feature/shop"; // changed outside Source
+  const current = await get();
+  assert.equal(current.environments?.production?.branch, "feature/shop");
+  const { default: deploy } = await import("../../routes/deploy.js");
+  const start = (version?: string) => call<{ deploymentId: string }>(deploy, { token, method: "POST", body: { target: "production", version, branch: "untrusted" } });
+  refused(await start(first.environments?.production?.version), 409);
+  assert.equal(data(await start(current.environments?.production?.version)).deploymentId, "dpl_123");
+  assert.deepEqual(deployments, [{ project: "prj_1", name: "shop", target: "production", gitSource: { type: "github", repoId: 42, ref: "feature/shop" } }]);
+  ignorePatch = true;
+  refused(await call(publishingRoute, { token, method: "POST", path: "production/branches", body: { branch: "main", version: current.environments?.production?.version } }), 409);
+  assert.ok(requests.every(([host, auth]) => host === "api.github.com" ? auth === "Bearer repo-only" : host === "vercel.test" && auth === "Bearer vercel-token"));
+  process.env.VERCEL_STAGING_PROJECT_ID = "prj_1";
+  refused(await call(publishingRoute, { token, path: "staging/branches" }), 503);
+  assert.equal((await get()).destinations?.staging, null);
+});
+
+test("staging alone supports custom domains, ranked DNS and TXT challenges, and a protected Vercel fallback", async (t) => {
+  const token = await setup(t);
+  const previous = process.env;
+  process.env = { ...previous, VERCEL_STAGING_PROJECT_ID: "prj_review", STAGING_CONTENT_SECRET: "sample-staging-key-at-least-32-chars",
+    VERCEL_STAGING_DEPLOY_HOOK_URL: "https://api.vercel.com/v1/integrations/deploy/prj_review/test" };
+  delete process.env.VERCEL_PROJECT_ID;
+  t.after(() => { process.env = previous; });
+  const alias = { name: "preview.vercel.app", verified: true, redirect: null as string | null };
+  const site = { name: "news.shop.co.za", apexName: "shop.co.za", verified: false, redirect: null as string | null,
+    verification: [{ type: "TXT", domain: "_vercel.shop.co.za", value: "vc-domain-verify=fixture" }] };
+  const domains: Array<typeof site | typeof alias> = [alias];
+  const writes: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    const path = url.pathname;
+    if (init?.method !== "GET") writes.push(init?.method + " " + path);
+    if (path === "/v9/projects/prj_review") return Response.json({ id: "prj_review", name: "Review" });
+    if (path === "/v9/projects/prj_review/domains") return Response.json({ domains });
+    if (path === "/v10/projects/prj_review/domains") {
+      domains.push(site);
+      return Response.json(site);
+    }
+    if (path.endsWith("/config") && url.searchParams.get("projectIdOrName") === "prj_review") {
+      return Response.json({ misconfigured: !site.verified, recommendedCNAME: [{ rank: 2, value: "other.test." }, { rank: 1, value: "project.vercel-dns-007.com." }] });
+    }
+    if (path.endsWith("/verify")) site.verified = true;
+    if (init?.method === "PATCH") {
+      const domain = domains.find(({ name }) => path.endsWith("/" + name))!;
+      domain.redirect = JSON.parse(String(init.body)).redirect;
+    }
+    if (init?.method === "DELETE") domains.pop();
+    return Response.json({});
+  });
+  const request = async (path: string, method = "POST") => call<SitePublishing>(publishingRoute, {
+    token, method, path: "staging/domains" + path, body: { name: site.name }
+  });
+  refused(await request("/example.com/reconcile"), 404);
+  const added = data(await request(""));
+  assert.equal(added.domainSettings, undefined, "staging never reconciles the public site address");
+  assert.deepEqual(added.destinations, { staging: "https://preview.vercel.app", production: null });
+  assert.deepEqual(added.environments?.staging?.domains.find((entry) => entry.name === site.name)?.records, [
+    { type: "CNAME", name: "news", value: "project.vercel-dns-007.com" }, { type: "TXT", name: "_vercel", value: "vc-domain-verify=fixture" }
+  ]);
+  refused(await request("/news.shop.co.za/primary"), 400);
+  assert.equal(data(await request("/news.shop.co.za/verify")).destinations?.staging, "https://news.shop.co.za");
+  assert.equal(data(await request("/preview.vercel.app/primary")).destinations?.staging, "https://preview.vercel.app");
+  assert.equal(site.redirect, alias.name);
+  refused(await request("/preview.vercel.app", "DELETE"), 404);
+  assert.equal(data(await request("/news.shop.co.za", "DELETE")).destinations?.staging, "https://preview.vercel.app");
+  assert.deepEqual(writes, ["POST /v10/projects/prj_review/domains", "POST /v9/projects/prj_review/domains/news.shop.co.za/verify",
+    "PATCH /v9/projects/prj_review/domains/news.shop.co.za", "DELETE /v9/projects/prj_review/domains/news.shop.co.za"]);
+});
+
+test("the selected HTTP publish path requires a reviewed destination and isolates one draft from the queue", async t => {
+  const token = await setup(t);
+  fakeVercel(t);
+  process.env.VERCEL_DEPLOY_HOOK_URL = "https://api.vercel.com/v1/integrations/deploy/prj_1/test";
+  const version = data<SitePublishing>(await call(publishing, { token })).environments?.production?.version;
+  const collectionId = "article-categories";
+  const item = await createRecord(collectionId, { name: "New", slug: "selected-http" });
+  const [draft] = await setPublishStatus(collectionId, [item.id], "draft");
+  const other = await createRecord(collectionId, { name: "Other", slug: "queued-http" });
+  const [waiting] = await setPublishStatus(collectionId, [other.id], "queued_to_publish");
+  const reviewed = [{ collectionId, id: item.id, modifiedAt: draft.modifiedAt }];
+  const body = { target: "production", version, reviewed, scope: "selected" };
+  const post = (changes: object) => call<{ published: number }>(publish, { token, method: "POST", body: { ...body, ...changes } });
+  refused(await post({ scope: "wrong" }), 400, "validation");
+  refused(await post({ version: undefined }), 400, "validation");
+  refused(await post({ version: "old" }), 409, "conflict");
+  refused(await post({ scope: undefined }), 409, "conflict");
+  assert.deepEqual(data(await post({})), { published: 1 });
+  assert.equal((await getRecord(collectionId, item.id)).publishStatus, "published");
+  assert.deepEqual(await getRecord(collectionId, other.id), waiting);
+});
+
+test("managed hosting keeps its pinned branch, reviewed staging snapshot and custom production gate", async t => {
+  const previous = process.env;
+  process.env = {
+    NODE_ENV: "test", AGENCY_STORE: "memory", SOURCE_SHARED_CMS: "1",
+    AGENCY_SUPABASE_URL: "https://db.example.org", AGENCY_SUPABASE_SERVICE_ROLE_KEY: "fixture",
+    SOURCE_GITHUB_ORG: "Studio", SOURCE_VERCEL_TEAM_ID: "team_fixture", SOURCE_VERCEL_TOKEN: "fixture",
+    SOURCE_STAGING_KEY: "fixture-staging-master-key-for-tests"
+  };
+  const doc = sampleAgency();
+  const productionUrl = "https://cedar.vercel.app";
+  const stagingUrl = "https://cedar-staging.vercel.app";
+  doc.workspaces[0].sites.find(site => site.slug === "main")!.siteUrl = productionUrl;
+  doc.hosting = { "cedar-house/main": {
+    state: "ready", step: "complete", org: "Studio", team: "team_fixture", repo: "cedar", repoId: 42, visibility: "public",
+    productionId: "prj_live", stagingId: "prj_stage", productionUrl, stagingUrl
+  } };
+  setAgencyStoreForTests(new MemoryAgencyStore(doc));
+  setDataStoreForTests(new MemoryDataStore(() => cloneSeedCollections()));
+  t.after(() => {
+    setAgencyStoreForTests(undefined);
+    setDataStoreForTests(undefined);
+    process.env = previous;
+  });
+  const builds: { project: string; meta: object; gitSource: object }[] = [];
+  let branch = "main";
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit) => {
+    const { pathname, hostname, searchParams } = new URL(input);
+    assert.equal(hostname, "api.vercel.com");
+    assert.equal(searchParams.get("teamId"), "team_fixture");
+    if (pathname === "/v6/deployments") return Response.json({ deployments: [] });
+    if (pathname === "/v13/deployments" && init.method === "POST") {
+      builds.push(JSON.parse(String(init.body)));
+      return Response.json({ projectId: "prj_stage", id: "dpl_build" });
+    }
+    assert.equal(init.method, "GET");
+    const id = pathname.split("/")[3];
+    const name = id === "prj_stage" ? "cedar-staging" : "cedar";
+    if (pathname.endsWith("/domains")) return Response.json({ domains: [{ name: name + ".vercel.app", verified: true }] });
+    return Response.json({ id, name, accountId: "team_fixture", link: {
+      type: "github", org: "Studio", repo: "cedar", repoId: 42, productionBranch: branch
+    } });
+  });
+  await withWorkspace({ headers: { "x-workspace": "cedar-house", "x-site": "main" } }, true, async () => {
+    const settings = await getPublishing();
+    assert.equal(settings.prepareDeployment, true);
+    assert.equal(settings.scheduling, undefined);
+    assert.deepEqual(settings.destinations, { production: null, staging: stagingUrl });
+    const stage = settings.environments!.staging!;
+    assert.ok(stage.managed);
+    assert.equal(stage.branch, "main");
+    assert.equal(stage.repository, "Studio/cedar");
+    await assert.rejects(requireEnvironment("production"), { code: "destination_unavailable" });
+    await assert.rejects(setBranch("staging", "other", stage.version), { code: "validation" });
+    await assert.rejects(addDomain("test.example.com", "staging"), { code: "validation" });
+    await assert.rejects(domainAction("cedar.vercel.app", "primary"), { code: "not_found" });
+    const { git } = await requireEnvironment("staging", stage.version);
+    // Pre-version clients still review the full queue and rely on the managed binding.
+    assert.deepEqual(await requireEnvironment("staging"), { address: stagingUrl, git });
+    await assert.rejects(requireEnvironment("staging", "stale"), { code: "conflict" });
+    const build = await triggerDeploy("staging", git, "reviewed");
+    assert.equal(build.deploymentId, "dpl_build");
+    assert.equal(builds[0].project, "prj_stage");
+    assert.deepEqual(builds[0].gitSource, { type: "github", ref: "main", repoId: 42 });
+    assert.deepEqual(builds[0].meta, { sourceRevision: "reviewed" });
+    branch = "other";
+    await assert.rejects(requireEnvironment("staging", stage.version), { code: "destination_unavailable" });
+    await assert.rejects(triggerDeploy("staging", git, "reviewed"), { code: "hosting_unavailable" });
+    assert.equal(builds.length, 1);
+  });
 });

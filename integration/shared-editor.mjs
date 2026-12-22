@@ -10,6 +10,7 @@ import { connect } from "../tools/source-mcp/test-client.mjs";
 import { MemoryBlobStore } from "../src/services/cms/memory-store.ts";
 import { siteFileKey, siteBucket } from "../src/services/cms/site-buckets.ts";
 import { setBlobStoreForTests } from "../src/services/cms/resolve-store.ts";
+import { listRecordVersions, restoreRecordVersion } from "../src/services/cms/history.ts";
 import { createRecord, listCollections, listPublishedRecords, publishQueued, saveRecord, setPublishStatus } from "../src/services/cms/service.ts";
 import { withWorkspace } from "../src/services/workspaces.ts";
 
@@ -33,6 +34,8 @@ globalThis.fetch = async (url, init) => {
       return Response.json({ job: { id: "build-1" } });
     }
     assert.equal(init.headers.Authorization, "Bearer fixture-hosting");
+    if (target.pathname === "/v9/projects/prj_stage") return Response.json({ id: "prj_stage", name: "journal-stage" });
+    if (target.pathname === "/v9/projects/prj_fixture") return Response.json({ id: "prj_fixture", name: "journal" });
     if (target.pathname === "/v9/projects/prj_stage/domains") return Response.json({ domains: [{ name: "journal-stage.vercel.app", verified: true }] });
     if (target.pathname === "/v9/projects/prj_fixture/domains") return Response.json({ domains: [{ name: "journal.example.org", verified: true }] });
     if (target.pathname === "/v6/domains/journal.example.org/config") return Response.json({ misconfigured: false });
@@ -93,6 +96,7 @@ const edit = fn => run("journal", true, fn);
 const live = () => run("journal", false, () => listPublishedRecords(collection, {}));
 await assert.rejects(run("main", true, () => assert.fail("sibling access")), { status: 403 });
 const available = await edit(() => listCollections());
+assert.equal(available.find(c => c.id === "redirect-rules").versionHistory, false);
 assert.deepEqual(available.filter(c => !c.settingsView).map(c => [c.id, c.count]), [[collection, 0]]);
 await assert.rejects(edit(() => createRecord("authors", { name: "Unexpected" })), { code: "not_found" });
 await assert.rejects(run("journal", false, () => listPublishedRecords("articles", {})), { code: "not_found" });
@@ -102,7 +106,15 @@ const [queued] = await edit(() => setPublishStatus(collection, [draft.id], "queu
 const release = await edit(() => publishQueued(undefined, [{ collectionId: collection, id: queued.id, modifiedAt: queued.modifiedAt }]));
 assert.equal(release.published, 1);
 assert.equal((await live()).records[0].values.tickets, 42);
-await edit(() => saveRecord(collection, draft.id, { ...draft, publishStatus: "draft", values: { ...draft.values, tickets: 7 } }));
+const edited = await edit(() => saveRecord(collection, draft.id, { ...draft, publishStatus: "draft", values: { ...draft.values, tickets: 7 } }));
+const prior = await edit(() => listRecordVersions(collection, draft.id));
+assert.equal(prior.versions[0].values.tickets, 42);
+const recovered = await edit(() => restoreRecordVersion(collection, draft.id, prior.versions[0].id, edited.modifiedAt));
+assert.equal(recovered.values.tickets, 42);
+await assert.rejects(edit(() => restoreRecordVersion(collection, draft.id, prior.versions[0].id, edited.modifiedAt)), { code: "conflict" });
+await edit(() => saveRecord(collection, draft.id, { ...recovered, publishStatus: "draft", values: edited.values }, recovered.modifiedAt));
+assert.equal(JSON.stringify(await live()).includes("editHistory"), false);
+await assert.rejects(run("journal", false, () => listRecordVersions(collection, draft.id)), { status: 403 });
 assert.equal((await live()).records[0].values.tickets, 42);
 assert.equal(query("select records->0->'values'->>'tickets' from source_private.checkpoints where workspace='cedar-house' and site='journal'"), "42");
 console.log("Passed authenticated create, queue, publish, private re-edit and checkpoint");

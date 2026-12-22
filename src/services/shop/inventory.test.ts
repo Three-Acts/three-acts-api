@@ -18,7 +18,7 @@ const request = (quantity = 1, discountCode?: string) => quote({ lines: [{ slug:
 function setup(t: TestContext, products: CmsRecord[] = [one], codes: CmsRecord[] = []) {
   const env = process.env;
   process.env = { NODE_ENV: "test" };
-  setDataStoreForTests(new MemoryDataStore(() => ({ products, "discount-codes": codes })));
+  setDataStoreForTests(new MemoryDataStore(() => ({ products, "product-categories": seedCollections["product-categories"], "discount-codes": codes })));
   t.after(() => {
     setDataStoreForTests(undefined);
     process.env = env;

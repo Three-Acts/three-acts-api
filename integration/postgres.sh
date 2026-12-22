@@ -260,7 +260,13 @@ db fixture_courses --file=integration/finance-refunds.sql
 db fixture_courses --file=integration/simulated-checkout.sql
 db fixture_courses --file=integration/checkout-preference-postgres.sql
 db fixture_courses --file=integration/saved-carts.sql
+db fixture_courses --file=integration/record-versions.sql
+printf 'Verified version history, rollback, permissions and protected fields.\n'
+db fixture_courses --file=integration/article-publication-time.sql
+printf 'Verified article publication times across drafts and full and selected publication.\n'
 db fixture_courses --file=integration/atomic-publish.sql
 db fixture_courses --file=src/services/finance/recovery.test.sql
 printf 'Verified payment recovery leases and retry isolation.\n'
 db fixture_courses --file=integration/platform-safeguards.sql
+db fixture_courses --file=integration/scheduled-publish.sql
+printf 'Verified scheduling access, reservations, cancellation, atomic claims and timeouts.\n'

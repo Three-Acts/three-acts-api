@@ -1,22 +1,53 @@
 import { approvedImage, imageAliases, queueImage } from "./image-replacements.js";
 import { isDeepStrictEqual } from "node:util";
 import { createClient } from "@supabase/supabase-js";
-import { CmsError, type CmsCollection, type CmsRecord, type ListRecordsOptions, type PublishStatus } from "../../domains/cms-schema/index.js";
+import { CmsError, hasPublishWorkflow, type CmsCollection, type CmsRecord, type ListRecordsOptions, type PublishStatus } from "../../domains/cms-schema/index.js";
 import { ApiError } from "../http.js";
 import { requestScope, type Scope } from "../workspaces.js";
 import { RecordCollectionEngine, type StoredRecord } from "./collection-engine.js";
 import { siteCollectionRegistry } from "./site-registry.js";
+import type { RecordVersion, VersionQuery } from "./versions.js";
 import {
   markPublished, selectFileDeletions, type CmsDataStore, type FileDeletionQuery, type NewRecordRow,
   type PublicationQueues, type QueuedFileDeletion, type UpdateRecordOptions
 } from "./store.js";
 
+type SharedRecord = StoredRecord & { editHistory?: RecordVersion[] };
+
 type Snapshot = {
   generation: number;
   revision: string;
-  records: Record<string, StoredRecord[]>;
+  records: Record<string, SharedRecord[]>;
   deletions: QueuedFileDeletion[];
 };
+
+// Keep up to 20 changes per record and 2 MiB across this site. Leave room
+// for the current records and deletion queue under source_cms's 8 MiB cap.
+// PostgreSQL measures payload::text with spaces between properties. Include
+// whitespace in the estimate. Its transactional size check is final.
+function trimEditHistory(state: Snapshot) {
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value, null, 1));
+  let available = 8 * 1024 * 1024 - bytes(state.deletions);
+  const changes: { record: SharedRecord; version: RecordVersion }[] = [];
+  for (const rows of Object.values(state.records)) {
+    for (const record of rows) {
+      const { editHistory, ...content } = record;
+      available -= bytes(content);
+      if (editHistory) {
+        for (const version of editHistory.slice(0, 20)) changes.push({ record, version });
+        delete record.editHistory;
+      }
+    }
+  }
+  available = Math.min(available, 2 * 1024 * 1024);
+  changes.sort((a, b) => b.version.createdAt.localeCompare(a.version.createdAt));
+  for (const { record, version } of changes) {
+    const size = bytes(version) + 64;
+    if (size > available) continue;
+    available -= size;
+    (record.editHistory ??= []).push(version);
+  }
+}
 
 function conflict(): never {
   throw new CmsError("conflict", "The website changed during this operation. Refresh and try again.");
@@ -89,8 +120,8 @@ class SharedStore implements CmsDataStore {
     return (await rpc<{ snapshot: T | null }>("read_staging")).snapshot;
   }
 
-  private engine(state: Snapshot, collection: CmsCollection) {
-    return new RecordCollectionEngine(collection, state.records[collection.id] ??= [], undefined, id => state.records[id]);
+  private engine(state: Snapshot, collection: CmsCollection, history?: Map<string, RecordVersion[]>) {
+    return new RecordCollectionEngine(collection, state.records[collection.id] ??= [], undefined, id => state.records[id], history);
   }
 
   private mutate<T>(change: (state: Snapshot) => T, publish = false) {
@@ -99,6 +130,7 @@ class SharedStore implements CmsDataStore {
       const before = await this.read();
       const after = structuredClone(before);
       const result = change(after);
+      trimEditHistory(after);
       const remove: { collection: string; id: string }[] = [];
       const put: { collection: string; record: StoredRecord }[] = [];
       for (const [collection, rows] of Object.entries(after.records)) {
@@ -140,6 +172,13 @@ class SharedStore implements CmsDataStore {
   async getRecord(c: CmsCollection, id: string) {
     return this.engine(await this.read(), c).get(id);
   }
+  async listVersions(c: CmsCollection, id: string, query: VersionQuery) {
+    if (!this.actor) throw new ApiError(403, "forbidden", "Sign in to review changes.");
+    if (!hasPublishWorkflow(c)) throw new CmsError("not_found", "Version history is unavailable for this collection.");
+    const state = await this.read();
+    const versions = state.records[c.id]?.find(row => row.id === id)?.editHistory ?? [];
+    return this.engine(state, c, new Map([[id, versions]])).listVersions(id, query);
+  }
   async getSubmissionBrief(c: CmsCollection, id: string) {
     return this.engine(await this.read(), c).getSubmissionBrief(id);
   }
@@ -150,19 +189,22 @@ class SharedStore implements CmsDataStore {
     return this.edit(c, engine => engine.insert(rows));
   }
   updateRecord(c: CmsCollection, record: CmsRecord, expected?: string, options?: UpdateRecordOptions) {
-    if (c.id !== "media-library") return this.edit(c, engine => engine.update(record, expected, options?.liveValuesPatch));
     return this.mutate(state => {
-      const engine = this.engine(state, c);
-      const previous = engine.get(record.id);
-      const saved = engine.update(record, expected);
+      const previous = state.records[c.id]?.find(row => row.id === record.id);
+      const history = new Map([[record.id, previous?.editHistory ?? []]]);
+      const engine = this.engine(state, c, history);
+      const saved = engine.update(record, expected, options?.liveValuesPatch);
       if (!previous || !saved || saved === "conflict") return saved;
       const row = state.records[c.id].find(item => item.id === record.id)!;
-      queueImage(previous, row);
+      // Public redirect reads return the entire rule. Keep history only on
+      // editorial rows, whose public and checkpoint projections use liveValues.
+      if (hasPublishWorkflow(c)) row.editHistory = history.get(record.id);
+      if (c.id === "media-library") queueImage(previous, row);
       return engine.get(row.id);
     }).then(({ result }) => result);
   }
-  deleteRecord(c: CmsCollection, id: string) {
-    return this.edit(c, engine => engine.delete(id));
+  deleteRecord(c: CmsCollection, id: string, expectedModifiedAt?: string) {
+    return this.edit(c, engine => engine.delete(id, expectedModifiedAt));
   }
   setPublishStatus(c: CmsCollection, ids: string[], status: PublishStatus) {
     return this.edit(c, engine => engine.setPublishStatus(ids, status));
@@ -170,23 +212,33 @@ class SharedStore implements CmsDataStore {
   async publishQueued(): Promise<number> {
     throw new CmsError("validation", "Review the queue before publishing.");
   }
-  async publishReviewed(queues: PublicationQueues) {
+  publishReviewed(queues: PublicationQueues, liveRevision?: string) {
+    return this.publish(queues, liveRevision, false);
+  }
+  publishSelected(_collections: CmsCollection[], queues: PublicationQueues, liveRevision?: string) {
+    return this.publish(queues, liveRevision, true);
+  }
+  private async publish(queues: PublicationQueues, liveRevision: string | undefined, selected: boolean) {
     const registry = siteCollectionRegistry();
     const { result, revision } = await this.mutate(state => {
-      let published = 0;
-      for (const [table, expected] of Object.entries(queues)) {
+      if (liveRevision !== undefined && state.revision !== liveRevision) conflict();
+      let media: Set<string> | undefined;
+      const engines = Object.entries(queues).map(([table, expected]) => {
         const c = registry.find(item => item.tableName === table);
-        if (!c) conflict();
+        if (!c || (!hasPublishWorkflow(c) && c.id !== "media-library")) conflict();
         const engine = this.engine(state, c);
-        const actual = engine.list({ publishStatus: "queued_to_publish" }).records;
-        const reviewed = new Map(expected.map(row => [row.id, row.modifiedAt]));
-        if (actual.length !== expected.length || actual.some(row => reviewed.get(row.id) !== row.modifiedAt)) conflict();
-        published += engine.publishQueued();
-        if (c.id === "media-library" && actual.length) {
-          const ids = new Set(actual.map(row => row.id));
-          for (const row of state.records[c.id]) {
-            if (ids.has(row.id)) row.liveValues = approvedImage(row.values);
-          }
+        if (!selected) {
+          const actual = new Set(state.records[c.id].filter(row => row.publishStatus === "queued_to_publish").map(row => row.id));
+          if (actual.size !== expected.length || expected.some(({ id }) => !actual.has(id))) conflict();
+        }
+        if (c.id === "media-library" && expected.length) media = new Set(expected.map(row => row.id));
+        return engine;
+      });
+      const { published } = RecordCollectionEngine.publishSelected(engines, queues);
+      if (selected && !published) conflict();
+      if (media) {
+        for (const row of state.records["media-library"]) {
+          if (media.has(row.id)) row.liveValues = approvedImage(row.values);
         }
       }
       return published;

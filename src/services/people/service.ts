@@ -58,8 +58,8 @@ async function customerFor(identity: Identity): Promise<CmsRecord | null> {
   }
 }
 
-async function requireIdentity(personId: string): Promise<Identity> {
-  const identity = await getIdentityStore().findById(personId);
+async function requireIdentity(personId: string, includeAccessHistory = false): Promise<Identity> {
+  const identity = await getIdentityStore().findById(personId, includeAccessHistory);
   if (!identity) throw new CmsError("not_found", "This person no longer has an account.");
   return identity;
 }
@@ -71,8 +71,12 @@ export async function listPeople(): Promise<SitePerson[]> {
 }
 
 export async function getPerson(personId: string): Promise<SitePerson> {
-  const identity = await requireIdentity(personId);
-  return toSitePerson(identity, await customerFor(identity));
+  const identity = await requireIdentity(personId, true);
+  const changes = identity.accessHistory ?? (identity.disabledAt ? [{ changedAt: identity.disabledAt, disabled: true }] : []);
+  return {
+    ...toSitePerson(identity, await customerFor(identity)),
+    accessHistory: changes.map(({ changedAt, disabled }) => ({ changedAt, disabled }))
+  };
 }
 
 /** Removes the account. The customer record, its orders and any submissions stay. */

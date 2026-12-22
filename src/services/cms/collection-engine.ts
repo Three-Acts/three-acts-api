@@ -1,10 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { validateRouteChanges } from "../../domains/cms-schema/redirects.js";
 import { currentSite } from "../workspaces.js";
-import { hasPublishWorkflow, resolveSavedStatus, validateUniqueFieldValues } from "../../domains/cms-schema/index.js";
+import { CmsError, hasPublishWorkflow, resolveSavedStatus, sameRecordValues, validateUniqueFieldValues } from "../../domains/cms-schema/index.js";
 import type { CmsCollection, CmsRecord, CmsRecordValue, ListRecordsOptions, ListRecordsResult, PublishStatus } from "../../domains/cms-schema/index.js";
-import { publicSnapshot, type NewRecordRow } from "./store.js";
 import { pageArticles } from "./article-page.js";
+import { articlePublicationTime, publicSnapshot, type NewRecordRow, type PublicationQueues } from "./store.js";
+import { supportsVersions, versionValues, type RecordVersion, type VersionQuery } from "./versions.js";
+
+/** Two writes in one clock tick must still produce distinct optimistic versions. */
+function nextModifiedAt(record: CmsRecord): string {
+  const previous = Date.parse(record.modifiedAt);
+  return new Date(Math.max(Date.now(), Number.isFinite(previous) ? previous + 1 : 0)).toISOString();
+}
 
 /** Field types whose values are matched against a free-text search term. */
 const SEARCHABLE_FIELD_TYPES = new Set(["text", "textarea", "slug"]);
@@ -14,10 +21,10 @@ const LIVE_STATUSES = new Set<PublishStatus>(["published", "draft", "queued_to_p
 
 export type StoredRecord = CmsRecord & { briefData?: string };
 
+/** Never copy private storage metadata (submission bytes or edit history) into a CMS response. */
 export function cloneRecord(record: StoredRecord): CmsRecord {
-  const copy = { ...record, values: { ...record.values }, liveValues: record.liveValues ? { ...record.liveValues } : null };
-  delete copy.briefData;
-  return copy;
+  const { id, createdAt, modifiedAt, publishStatus, values, liveValues } = record;
+  return { id, createdAt, modifiedAt, publishStatus, values: { ...values }, liveValues: liveValues ? { ...liveValues } : null };
 }
 
 function getSortValue(record: CmsRecord, key: string): CmsRecordValue {
@@ -62,8 +69,16 @@ export class RecordCollectionEngine {
     private readonly collection: CmsCollection,
     private readonly records: StoredRecord[],
     private readonly onChange?: () => void,
-    private readonly relatedRows?: (id: string) => CmsRecord[] | undefined
-  ) {}
+    private readonly relatedRows?: (id: string) => CmsRecord[] | undefined,
+    private readonly history = new Map<string, RecordVersion[]>(),
+    private readonly publicationTimes = new Map<string, string>()
+  ) {
+    if (collection.id === "articles") {
+      for (const row of records) {
+        if (row.liveValues && !publicationTimes.has(row.id)) publicationTimes.set(row.id, articlePublicationTime(row));
+      }
+    }
+  }
 
   /** Recheck at the mutation itself, after any concurrent asynchronous preflights. */
   private checkRoutes(candidates: CmsRecord[]) {
@@ -92,7 +107,10 @@ export class RecordCollectionEngine {
     }
     const live = this.records
       .filter((record) => LIVE_STATUSES.has(record.publishStatus) && record.liveValues)
-      .map((record) => publicSnapshot(this.collection, record));
+      .map((record) => ({
+        ...publicSnapshot(this.collection, record),
+        modifiedAt: this.publicationTimes.get(record.id) ?? record.modifiedAt
+      }));
     return this.query(live, {
       ...options, publishStatus: undefined, sort: options.sort ?? { key: "createdAt", direction: "desc" }
     });
@@ -150,7 +168,7 @@ export class RecordCollectionEngine {
     if (!row) return null;
     if (row.values.unread === "yes") {
       row.values = { ...row.values, unread: "" };
-      row.modifiedAt = new Date().toISOString();
+      row.modifiedAt = nextModifiedAt(row);
       this.onChange?.();
     }
     return cloneRecord(row);
@@ -162,6 +180,14 @@ export class RecordCollectionEngine {
     const name = row?.values.briefName;
     return row?.values.form === "inquiry" && row.briefData && typeof name === "string" && name
       ? { name, data: row.briefData } : null;
+  }
+
+  listVersions(recordId: string, query: VersionQuery): RecordVersion[] {
+    const versions = this.history.get(recordId) ?? [];
+    const selected = "versionId" in query
+      ? versions.filter(version => version.id === query.versionId)
+      : versions.slice(query.offset, query.offset + query.limit);
+    return selected.map(version => ({ ...version, values: { ...version.values } }));
   }
 
   insert(rows: NewRecordRow[]): CmsRecord[] {
@@ -181,6 +207,13 @@ export class RecordCollectionEngine {
     if (rows.some((row) => row.id && this.records.some(({ id }) => id === row.id))) throw new Error("Duplicate record ID.");
     validateUniqueFieldValues(this.collection, inserted, this.records);
     this.checkRoutes(inserted);
+    if (this.collection.id === "articles") {
+      for (const record of inserted) {
+        if (record.publishStatus !== "published") continue;
+        record.liveValues = { ...record.values };
+        this.publicationTimes.set(record.id, now);
+      }
+    }
     this.records.unshift(...inserted);
     this.onChange?.();
     return inserted.map(cloneRecord);
@@ -198,12 +231,6 @@ export class RecordCollectionEngine {
     }
 
     const stored = this.records[index];
-    // Profile or product edits can race a simulated checkout within one clock tick.
-    // Keep their optimistic revisions distinct even in the local stores.
-    const previous = Date.parse(stored.modifiedAt);
-    const modifiedAt = (this.collection.id === "customers" || this.collection.id === "products" || this.collection.id === "media-library") && Number.isFinite(previous)
-      ? new Date(Math.max(Date.now(), previous + 1))
-      : new Date();
     // A live patch (site-driven stock changes) lands in the snapshot too, so
     // the publish model below compares against the patched snapshot and a
     // published record whose only change is that patch stays published.
@@ -212,11 +239,20 @@ export class RecordCollectionEngine {
       ...cloneRecord(record),
       ...(stored.briefData && { briefData: stored.briefData }),
       ...this.resolveSnapshot(base, record),
-      modifiedAt: modifiedAt.toISOString()
+      modifiedAt: nextModifiedAt(stored)
     };
     validateUniqueFieldValues(this.collection, [updated], this.records);
     this.checkRoutes([updated]);
+    if (supportsVersions(this.collection)) {
+      const values = versionValues(this.collection, stored.values, "capture");
+      if (!sameRecordValues(values, versionValues(this.collection, updated.values, "capture"))) {
+        const versions = this.history.get(stored.id) ?? [];
+        versions.unshift({ id: randomUUID(), createdAt: stored.modifiedAt, values });
+        this.history.set(stored.id, versions);
+      }
+    }
     this.records[index] = updated;
+    if (!updated.liveValues) this.publicationTimes.delete(record.id);
     this.onChange?.();
     return cloneRecord(updated);
   }
@@ -226,14 +262,46 @@ export class RecordCollectionEngine {
     return resolveSavedStatus(this.collection, stored, next.publishStatus, next.values);
   }
 
-  delete(recordId: string): boolean {
+  delete(recordId: string, expectedModifiedAt?: string): boolean {
     const index = this.records.findIndex((item) => item.id === recordId);
     if (index < 0) {
       return false;
     }
+    if (expectedModifiedAt !== undefined && this.records[index].modifiedAt !== expectedModifiedAt) {
+      throw new CmsError("conflict", "This record changed while it was being checked. Reload and try again.");
+    }
     this.records.splice(index, 1);
+    this.history.delete(recordId);
+    this.publicationTimes.delete(recordId);
     this.onChange?.();
     return true;
+  }
+
+  private promote(record: CmsRecord) {
+    record.publishStatus = "published";
+    record.liveValues = { ...record.values };
+    record.modifiedAt = nextModifiedAt(record);
+    if (this.collection.id === "articles") this.publicationTimes.set(record.id, record.modifiedAt);
+  }
+
+  /** Recheck every reviewed version before changing any local collection.
+   * No asynchronous work can interleave validation and promotion. */
+  static publishSelected(engines: RecordCollectionEngine[], queues: PublicationQueues) {
+    const selected: { engine: RecordCollectionEngine; row: CmsRecord }[] = [];
+    for (const engine of engines) {
+      const queue = queues[engine.collection.tableName];
+      const expected = new Map(queue.map(row => [row.id, row.modifiedAt]));
+      if (queue.length !== expected.size) throw new CmsError("validation", "Review each selected item only once.");
+      for (const row of engine.records) {
+        if (expected.get(row.id) !== row.modifiedAt || !["draft", "queued_to_publish"].includes(row.publishStatus)) continue;
+        expected.delete(row.id);
+        selected.push({ engine, row });
+      }
+      if (expected.size) throw new CmsError("conflict", "Selected content changed. Review the items again.");
+    }
+    for (const { engine, row } of selected) engine.promote(row);
+    for (const engine of engines) engine.onChange?.();
+    return { published: selected.length };
   }
 
   publishQueued(selection?: ReadonlySet<string>): number {
@@ -241,9 +309,7 @@ export class RecordCollectionEngine {
 
     for (const record of this.records) {
       if (record.publishStatus === "queued_to_publish" && (!selection || selection.has(record.id))) {
-        record.publishStatus = "published";
-        record.liveValues = { ...record.values };
-        record.modifiedAt = new Date().toISOString();
+        this.promote(record);
         count += 1;
       }
     }
@@ -260,7 +326,6 @@ export class RecordCollectionEngine {
       const ids = new Set(recordIds);
       this.checkRoutes(this.records.filter(({ id }) => ids.has(id)).map((row) => ({ ...row, publishStatus: status })));
     }
-    const now = new Date().toISOString();
     const updated: CmsRecord[] = [];
 
     for (const id of recordIds) {
@@ -271,8 +336,9 @@ export class RecordCollectionEngine {
       record.publishStatus = status;
       if (status === "not_published") {
         record.liveValues = null;
+        this.publicationTimes.delete(id);
       }
-      record.modifiedAt = now;
+      record.modifiedAt = nextModifiedAt(record);
       updated.push(cloneRecord(record));
     }
 

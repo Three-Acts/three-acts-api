@@ -9,10 +9,6 @@ import type { SiteDeployState, SiteDnsRecord, SiteDomainStatus, SiteStagingStatu
 /** A new domain reads as "Waiting for DNS" this long before it reads as invalid. */
 export const DOMAIN_PENDING_MS = 60 * 60 * 1000;
 
-/** Vercel's defaults when its domain config doesn't recommend a value. */
-export const VERCEL_APEX_IP = "76.76.21.21";
-export const VERCEL_CNAME = "cname.vercel-dns.com";
-
 const LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
 
 /**
@@ -32,7 +28,7 @@ export function normalizeDomainName(input: string): string {
     throw new CmsError("validation", `“${input.trim()}” isn’t a domain. Enter one like example.com.`);
   }
   if (host.endsWith(".vercel.app")) {
-    throw new CmsError("validation", "Vercel addresses are the staging address. Add a domain you own instead.");
+    throw new CmsError("validation", "Vercel provides that address. Add a domain you own instead.");
   }
   return host;
 }
@@ -51,7 +47,7 @@ export type DomainDnsInput = {
   misconfigured: boolean;
   /** Ownership checks Vercel asks for, usually a TXT record on `_vercel`. */
   verification?: Array<{ type: string; domain: string; value: string }>;
-  recommendedIp?: string;
+  recommendedIps?: readonly string[];
   recommendedCname?: string;
 };
 
@@ -62,11 +58,13 @@ export type DomainDnsInput = {
 export function dnsRecords(domain: DomainDnsInput): SiteDnsRecord[] {
   const records: SiteDnsRecord[] = [];
   if (domain.misconfigured) {
-    records.push(
-      domain.name === domain.apexName
-        ? { type: "A", name: "@", value: domain.recommendedIp ?? VERCEL_APEX_IP }
-        : { type: "CNAME", name: relativeName(domain.name, domain.apexName), value: (domain.recommendedCname ?? VERCEL_CNAME).replace(/\.$/, "") }
-    );
+    if (domain.name === domain.apexName) {
+      for (const value of new Set(domain.recommendedIps)) {
+        if (value) records.push({ type: "A", name: "@", value });
+      }
+    } else if (domain.recommendedCname) {
+      records.push({ type: "CNAME", name: relativeName(domain.name, domain.apexName), value: domain.recommendedCname.replace(/\.$/, "") });
+    }
   }
   if (!domain.verified) {
     for (const check of domain.verification ?? []) {
@@ -101,10 +99,9 @@ export function primaryDomain(domains: readonly DomainLink[]): string | null {
  * redirecting, and the old primary and everything that redirected to it now
  * redirect to `name`. Domains serving on their own are left alone.
  */
-export function primaryChanges(domains: readonly DomainLink[], name: string): Array<{ name: string; redirect: string | null }> {
+export function primaryChanges(domains: readonly DomainLink[], name: string, current = primaryDomain(domains)): Array<{ name: string; redirect: string | null }> {
   const target = domains.find((domain) => domain.name === name);
   if (!target) throw new CmsError("not_found", `${name} isn’t one of this site’s domains.`);
-  const current = primaryDomain(domains);
   if (current === name) return [];
   // In this order, every step leaves no loop or chain, so a failure part-way
   // leaves a working setup: the target serves first, then the domains that

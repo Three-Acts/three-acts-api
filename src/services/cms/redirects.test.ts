@@ -9,12 +9,14 @@ import { collectionRegistry } from "../../domains/cms-schema/index.js";
 import { seedRecord } from "../../domains/cms-schema/seed/index.js";
 import { MemoryDataStore } from "./memory-store.js";
 import { FileDataStore } from "./file-store.js";
+import { createSlugRedirect, liveRedirects } from "./redirects.js";
 import { setDataStoreForTests } from "./resolve-store.js";
 import { createRecord, getRecord, importRecords, importUpdates, listPublishedRecords, listRecords, publishQueued, saveRecord, setPublishStatus, validatedQueue } from "./service.js";
 import { SupabaseDataStore } from "./supabase-store.js";
 
 const redirects = "redirect-rules";
 const rule = (sourcePath: string, targetUrl: string): RedirectRule => ({ sourcePath, targetUrl, statusCode: 301, permanent: true });
+const authors = [seedRecord({ id: "editor", createdAt: "2026-10-01T00:00:00Z", values: { name: "Editor", slug: "editor" } })];
 const article = (slug: string) => seedRecord({
   id: slug, createdAt: "2026-10-01T00:00:00Z",
   values: { title: "Moving " + slug, slug, body: "Content", excerpt: "Example", author: "editor", coverImage: "https://images.example/a.jpg", publishedAt: "2026-10-02T00:00:00Z" }
@@ -51,7 +53,7 @@ test("concurrent opposite edges cannot both commit, and a late conflicting CSV r
 });
 
 test("an opted-in rename is reviewed, cancelled, retried, published twice, then renamed back without a cycle", async (t) => {
-  setDataStoreForTests(new MemoryDataStore(() => ({ articles: [article("a"), article("other")] })));
+  setDataStoreForTests(new MemoryDataStore(() => ({ authors, articles: [article("a"), article("other")] })));
   t.after(() => setDataStoreForTests(undefined));
   async function rename(slug: string, previousSlugs: string[]) {
     const record = await getRecord("articles", "a");
@@ -71,6 +73,7 @@ test("an opted-in rename is reviewed, cancelled, retried, published twice, then 
   await rename("b", []);
   assert.equal((await getRecord("articles", "a")).values.previousSlugs, "");
   const move = await rename("b", ["a"]);
+  await assert.rejects(createSlugRedirect("articles", "a", { liveSlug: "a", slug: "b" }), /already redirects/);
   await assert.rejects(publishQueued("articles", [{ collectionId: "articles", id: "a", modifiedAt: "stale" }]), { code: "conflict" });
   assert.equal((await live()).slug, "a");
   await publishQueued("articles", [{ collectionId: "articles", id: "a", modifiedAt: move.modifiedAt }]);
@@ -95,7 +98,7 @@ test("after restart a saved alias still blocks a conflicting edit and is never i
     setDataStoreForTests(undefined);
     await rm(dir, { recursive: true, force: true });
   });
-  setDataStoreForTests(new FileDataStore({ dir, seedIfMissing: true, loadSeed: () => ({ articles: [article("notes")] }) }));
+  setDataStoreForTests(new FileDataStore({ dir, seedIfMissing: true, loadSeed: () => ({ authors, articles: [article("notes")] }) }));
   const record = await getRecord("articles", "notes");
   const values = { ...record.values, slug: "journal", previousSlugs: '["notes"]' };
   await saveRecord("articles", "notes", { ...record, publishStatus: "queued_to_publish", values });
@@ -144,4 +147,18 @@ test("Supabase sends the revision read before both graph inputs and surfaces a s
     { values: { sourcePath: "old", targetUrl: "/new" }, publishStatus: "not_published" }
   ]), { code: "conflict" });
   assert.deepEqual(calls, ["/rest/v1/cms_publication", "/rest/v1/articles", "/rest/v1/redirect_rules", "/rest/v1/redirect_rules"]);
+});
+
+test("a pending article link leaves the original page live until the exact article is approved", async (t) => {
+  const item = article("post");
+  setDataStoreForTests(new MemoryDataStore(() => ({ authors, articles: [item] })));
+  t.after(() => setDataStoreForTests(undefined));
+  const draft = await saveRecord("articles", item.id, {
+    ...item, publishStatus: "draft", values: { ...item.values, slug: "renamed" }
+  });
+  await createSlugRedirect("articles", item.id, { liveSlug: "post", slug: "renamed" });
+  assert.deepEqual(await liveRedirects(), []);
+  await assert.rejects(createRecord(redirects, { sourcePath: "blog/post/", targetUrl: "/contact" }), /would hide/);
+  await publishQueued(undefined, [{ collectionId: "articles", id: item.id, modifiedAt: draft.modifiedAt }], "selected");
+  assert.deepEqual(await liveRedirects(), [rule("blog/post", "/blog/renamed")]);
 });

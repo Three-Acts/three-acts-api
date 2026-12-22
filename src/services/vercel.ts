@@ -15,6 +15,7 @@ import { deployGit } from "./agency/providers.js";
  * un-provisioned previews degrade gracefully instead of erroring.
  */
 
+import type { ProjectGit } from "./publishing/git.js";
 import type { PublishTarget } from "../domains/cms-schema/index.js";
 import { ApiError } from "./http.js";
 import { managedHosting, workspaceEnv, workspacesEnabled } from "./workspaces.js";
@@ -33,6 +34,7 @@ export type DeploymentState =
 export type DeployTriggerResult = {
   triggered: boolean;
   state: DeploymentState;
+  deploymentId?: string;
   jobId?: string;
   baselineDeploymentId?: string;
   triggeredAt: string;
@@ -111,7 +113,7 @@ export async function vercelRequest<T>(path: string, init: { method?: string; pa
   let response: Response;
   try {
     response = await fetch(buildUrl(path, init.params ?? {}), {
-      method: init.method ?? "GET",
+      method: init.method ?? "GET", redirect: "error",
       signal: AbortSignal.timeout(5000),
       headers: { ...authHeaders(), ...(init.body === undefined ? {} : { "Content-Type": "application/json" }) },
       body: init.body === undefined ? undefined : JSON.stringify(init.body)
@@ -176,15 +178,33 @@ async function fetchLatestProductionDeploymentId(projectId: string): Promise<str
   }
 }
 
-export async function triggerDeploy(target?: PublishTarget, revision?: string): Promise<DeployTriggerResult> {
-  const hookUrl = hookFor(target);
+/** A deploy hook is pinned to its original ref. Deploy the actual project branch instead. */
+export async function triggerDeploy(target?: PublishTarget, git?: ProjectGit | null, revision?: string): Promise<DeployTriggerResult> {
   const triggeredAt = new Date().toISOString();
-
   const host = managedHosting();
-  if (host?.state === "ready" && target) {
-    const jobId = await deployGit(host, target === "staging", revision);
-    return { triggered: true, state: "pending", jobId, triggeredAt };
+  if (host) {
+    if (host.state !== "ready" || !target) throw new ApiError(409, "destination_unavailable", "Check the managed website connection.");
+    // Managed builds recheck the pinned repository and include the reviewed staging revision.
+    const deploymentId = await deployGit(host, target === "staging", revision);
+    return { triggered: true, state: "pending", deploymentId, jobId: deploymentId, triggeredAt };
   }
+  if (git) {
+    const project = vercelProject(target);
+    if (!project) throw new ApiError(409, "destination_unavailable", "Check the Vercel connection.");
+    const [org, repo] = git.repository.split("/");
+    const deployment = await vercelRequest<{ id?: string }>("/v13/deployments", {
+      method: "POST", params: { forceNew: "1" },
+      body: {
+        project: project.projectId, name: git.name, target: "production",
+        gitSource: { type: "github", ref: git.branch, ...(git.repoId ? { repoId: git.repoId } : { org, repo }) }
+      }
+    }).catch(() => null);
+    if (!deployment?.id || !DEPLOYMENT_ID_PATTERN.test(deployment.id)) {
+      throw new ApiError(502, "deploy_unconfirmed", "Check Vercel before retrying. The build may have started.");
+    }
+    return { triggered: true, deploymentId: deployment.id, state: "pending", triggeredAt };
+  }
+  const hookUrl = hookFor(target);
   if (!hookUrl) {
     return {
       triggered: false,

@@ -205,12 +205,23 @@ describe("toSiteSettings", () => {
     const record = live(seed["site-settings"][0]!);
     assert.deepEqual(toSiteSettings(record).analytics, { provider: "ga4", id: "G-7Q2K4M1XPL", waitForConsent: true });
     assert.equal(toSiteSettings({ ...record, values: { ...record.values, analyticsProvider: "none" } }).analytics, null);
+    assert.equal(toSiteSettings({ ...record, values: { ...record.values, analyticsPaused: true } }).analytics, null);
     assert.equal(toSiteSettings({ ...record, values: { ...record.values, analyticsId: " " } }).analytics, null);
     assert.equal(toSiteSettings({ ...record, values: { ...record.values, analyticsId: "UA-12345-1" } }).analytics, null);
     assert.deepEqual(
       toSiteSettings({ ...record, values: { ...record.values, analyticsProvider: "plausible", analyticsId: "https://Example.com/" } }).analytics,
       { provider: "plausible", id: "example.com", waitForConsent: true }
     );
+  });
+
+  it("keeps crawler choices separate and accepts snapshots from before the new fields", () => {
+    const record = live(seed["site-settings"][0]!);
+    const restricted = toSiteSettings(withValues(record, { blockAiTraining: true, hideLlmsTxt: true }));
+    assert.equal(restricted.blockAiTraining, true);
+    assert.equal(restricted.blockAiSearch, false);
+    assert.equal(restricted.hideLlmsTxt, true);
+    const legacy = toSiteSettings({ ...record, values: { allowIndexing: true } });
+    assert.equal(legacy.hideLlmsTxt, false);
   });
 
   it("returns an empty schemaMarkup array on blank or invalid JSON", () => {

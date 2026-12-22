@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildRevision, inspectPublication, publicationFeatureDigest, verificationOrigin, verifiedLiveSince } from "./revision.js";
+import { buildRevision, deploymentRevision, inspectPublication, publicationFeatureDigest, verificationOrigin, verifiedLiveSince } from "./revision.js";
 import { getLiveDeploymentCreatedAt, getDeploymentStatus } from "../vercel.js";
 
 const marker = {
@@ -18,12 +18,12 @@ test("a canonical-only change requires rebuilding without declaring a failed dep
   t.after(() => { process.env = previous; });
   const current = { ...marker, canonicalOrigin: "https://shop.example" };
   const stale = { ...marker, canonicalOrigin: "https://old.example" };
-  const check = (served: unknown) => inspectPublication(id, buildRevision(current), async () => current, async () => when, async () => served);
+  const check = (served: unknown) => inspectPublication(id, buildRevision(current), { read: async () => current, live: async () => when, fetchMarker: async () => served });
   assert.notEqual(buildRevision(stale), buildRevision(current));
   assert.deepEqual(await check(stale), { rebuildCanonical: current.canonicalOrigin });
   assert.deepEqual(await check(marker), { rebuildCanonical: current.canonicalOrigin });
   assert.equal(await check({ ...stale, revision: "different" }), undefined);
-  assert.equal(await verifiedLiveSince(id, buildRevision(current), async () => current, async () => when, async () => stale), undefined);
+  assert.equal(await verifiedLiveSince(id, buildRevision(current), { read: async () => current, live: async () => when, fetchMarker: async () => stale }), undefined);
   assert.deepEqual(await check(current), { since: when });
   assert.deepEqual(await check({ ...current, homepageSource: "launch" }), { since: when, homepageSource: "launch" });
   assert.deepEqual(await check({ ...current, homepageSource: "unknown" }), { since: when });
@@ -52,7 +52,7 @@ test("a ready build confirms only the requested live site, publication and share
   });
   const read = async () => marker;
   const live = async () => when;
-  const check = (data: unknown) => verifiedLiveSince(id, expected, read, live, async () => data);
+  const check = (data: unknown) => verifiedLiveSince(id, expected, { read, live, fetchMarker: async () => data });
   assert.equal(await check(marker), when);
   assert.equal(await check({ ...marker, featureDigest: undefined }), undefined);
   assert.equal(await check({ ...marker, featureDigest: publicationFeatureDigest([]) }), undefined);
@@ -60,10 +60,10 @@ test("a ready build confirms only the requested live site, publication and share
   assert.equal(await check({ ...marker, revision: "changed" }), undefined);
   assert.equal(await check({ ...marker, sharedContent: { ...marker.sharedContent, revision: "changed" } }), undefined);
   assert.equal(await check({ ...marker, sharedContent: undefined }), undefined);
-  assert.equal(await verifiedLiveSince(id, expected, read, async () => undefined, read), undefined);
-  assert.equal(await verifiedLiveSince(id, expected, async () => ({ ...marker, revision: "superseded" }), live, read), undefined);
-  assert.equal(await verifiedLiveSince(id, expected, read, live, async () => { throw new Error("offline"); }), undefined);
-  assert.equal(await verifiedLiveSince(id, undefined, read, live, read), undefined);
+  assert.equal(await verifiedLiveSince(id, expected, { read, live: async () => undefined, fetchMarker: read }), undefined);
+  assert.equal(await verifiedLiveSince(id, expected, { read: async () => ({ ...marker, revision: "superseded" }), live, fetchMarker: read }), undefined);
+  assert.equal(await verifiedLiveSince(id, expected, { read, live, fetchMarker: async () => { throw new Error("offline"); } }), undefined);
+  assert.equal(await verifiedLiveSince(id, undefined, { read, live, fetchMarker: read }), undefined);
 });
 
 test("overlapping builds and partially switched live aliases cannot confirm the reviewed deployment", async (t) => {
@@ -86,4 +86,23 @@ test("overlapping builds and partially switched live aliases cannot confirm the 
   other = id;
   assert.equal(await getLiveDeploymentCreatedAt({ ...query, host: "another.example" }), undefined);
   assert.equal(await getLiveDeploymentCreatedAt(query), when);
+});
+
+test("a rebuilt site accepts the current CMS revision or prepared deployment token and rejects both when stale", async t => {
+  const previous = process.env;
+  process.env = { SUPABASE_URL: "https://db.example.org", SUPABASE_SERVICE_ROLE_KEY: "fixture" };
+  t.after(() => { process.env = previous; });
+  let revision = marker.revision;
+  t.mock.method(globalThis, "fetch", async (input: string | URL) => {
+    assert.equal(new URL(input).pathname, "/rest/v1/cms_publication");
+    return Response.json({ revision });
+  });
+  const address = "https://site.example";
+  const prepared = await deploymentRevision(undefined, address);
+  assert.match(prepared, /^[0-9a-f]{64}$/);
+  assert.equal(await deploymentRevision(marker.revision, address), prepared);
+  assert.equal(await deploymentRevision(prepared, address), prepared);
+  revision = marker.sharedContent.revision;
+  await assert.rejects(deploymentRevision(prepared, address), { code: "publication_changed" });
+  await assert.rejects(deploymentRevision(marker.revision, address), { code: "publication_changed" });
 });

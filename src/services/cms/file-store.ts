@@ -1,11 +1,12 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { collectionRegistry } from "../../domains/cms-schema/registry.js";
-import type { CmsCollection, CmsRecord, ListRecordsOptions, ListRecordsResult, PublishStatus } from "../../domains/cms-schema/index.js";
+import { CmsError, type CmsCollection, type CmsRecord, type ListRecordsOptions, type ListRecordsResult, type PublishStatus } from "../../domains/cms-schema/index.js";
 import type { SeedCollections } from "../../domains/cms-schema/seed/index.js";
 import { cloneRecord, RecordCollectionEngine } from "./collection-engine.js";
-import { cmsBuckets, markPublished, selectFileDeletions, type CmsBlobStore, type CmsDataStore, type FileDeletionQuery, type NewRecordRow, type QueuedFileDeletion, type StoredBlob, type UpdateRecordOptions } from "./store.js";
+import type { RecordVersion, VersionQuery } from "./versions.js";
+import { cmsBuckets, markPublished, selectFileDeletions, type CmsBlobStore, type CmsDataStore, type FileDeletionQuery, type NewRecordRow, type PublicationQueues, type QueuedFileDeletion, type StoredBlob, type UpdateRecordOptions } from "./store.js";
 
 /** Directory holding the API package.json, resolved from this module's own location (not `process.cwd()`). */
 function resolvePackageDir(): string {
@@ -27,12 +28,17 @@ function isProduction(): boolean {
 type CollectionState = {
   records: CmsRecord[];
   engine: RecordCollectionEngine;
+  metadata: CollectionMetadata;
 };
 
 type StoredFile = {
   collectionId: string;
   records: CmsRecord[];
+  history?: Record<string, RecordVersion[]>;
+  publicationTimes?: Record<string, string>;
 };
+
+type CollectionMetadata = { history: Map<string, RecordVersion[]>; publicationTimes: Map<string, string> };
 
 function isEnoent(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && (error as NodeJS.ErrnoException).code === "ENOENT");
@@ -86,6 +92,7 @@ export class FileDataStore implements CmsDataStore {
 
   private async readOrSeed(collection: CmsCollection): Promise<CollectionState> {
     let records: CmsRecord[] | undefined;
+    const metadata: CollectionMetadata = { history: new Map(), publicationTimes: new Map() };
     let justSeeded = false;
 
     // A process may have stopped after staging a private file but before rename.
@@ -100,6 +107,8 @@ export class FileDataStore implements CmsDataStore {
       // Retain private bytes for the protected read path when restoring the local store.
       const rows = Array.isArray(parsed.records) ? parsed.records : [];
       records = collection.id === "form-submissions" ? rows : rows.map(cloneRecord);
+      metadata.history = new Map(Object.entries(parsed.history ?? {}));
+      if (collection.id === "articles") metadata.publicationTimes = new Map(Object.entries(parsed.publicationTimes ?? {}));
     } catch (error) {
       if (!isEnoent(error)) {
         throw error;
@@ -119,9 +128,7 @@ export class FileDataStore implements CmsDataStore {
 
     const liveRecords = records;
     if (collection.id === "articles" || collection.id === "redirect-rules") this.routeRecords.set(collection.id, liveRecords);
-    const engine = new RecordCollectionEngine(collection, liveRecords, () => {
-      this.queuePersist(collection.id, liveRecords);
-    }, (id) => this.routeRecords.get(id));
+    const state = this.stateFor(collection, liveRecords, metadata);
 
     // Write the freshly seeded file to disk right away (not only on the next
     // mutation), so a read-only session against a brand new CMS_DATA_DIR
@@ -129,25 +136,35 @@ export class FileDataStore implements CmsDataStore {
     // load. Awaited (not fire-and-forget) so the write has actually landed
     // before this collection's first access resolves.
     if (justSeeded) {
-      await this.queuePersist(collection.id, liveRecords);
+      await this.queuePersist(collection.id, liveRecords, metadata);
     }
 
-    return { records: liveRecords, engine };
+    return state;
+  }
+
+  private stateFor(collection: CmsCollection, records: CmsRecord[], metadata: CollectionMetadata): CollectionState {
+    const persist = () => this.queuePersist(collection.id, records, metadata);
+    const engine = new RecordCollectionEngine(collection, records, persist, id => this.routeRecords.get(id),
+      metadata.history, metadata.publicationTimes);
+    return { records, engine, metadata };
   }
 
   /** Chains a persist of `records` onto this collection's write queue and returns that queue's promise. */
-  private queuePersist(collectionId: string, records: CmsRecord[]): Promise<void> {
+  private queuePersist(collectionId: string, records: CmsRecord[], metadata: CollectionMetadata): Promise<void> {
     const previous = this.writeQueues.get(collectionId) ?? Promise.resolve();
-    const next = previous.catch(() => {}).then(() => this.writeFile(collectionId, records));
+    const next = previous.catch(() => {}).then(() => this.writeFile(collectionId, records, metadata));
     this.writeQueues.set(collectionId, next);
     return next;
   }
 
-  private async writeFile(collectionId: string, records: CmsRecord[]): Promise<void> {
+  private async writeFile(collectionId: string, records: CmsRecord[], { history, publicationTimes }: CollectionMetadata): Promise<void> {
     await mkdir(this.dir, { recursive: true });
     const filePath = this.filePathFor(collectionId);
     const tmpPath = `${filePath}.tmp`;
-    const payload: StoredFile = { collectionId, records };
+    const payload: StoredFile = {
+      collectionId, records, history: history.size ? Object.fromEntries(history) : undefined,
+      publicationTimes: publicationTimes.size ? Object.fromEntries(publicationTimes) : undefined
+    };
     if (collectionId === "form-submissions") {
       try {
         await writeFile(tmpPath, JSON.stringify(payload), { flag: "wx", mode: 0o600, flush: true });
@@ -175,11 +192,11 @@ export class FileDataStore implements CmsDataStore {
       const previous = this.writeQueues.get(collection.id) ?? Promise.resolve();
       const next = previous.then(async () => {
         const records = state.records.map((record) => ({ ...record }));
-        const engine = new RecordCollectionEngine(collection, records);
+        const metadata = structuredClone(state.metadata);
+        const engine = new RecordCollectionEngine(collection, records, undefined, undefined, metadata.history, metadata.publicationTimes);
         const result = run(engine);
-        await this.writeFile(collection.id, records);
-        state.records = records;
-        state.engine = engine;
+        await this.writeFile(collection.id, records, metadata);
+        Object.assign(state, this.stateFor(collection, records, metadata));
         return result;
       });
       this.writeQueues.set(collection.id, next.then(() => {}, () => {}));
@@ -219,6 +236,11 @@ export class FileDataStore implements CmsDataStore {
     return engine.getSubmissionBrief(recordId);
   }
 
+  async listVersions(collection: CmsCollection, recordId: string, query: VersionQuery) {
+    const { engine } = await this.loadState(collection);
+    return engine.listVersions(recordId, query);
+  }
+
   async insertRecords(
     collection: CmsCollection,
     rows: NewRecordRow[]
@@ -235,8 +257,22 @@ export class FileDataStore implements CmsDataStore {
     return this.mutate(collection, (engine) => engine.update(record, expectedModifiedAt, options?.liveValuesPatch));
   }
 
-  async deleteRecord(collection: CmsCollection, recordId: string): Promise<boolean> {
-    return this.mutate(collection, (engine) => engine.delete(recordId));
+  async deleteRecord(collection: CmsCollection, recordId: string, expectedModifiedAt?: string): Promise<boolean> {
+    return this.mutate(collection, (engine) => engine.delete(recordId, expectedModifiedAt));
+  }
+
+  async publishSelected(collections: CmsCollection[], queues: PublicationQueues) {
+    const states = await Promise.all(collections.map(collection => this.loadState(collection)));
+    // A concurrent checkout swaps the product engine only after its file
+    // commit. Wait for pending writes before validating the reviewed versions.
+    const pending = collections.map(collection => this.writeQueues.get(collection.id));
+    await Promise.all(pending);
+    if (collections.some((collection, i) => this.writeQueues.get(collection.id) !== pending[i])) {
+      throw new CmsError("conflict", "Selected content changed. Review the items again.");
+    }
+    const result = RecordCollectionEngine.publishSelected(states.map(({ engine }) => engine), queues);
+    await Promise.all(collections.map(collection => this.writeQueues.get(collection.id)));
+    return result;
   }
 
   async publishQueued(collection: CmsCollection): Promise<number> {
@@ -338,13 +374,26 @@ export class FileBlobStore implements CmsBlobStore {
     return cmsBuckets().has(bucket) && rest.length ? { bucket, path: rest.join("/") } : null;
   }
 
-  async delete(blob: StoredBlob): Promise<void> {
+  private filePath(blob: StoredBlob): string {
     const uploadsRoot = path.resolve(this.dir, "uploads", blob.bucket);
     const target = path.resolve(uploadsRoot, blob.path);
     // Never reach outside the bucket directory, whatever the URL said.
     if (!target.startsWith(uploadsRoot + path.sep)) {
       throw new Error(`Refusing to delete outside its bucket directory: ${blob.path}`);
     }
-    await rm(target, { force: true });
+    return target;
+  }
+
+  async delete(blob: StoredBlob): Promise<void> {
+    await rm(this.filePath(blob), { force: true });
+  }
+
+  async exists(blob: StoredBlob): Promise<boolean> {
+    try {
+      return (await stat(this.filePath(blob))).isFile();
+    } catch (error) {
+      if (isEnoent(error)) return false;
+      throw error;
+    }
   }
 }

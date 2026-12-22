@@ -251,6 +251,11 @@ export function snapshotSupportSql(tableName: string, statusColumn: string, snap
     `    create trigger cms_track_withdrawal after update or delete on ${table}`,
     `      for each row execute function public.cms_track_withdrawal();`,
     `  end if;`,
+    `  if to_regprocedure('public.cms_capture_version()') is not null then`,
+    `    drop trigger if exists cms_capture_version on ${table};`,
+    `    create trigger cms_capture_version after update or delete on ${table}`,
+    `      for each row execute function public.cms_capture_version();`,
+    `  end if;`,
     `end $$;`
   ].join("\n");
 }

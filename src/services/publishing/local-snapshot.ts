@@ -63,7 +63,7 @@ export function inspectSelection(store: MemoryDataStore, selection: Selection) {
   const rules = registry.find(({ id }) => id === "redirect-rules");
   const redirects = rules ? store.releaseRows(rules).working : [];
   validateReleaseRedirects(snapshot.collections.articles ?? [], redirects);
-  snapshot.redirects = publicRedirects(redirects);
+  snapshot.redirects = publicRedirects(redirects, snapshot.collections);
   return { changed, ids, snapshot, supersededAt: published === selection.length ? publishedAt : undefined };
 }
 

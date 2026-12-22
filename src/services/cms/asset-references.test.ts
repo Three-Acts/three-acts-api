@@ -101,7 +101,10 @@ test("a redirect target protects current and earlier PDFs, including a redirect 
   await deleteRecord(library.id, late.id);
   const after = new Date(Date.now() + 5000).toISOString();
   await store.markFileDeletionsPublished(after);
-  await createRecord(redirects.id, { sourcePath: "guide", targetUrl: lateUrl, statusCode: "302", evidence: next });
+  const lateRule = { sourcePath: "guide", targetUrl: lateUrl, statusCode: "302", evidence: next };
+  await assert.rejects(createRecord(redirects.id, lateRule), /queued for deletion/);
+  // An older writer could still race the deletion after the availability check.
+  await store.insertRecords(redirects, [{ values: lateRule, publishStatus: "not_published" }]);
   assert.deepEqual(await referencedAssetUrls([current, next, lateUrl], { skipLibrary: true }), new Set([current, next, lateUrl]));
   assert.deepEqual(await collectDeletedFiles(after), { deleted: 0, kept: 1, failed: 0 });
   assert.ok(blobs.has(lateUrl));

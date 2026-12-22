@@ -1,3 +1,4 @@
+import { requireAvailableFiles } from "./asset-uses.js";
 import { libraryKey } from "./site-buckets.js";
 import { CmsError, type CmsCollection, type CmsRecord } from "../../domains/cms-schema/index.js";
 import { getBlobStore, getDataStore } from "./resolve-store.js";
@@ -46,7 +47,10 @@ export async function createLibraryAsset(collection: CmsCollection, values: CmsR
   const store = getDataStore();
   const upload = receipt(values.file);
   const row = { publishStatus: "not_published" as const, values };
-  if (!upload) return (await store.insertRecords(collection, [row]))[0];
+  if (!upload) {
+    await requireAvailableFiles([values]);
+    return (await store.insertRecords(collection, [row]))[0];
+  }
   const { id, url } = upload;
   const entry = await pending(url);
   if (entry) {
