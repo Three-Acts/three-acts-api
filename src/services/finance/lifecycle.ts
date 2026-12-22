@@ -10,7 +10,7 @@ const SHOP_CLOSES_MS = 60_000;
 type ShopSite = Pick<Site, "slug" | "name" | "features" | "shop" | "shopOffAt">;
 
 /** A shared site has a shop once one was installed. Any other site can only have one in its own database. */
-function mayHaveShop(workspaceKey: string, { slug, shop }: ShopSite): boolean {
+export function mayHaveShop(workspaceKey: string, { slug, shop }: Pick<Site, "slug" | "shop">): boolean {
   return sharedCms() ? Boolean(shop) : siteDatabaseConfigured(workspaceKey, slug);
 }
 

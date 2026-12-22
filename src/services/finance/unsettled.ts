@@ -3,7 +3,7 @@ import { getServiceClient } from "../supabase.js";
 import { environmentPrefix, sharedCms, siteKey, withWorkspace } from "../workspaces.js";
 
 /** PostgREST and PostgreSQL codes for a table that was never installed. */
-const missingTable = (code: string | undefined) => code === "PGRST205" || code === "42P01";
+export const missingTable = (code: string | undefined) => code === "PGRST205" || code === "42P01";
 
 export type UnsettledAttempt = {
   attemptId: string;

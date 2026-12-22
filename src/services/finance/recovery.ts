@@ -1,8 +1,11 @@
 import type { RecoveryAttempt, RecoveryQueueResponse } from "../../contracts/site-contract.js";
 import { ApiError } from "../http.js";
+import { eachSite } from "../site-worker.js";
 import { getServiceClient } from "../supabase.js";
 import { siteKey } from "../workspaces.js";
 import { hostedCheckout } from "./checkout.js";
+import { mayHaveShop } from "./lifecycle.js";
+import { missingTable } from "./unsettled.js";
 
 type Lease = { attempt_id: string; lease_id: string };
 type Issue = Exclude<RecoveryAttempt["issue"], "late_payment" | null>;
@@ -25,6 +28,8 @@ function issueFor(error: unknown): Issue {
   return "unavailable";
 }
 
+const nothing = { checked: 0, paid: 0, failed: 0, expired: 0, pending: 0, credentials: 0, mismatch: 0, unavailable: 0 };
+
 /** One bounded claim per call. Settlement decisions stay in the checkout service. */
 export async function runRecovery({ claim, check, defer }: RecoveryWork) {
   const leases = await claim();
@@ -40,7 +45,7 @@ export async function runRecovery({ claim, check, defer }: RecoveryWork) {
     if (outcome === "pending") await defer(row, null);
     return outcome;
   }));
-  const summary = { checked: leases.length, paid: 0, failed: 0, expired: 0, pending: 0, credentials: 0, mismatch: 0, unavailable: 0 };
+  const summary = { ...nothing, checked: leases.length };
   for (const result of results) {
     if (result.status === "rejected") unavailable();
     summary[result.value]++;
@@ -80,6 +85,7 @@ export async function recoveryQueue(): Promise<RecoveryQueueResponse> {
     .select("id,provider,provider_reference,status,created_at,recovery_count,recovery_after,recovery_issue")
     .eq("site_key", siteKey()).or("status.eq.reserved,status.eq.pending,recovery_issue.eq.late_payment")
     .order("created_at").order("id").limit(pageSize + 1).abortSignal(AbortSignal.timeout(5000));
+  if (missingTable(error?.code)) return { available: false };
   if (error || !data) unavailable();
   const now = Date.now();
   const attempts = data.slice(0, pageSize).map((row) => ({
@@ -88,4 +94,26 @@ export async function recoveryQueue(): Promise<RecoveryQueueResponse> {
     checks: row.recovery_count, nextCheck: row.recovery_after, issue: row.recovery_issue
   }));
   return { available: true, attempts, more: data.length > pageSize };
+}
+
+/** One pass for the current site. `review` means a person has to look: an attempt is overdue or was paid late. */
+export async function recoverSite() {
+  // A database without payment tables never had a shop.
+  if (!(await recoveryQueue()).available) return { ...nothing, review: false };
+  const result = await recoverPayments();
+  const queue = await recoveryQueue();
+  return { ...result, review: queue.available && queue.attempts.some(({ overdue, issue }) => overdue || issue === "late_payment") };
+}
+
+/** The scheduled pass over every shop, including shops that are switched off. */
+export async function recoverEverySite() {
+  const total = { ...nothing };
+  const review: string[] = [];
+  const { sites, errors } = await eachSite("payment worker", mayHaveShop, async () => {
+    const { review: needed, ...counts } = await recoverSite();
+    for (const name of Object.keys(nothing) as (keyof typeof nothing)[]) total[name] += counts[name];
+    if (needed) review.push(siteKey());
+  });
+  if (errors) throw new ApiError(503, "payment_check_failed", "Could not check all shops. Check the payment worker logs.");
+  return { sites, ...total, review: review.sort() };
 }

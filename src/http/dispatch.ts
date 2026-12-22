@@ -16,6 +16,7 @@ const routes = {
   "/api/deploy": () => import("../routes/deploy.js"),
   "/api/deploy-status": () => import("../routes/deploy-status.js"),
   "/api/cron/publish": () => import("../routes/cron/publish.js"),
+  "/api/cron/payments": () => import("../routes/cron/payments.js"),
   "/api/forms/definitions": () => import("../routes/forms/definitions.js"),
   "/api/cms/form-builder": () => import("../routes/cms/form-builder.js"),
   "/api/forms/submit": () => import("../routes/forms/submit.js"),

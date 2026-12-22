@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { paymentSignatureHeader, signPaymentMessage, verifyPaymentMessage, websitePaymentPaths } from "../src/contracts/commerce/website-payments.ts";
 import { sampleAgency, SAMPLE_PEOPLE } from "../src/domains/agency/sample.ts";
 import { signSessionToken } from "../src/domains/auth/server/index.ts";
 import { dispatch } from "../src/http/dispatch.ts";
@@ -296,6 +297,57 @@ try {
   assert.equal(query(`select closed_by || '|' || late_payment_handled_by from ${a}.finance_checkout_attempts where id='${attempt}';`),
     `${SAMPLE_PEOPLE.hannah.email}|${SAMPLE_PEOPLE.hannah.email}`);
 
+  // One scheduled job settles payments in every shared shop ----------------------
+  // Each website holds its own payment. Its notice to the API never arrived.
+  const websites = [];
+  const document = JSON.parse(query("select document from public.agency_documents where id='agency';"));
+  for (const slug of ["shop", "journal"]) {
+    const [key, secret] = ["cedar-house/" + slug, `fixture-payment-secret-for-${slug}-website`];
+    const account = { provider: "fixture", mode: "test", fingerprint: "fixture" };
+    let payment;
+    const server = createServer(async (request, response) => {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const [signature, text] = [request.headers[paymentSignatureHeader], Buffer.concat(chunks).toString()];
+      assert.ok(await verifyPaymentMessage(secret, { kind: "api", path: request.url, site: key, body: text }, signature), "each shop asks its own website");
+      if (request.url === websitePaymentPaths.start) {
+        const { attemptId, amountMinor, currency } = JSON.parse(text);
+        payment = { attemptId, amountMinor, currency, status: "pending", reference: "pay_" + slug, redirectUrl: "https://pay.example.test/" + slug };
+      }
+      const reply = JSON.stringify(request.url === websitePaymentPaths.describe
+        ? { ...account, methods: ["card"], currencies: { usd: { min: 50, max: 99_999_999 } } } : { account, payment });
+      response.setHeader(paymentSignatureHeader, await signPaymentMessage(secret, { kind: "reply", request: signature, status: 200, site: key, body: reply }));
+      response.end(reply);
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    websites.push({ server, slug, pay: () => { payment = { ...payment, status: "paid", redirectUrl: undefined }; } });
+    document.workspaces.find(x => x.key === "cedar-house").sites.find(x => x.slug === slug).siteUrl = `http://127.0.0.1:${server.address().port}`;
+    const prefix = `WORKSPACE_CEDAR_HOUSE__SITE_${slug.toUpperCase()}_`;
+    Object.assign(process.env, { [prefix + "PAYMENT_PROVIDER"]: "website", [prefix + "PAYMENT_SITE_SECRET"]: secret, CRON_SECRET: "fixture-worker-secret-of-32-characters" });
+  }
+  query(`update public.agency_documents set document=${literal(JSON.stringify(document))}, version=version+1 where id='agency';`);
+  const recover = () => call("GET", "/cron/payments", { token: process.env.CRON_SECRET });
+  try {
+    // Reads the directory again, so the addresses above are in use.
+    assert.ok((await recover()).sites >= 2);
+    for (const { slug, pay } of websites) {
+      const { payment } = await call("POST", "/shop/checkout", { site: slug, key: randomUUID(), body: { ...checkout(), paymentMethod: "card" }, status: 201 });
+      assert.equal(payment.redirectUrl, "https://pay.example.test/" + slug);
+      pay();
+    }
+    assert.equal((await recover()).checked, 0, "a fresh payment is left to the shopper and the notice");
+    for (const shop of [a, b]) query(`update ${shop}.finance_checkout_attempts set created_at = now() - interval '10 minutes' where status = 'pending';`);
+    const { checked, paid, review } = await recover();
+    assert.deepEqual({ checked, paid, review }, { checked: 2, paid: 2, review: [] });
+    for (const [shop, reference] of [[a, "pay_shop"], [b, "pay_journal"]]) {
+      assert.equal(query(`select o.payment_status || '|' || t.provider_reference from ${shop}.orders o join ${shop}.finance_checkout_attempts t on t.id = o.payment_attempt_id;`), "paid|" + reference);
+    }
+    assert.equal((await recover()).checked, 0);
+  } finally {
+    for (const { server } of websites) server.close();
+  }
+
   // Copy, archive and restore ---------------------------------------------------
   await call("POST", site("shop") + "/duplicate", { token: owner, body: { name: "Second shop", slug: "second" } });
   assert.deepEqual((await call("GET", site("second") + "/features", { token: owner })).features.toSorted(), features);
@@ -327,7 +379,7 @@ try {
   await call("PATCH", site("shop") + "/features", { token: admin, body: { features } });
   assert.equal(schemaOf("shop"), a);
   assert.equal(contents(a), kept);
-  console.log("Passed HTTP → API → SQL for two shops: install, publish, checkout, isolation, open payments, copy, archive and restore");
+  console.log("Passed HTTP → API → SQL for two shops: install, publish, checkout, isolation, payments through each website, recovery, late payments, copy, archive and restore");
 } finally {
   server.close();
 }
