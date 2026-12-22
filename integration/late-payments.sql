@@ -38,6 +38,7 @@ declare
   paid uuid := gen_random_uuid();
   refused uuid := gen_random_uuid();
   wrong uuid := gen_random_uuid();
+  shared uuid := gen_random_uuid();
   watched uuid;
   outcome text;
   row jsonb;
@@ -126,6 +127,22 @@ begin
   if pg_temp.close(wrong, 'second@example.test', 'late_5', 'mismatch') <> row or (select inventory from public.products where id = item) <> 9
   then raise exception 'Closing it again changed something'; end if;
   if public.finance_handle_late_payment(site, wrong, 'admin@example.test')->>'recovery_issue' is not null then raise exception 'It could not be handled'; end if;
+
+  -- A website may name a payment that already belongs to another attempt. It never
+  -- settles this one, but it can't keep it open or off the list either.
+  perform pg_temp.reserve(shared, 'LATE-6', item);
+  foreach outcome in array array['paid', 'expired'] loop
+    perform pg_temp.refused(format('select pg_temp.settle(%L, ''late_5'', %L)', shared, outcome), 'PT409');
+  end loop;
+  row := pg_temp.close(shared, 'admin@example.test', 'late_5');
+  if row->>'status' <> 'expired' or row->>'provider_reference' is not null or (select inventory from public.products where id = item) <> 9
+  then raise exception 'Another attempt''s payment kept a checkout open'; end if;
+  perform pg_temp.refused(format('select pg_temp.settle(%L, ''late_5'', ''paid'')', shared), 'PT409');
+  perform public.finance_flag_payment(site, shared, 'late_5', 'mismatch');
+  if not exists (select from public.finance_checkout_attempts where id = shared and recovery_issue = 'mismatch' and provider_reference is null)
+    or (select provider_reference from public.finance_checkout_attempts where id = wrong) <> 'late_5'
+  then raise exception 'Another attempt''s payment was not left to a person'; end if;
+  perform public.finance_handle_late_payment(site, shared, 'admin@example.test');
 
   -- While the payment page may still be open, the scheduled check asks about a
   -- closed attempt at once and again, until the provider's final answer or its time.

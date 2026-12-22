@@ -449,6 +449,27 @@ test("closing an attempt whose paid payment can't be accepted releases its stock
   assert.deepEqual([f.issue(), f.current().provider_reference], [null, null]);
 });
 
+test("a payment that belongs to another attempt never settles this one or keeps it open", async (t) => {
+  for (const status of ["paid", "pending", "expired"] as const) {
+    await t.test(status, async (t) => {
+      const f = await fixture(t);
+      await f.lostStart();
+      f.taken.add("pay_1");
+      Object.assign(f.website.payments[0], { status, ...(status === "pending" ? {} : { redirectUrl: undefined }) });
+      if (status === "paid") await assert.rejects(f.notice({ attemptId: f.current().id, reference: "pay_1" }), { status: 409, code: "payment_mismatch" });
+      assert.equal(f.current().status, "reserved");
+      assert.equal((await f.close()).status, "expired");
+      assert.deepEqual([f.issue(), f.current().provider_reference], [status === "paid" ? "mismatch" : null, null]);
+      assert.deepEqual([f.counts.settled, f.counts.released], [0, 1]);
+      if (status === "paid") return;
+      // Paid after it was closed.
+      Object.assign(f.website.payments[0], { status: "paid", redirectUrl: undefined });
+      await assert.rejects(f.notice({ attemptId: f.current().id, reference: "pay_1" }), { code: "payment_mismatch" });
+      assert.deepEqual([f.issue(), f.current().status], ["mismatch", "expired"]);
+    });
+  }
+});
+
 test("an unpaid, unreachable or unanswerable attempt can be closed, and a payment after that is a late payment", async (t) => {
   const cases: Record<string, (website: Awaited<ReturnType<typeof fixture>>["website"]) => void> = {
     "still open": () => undefined,

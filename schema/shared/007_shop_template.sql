@@ -4690,19 +4690,21 @@ create index if not exists finance_payable_idx
 -- payment that matches it. The other issues are payments the API refused. The
 -- stock and the discount are already released and may be gone, so none of them
 -- becomes an order here. Once a person has handled it, repeats change nothing.
+-- A reference that another attempt already has is left out.
 create or replace function {{shop}}.finance_flag_payment(p_site_key text, p_id uuid, p_reference text, p_issue text)
 returns void language sql security definer set search_path = '' as $$
-  update {{shop}}.finance_checkout_attempts set
-    provider_reference = coalesce(provider_reference, p_reference), late_payment_at = coalesce(late_payment_at, now()),
-    recovery_issue = p_issue, payable_until = null, updated_at = now()
+  update {{shop}}.finance_checkout_attempts a set
+    provider_reference = coalesce(a.provider_reference, (select p_reference where not exists (
+      select from {{shop}}.finance_checkout_attempts where provider = a.provider and provider_reference = p_reference))),
+    late_payment_at = coalesce(late_payment_at, now()), recovery_issue = p_issue, payable_until = null, updated_at = now()
   where id = p_id and site_key = p_site_key and status in ('failed', 'expired')
     and p_issue in ('credentials', 'mismatch', 'late_payment') and late_payment_handled_at is null
     and (recovery_issue is null or (p_issue = 'late_payment' and recovery_issue <> p_issue));
 $$;
 
 -- Unchanged except for a paid result on an attempt that already ended unpaid,
--- a second unpaid result, an attempt an administrator is closing, and an open
--- attempt's issue, which ends with it.
+-- a second unpaid result, an attempt an administrator is closing, a reference
+-- that belongs to another attempt, and an open attempt's issue, which ends with it.
 create or replace function {{shop}}.finance_settle_checkout(
   p_site_key text, p_id uuid, p_provider text, p_reference text, p_amount_minor bigint,
   p_currency text, p_status text
@@ -4748,6 +4750,8 @@ begin
     end if;
   elsif length(p_reference) not between 1 and 255
     or (attempt.provider_reference is not null and attempt.provider_reference <> p_reference)
+    or exists (select from {{shop}}.finance_checkout_attempts
+      where provider = p_provider and provider_reference = p_reference and id <> p_id)
   then
     raise sqlstate 'PT409' using message = 'The verified payment does not match the checkout attempt.';
   end if;
@@ -4892,6 +4896,7 @@ $$;
 
 -- Ends an open checkout through the same settlement, so its stock and discount
 -- are released once. The reference is what the website found, if it answered.
+-- One that another attempt already has must not keep this one open.
 -- With an issue, the website reported money that can't be accepted for it. The
 -- scheduled check keeps asking about a page that may still take money.
 create or replace function {{shop}}.finance_close_checkout(
@@ -4912,8 +4917,9 @@ begin
   end if;
   if attempt.status in ('reserved', 'pending') then
     update {{shop}}.finance_checkout_attempts set
-      closed_by = btrim(p_actor), closed_at = now(), provider_reference = coalesce(provider_reference, p_reference),
-      payable_until = p_payable_until, recovery_after = null
+      closed_by = btrim(p_actor), closed_at = now(), payable_until = p_payable_until, recovery_after = null,
+      provider_reference = coalesce(attempt.provider_reference, (select p_reference where not exists (
+        select from {{shop}}.finance_checkout_attempts where provider = attempt.provider and provider_reference = p_reference)))
     where id = p_id returning * into attempt;
     perform {{shop}}.finance_settle_checkout(
       p_site_key, p_id, attempt.provider, attempt.provider_reference, attempt.amount_minor, attempt.currency, 'expired'

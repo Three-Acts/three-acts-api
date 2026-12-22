@@ -226,7 +226,12 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
     const { status } = payment;
     const session = { ...payment, siteKey: scope };
     if (status === "pending") return store.recordSession(session, attempt.provider);
-    return store.settle({ ...session, status }, attempt.provider);
+    return store.settle({ ...session, status }, attempt.provider).catch(async (error: unknown) => {
+      if (status !== "paid" || !(error instanceof ApiError) || error.code !== "payment_conflict") throw error;
+      // The provider already used this reference for another attempt.
+      await store.flag(session, "mismatch");
+      throw mismatch();
+    });
   }
 
   /** Asks for the attempt's payment without knowing its reference. */
@@ -393,8 +398,15 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
       }
       const { account, payment } = reply;
       const { reference: found, status } = payment;
-      const issue = status === "paid" ? refusal(attempt, account, payment, reference) : null;
-      if (status === "paid" && !issue) return unpaid(await apply(attempt, { account, payment }));
+      let issue = status === "paid" ? refusal(attempt, account, payment, reference) : null;
+      if (status === "paid" && !issue) {
+        try {
+          return unpaid(await apply(attempt, { account, payment }));
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.code !== "payment_mismatch") throw error;
+          issue = "mismatch";
+        }
+      }
       const final = status !== "pending" && isSameAccount(attempt, account);
       return unpaid(await store.close(attempt, actor, { reference: found, issue, payableUntil: final ? null : payableUntil }));
     },

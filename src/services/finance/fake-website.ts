@@ -139,6 +139,9 @@ export function memoryAttempts(createdAt = () => new Date().toISOString()) {
   /** What a person still has to look at. */
   let issue: RefusedPayment | "late_payment" | null = null;
   let handled = false;
+  /** References that belong to other attempts. */
+  const taken = new Set<string>();
+  const free = (reference: string | null) => reference !== null && taken.has(reference) ? null : reference;
   const conflict = () => new ApiError(409, "payment_conflict", "Payment could not be applied to this checkout.");
   function current(): CheckoutAttempt {
     if (!attempt) throw new Error("No attempt was reserved.");
@@ -150,10 +153,11 @@ export function memoryAttempts(createdAt = () => new Date().toISOString()) {
     if (!ended || handled || issue === next || (issue && next !== "late_payment")) return row;
     if (!issue) counts.late++;
     issue = next;
-    return (attempt = { ...row, provider_reference: row.provider_reference ?? reference, late_payment_at: row.late_payment_at ?? createdAt(), payable_until: null });
+    return (attempt = { ...row, provider_reference: row.provider_reference ?? free(reference), late_payment_at: row.late_payment_at ?? createdAt(), payable_until: null });
   }
   function settle(status: "paid" | "failed" | "expired", reference: string | null): CheckoutAttempt {
     const row = current();
+    if (reference !== null && taken.has(reference)) throw conflict();
     if (row.status === "paid") {
       if (status !== "paid") throw conflict();
       return row;
@@ -186,7 +190,7 @@ export function memoryAttempts(createdAt = () => new Date().toISOString()) {
     async releaseTest(row) { return settle("expired", row.provider_reference); },
     async close(row, actor, found) {
       closedBy.push(actor);
-      settle("expired", row.provider_reference ?? found.reference);
+      settle("expired", row.provider_reference ?? free(found.reference));
       attempt = { ...current(), payable_until: found.payableUntil };
       return found.issue ? flag(found.reference, found.issue) : attempt;
     },
@@ -202,5 +206,5 @@ export function memoryAttempts(createdAt = () => new Date().toISOString()) {
       return (attempt = { ...current(), refunded_minor: refund.amountMinor });
     }
   };
-  return { store, counts, closedBy, current, issue: () => issue };
+  return { store, counts, closedBy, taken, current, issue: () => issue };
 }
