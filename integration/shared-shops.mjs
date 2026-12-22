@@ -256,9 +256,13 @@ try {
     } },
     p_products: [{ id: made.id, slug: "teapot", unitAmountMinor: 2500, currency: "usd", quantity: 1, preorder: false }]
   });
-  assert.equal((await unsettledPayments("cedar-house", "shop")).total, 1);
-  assert.equal((await unsettledPayments("cedar-house", "journal")).total, 0);
-  assert.equal((await unsettledPayments("cedar-house", "careers")).total, 0);
+  const unsettled = async (slug, more) => {
+    const { total, open, review, payable } = await unsettledPayments("cedar-house", { slug, name: slug, ...more });
+    return [total, open, review, payable];
+  };
+  assert.deepEqual(await unsettled("shop"), [1, 1, 0, 0]);
+  assert.deepEqual(await unsettled("journal"), [0, 0, 0, 0]);
+  assert.deepEqual(await unsettled("careers"), [0, 0, 0, 0]);
   const refusal = async status => (await call("DELETE", site("shop"), { token: owner, status })).code;
   assert.equal(await refusal(409), "shop_active");
   await setFeatures("shop", ["forms"]);
@@ -287,11 +291,12 @@ try {
   await resolvePayment("close_unpaid", { token: editor, status: 403 });
   await resolvePayment("close_unpaid", { site: "journal", status: 404 });
   assert.deepEqual(await resolvePayment("close_unpaid"), { attemptId: attempt, status: "expired" });
-  assert.equal((await unsettledPayments("cedar-house", "shop")).total, 0);
+  assert.deepEqual(await unsettled("shop"), [1, 0, 0, 1], "the customer's page may still take money");
   assert.equal((await resolvePayment("late_payment_handled", { status: 409 })).code, "no_late_payment");
   await inShop("finance_settle_checkout", { p_reference: "cs_fixture", p_status: "paid" });
   const paymentsToReview = async () => (await call("GET", "/finance/recovery", { token: admin })).attempts.map(({ id, status, issue, reference }) => ({ id, status, issue, reference }));
   assert.deepEqual(await paymentsToReview(), [{ id: attempt, status: "expired", issue: "late_payment", reference: "cs_fixture" }]);
+  assert.deepEqual(await unsettled("shop"), [1, 0, 1, 0]);
   // A full page of older open payments can't hide it.
   query(`insert into ${a}.finance_checkout_attempts (id,site_key,provider,key_hash,request_hash,principal,amount_minor,currency,status,provider_reference,order_number,created_at,recovery_after,checkout_payload,products)
     select gen_random_uuid(),'cedar-house/shop','stripe','busy-'||n,'busy','guest',300,'usd','pending','cs_busy_'||n,'busy-'||n,now()-interval '1 hour',now()+interval '1 day','{}','[]' from generate_series(1,30) n;`);
@@ -301,6 +306,7 @@ try {
   query(`delete from ${a}.finance_checkout_attempts where request_hash='busy';`);
   await resolvePayment("late_payment_handled");
   assert.deepEqual(await paymentsToReview(), []);
+  assert.deepEqual(await unsettled("shop"), [0, 0, 0, 0]);
   assert.equal(query(`select closed_by || '|' || late_payment_handled_by from ${a}.finance_checkout_attempts where id='${attempt}';`),
     `${SAMPLE_PEOPLE.hannah.email}|${SAMPLE_PEOPLE.hannah.email}`);
 
@@ -397,7 +403,33 @@ try {
   await call("PATCH", site("shop") + "/features", { token: admin, body: { features } });
   assert.equal(schemaOf("shop"), a);
   assert.equal(contents(a), kept);
-  console.log("Passed HTTP → API → SQL for two shops: install, publish, checkout, isolation, payments through each website, recovery, late payments, copy, archive and restore");
+
+  // Nothing that still needs a person is archived, or deleted with its workspace.
+  const payments = sql => query(`update ${a}.finance_checkout_attempts set ${sql} where id='${attempt}';`);
+  const unhandled = "recovery_issue='late_payment', late_payment_handled_by=null, late_payment_handled_at=null";
+  const refusedMessage = async path => {
+    const { code, message } = await call("DELETE", path, { token: owner, status: 409 });
+    assert.equal(code, "payments_unsettled");
+    return message;
+  };
+  const wholeWorkspace = "/cms/agency/workspaces/cedar-house";
+  for (const slug of ["shop", "journal", "second"]) await closeShop(slug);
+  payments("payable_until=now()+interval '30 minutes'");
+  assert.match(await refusedMessage(site("shop")), /payment page may still be open\. Wait up to 30 minutes/);
+  payments("payable_until=null, " + unhandled);
+  assert.match(await refusedMessage(site("shop")), /^Money arrived for 1 checkout /);
+  await resolvePayment("late_payment_handled");
+  await call("DELETE", site("shop"), { token: owner });
+  // The database refuses an archived site, except for this one check.
+  assert.deepEqual(await unsettled("shop", { shop: true, archived: true }), [0, 0, 0, 0]);
+  await assert.rejects(unsettled("shop", { shop: true }), { code: "payment_attempts_unavailable" });
+  payments(unhandled);
+  assert.match(await refusedMessage(wholeWorkspace), /^Money arrived for 1 checkout .* restore it first\.$/);
+  await call("POST", site("shop") + "/restore", { token: owner });
+  await resolvePayment("late_payment_handled");
+  await call("DELETE", site("shop"), { token: owner });
+  await call("DELETE", wholeWorkspace, { token: owner });
+  console.log("Passed HTTP → API → SQL for two shops: install, publish, checkout, isolation, payments through each website, recovery, late payments, copy, archive, restore and deletion");
 } finally {
   server.close();
 }

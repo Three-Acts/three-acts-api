@@ -57,7 +57,7 @@ import { writeInitialSiteSettings } from "../cms/initial-settings.js";
 import { getBlobStore } from "../cms/resolve-store.js";
 import { projectSharing, projectSharingConfigured, requireUnboundContentSite } from "../cms/project-content.js";
 import { availableSiteFeatures, inheritedSiteFeatures } from "../features.js";
-import { requireSettledShop, settledShops } from "../finance/lifecycle.js";
+import { archivedShops, requireSettledShop, settledShops } from "../finance/lifecycle.js";
 import { requireUnboundShopSite } from "../shop/project-binding.js";
 import { agencyEnabled, sharedCms } from "../workspaces.js";
 import { EmailDeliveryError, sendInvitationEmail } from "./mailer.js";
@@ -140,7 +140,8 @@ async function settledBeforeRetirement({ doc, person }: Context, key: string, si
   const workspace = doc.workspaces.find((candidate) => candidate.key === key);
   const capabilities = workspace && workspaceCapabilities(doc, person.id, workspace);
   if (!workspace || !(siteSlug === undefined ? capabilities?.delete : capabilities?.manageSites)) return new Set();
-  return settledShops(key, workspace.sites.filter(({ slug }) => siteSlug === undefined || slug === siteSlug));
+  return settledShops(key, siteSlug === undefined
+    ? [...workspace.sites, ...archivedShops(workspace)] : workspace.sites.filter(({ slug }) => slug === siteSlug));
 }
 
 
@@ -264,8 +265,8 @@ route("DELETE", "workspaces/:key", async (context) => {
   const { result } = await run(context, deleteWorkspace, {
     key: context.params.key,
     validateRemoval: (workspace) => {
-      // Archived sites settled before they were archived, and nothing can open a payment on one.
       for (const site of workspace.sites) validateSiteRetirement(workspace, site, settled);
+      for (const site of archivedShops(workspace)) requireSettledShop(workspace.key, site, settled);
     }
   });
   return { deleted: result.key, name: result.name };

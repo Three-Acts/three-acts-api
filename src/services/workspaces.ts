@@ -5,7 +5,7 @@ import type { VercelRequest } from "@vercel/node";
 import { projectKeyForSite, type AgencyDocument, type ProjectView, type SiteConfig, type SiteForms } from "../domains/agency/index.js";
 import { ApiError } from "./http.js";
 
-export type Site = { collections?: unknown[]; slug: string; name: string; siteUrl?: string; previewImageUrl?: string; features?: SiteFeature[]; forms?: SiteForms; config?: SiteConfig; shop?: true };
+export type Site = { collections?: unknown[]; slug: string; name: string; siteUrl?: string; previewImageUrl?: string; features?: SiteFeature[]; forms?: SiteForms; config?: SiteConfig; shop?: true; archived?: true };
 /**
  * `key` is the workspace's immutable identity: environment prefixes, storage
  * paths, the `X-Workspace` header and shop sessions all use it. `slug` is
@@ -270,6 +270,17 @@ export function requireWorkspace(): Workspace {
   const workspace = currentWorkspace();
   if (!workspace) throw new ApiError(400, "workspace_required", "Select a client workspace.");
   return workspace;
+}
+
+/**
+ * Runs for an archived site, which no request can select. Only for the check of
+ * its payments before the workspace is deleted.
+ */
+export function withArchivedSite<T>(workspaceKey: string, site: Site, run: () => T): T {
+  return context.run({
+    workspace: { key: workspaceKey, slug: workspaceKey, name: workspaceKey, members: [], sites: [site] },
+    project: { key: site.slug, name: site.name, legacy: true }, site
+  }, run);
 }
 
 function header(value: string | string[] | undefined): string | undefined {

@@ -93,7 +93,7 @@ A payment is late when the provider reports it as paid after the API gave up on 
 2. Refund it there, or contact the shopper and agree on something else. The email address is at the provider. The API deletes the checkout details when a checkout ends.
 3. Mark it as handled: `POST /api/finance/resolve` with `{ "attemptId": "…", "action": "late_payment_handled" }`. The API records who did it and takes it off the list. It doesn't come back when the provider reports the same payment again.
 
-A refund of a late payment isn't recorded, because there is no order. A late payment that nobody handled doesn't stop you from archiving the site, so check the list first.
+A refund of a late payment isn't recorded, because there is no order. A site can't be archived until someone has handled its late payments. See [archiving a site](finance.md#archive-or-delete-a-site).
 
 Both actions need a signed-in workspace administrator. `FINANCE_RECONCILE_TOKEN` can't use them. They answer `{ "attemptId", "status": "failed" | "expired" }`. Repeating one is safe. The first person stays on record.
 

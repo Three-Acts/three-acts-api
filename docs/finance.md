@@ -97,9 +97,14 @@ Payments keep settling while the shop is off.
 
 1. Turn off the shop in Source. Until then the API answers `shop_active`.
 2. Wait a minute, so checkouts in progress can finish (`shop_closing`).
-3. Wait until no payment is open, or resolve the ones in the [review list](payment-recovery.md#review-payments) (`payments_unsettled`).
+3. Settle what is left. The API answers `payments_unsettled` and says which of these it is:
+   - A payment is still open. Wait for it to finish, or resolve it in the [review list](payment-recovery.md#review-payments).
+   - Money arrived after a checkout ended. Check it in the review list, then mark it as handled.
+   - An administrator closed a payment, but the customer's payment page may still be open. Wait, at most until an hour after that checkout began. The API says how long. If the provider has already said that the payment failed or expired, there is nothing to wait for.
 
-The same applies to every site in a workspace that you delete. A site that never had a shop can go at once. An archived site can't receive messages about payments, so handle late payments and refunds first.
+The same applies to every site in a workspace that you delete. Archived sites are checked too. If one still needs a person, restore it first. A site that never had a shop can go at once.
+
+An archived site can't receive messages about payments, so finish refunds first.
 
 ## Help a guest find an order
 

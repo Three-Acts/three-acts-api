@@ -156,6 +156,23 @@ begin
   if rel <> '6' then raise exception 'Checkout did not hold stock in its own shop: %', rel; end if;
 end $$;
 
+-- An archived site's payments can be checked. Nothing else about it can be read or changed.
+update source_private.sites set active=false where workspace='one' and slug='main';
+set role service_role;
+do $$
+declare asked jsonb := '{"archived":true,"table":"finance_checkout_attempts","select":["status"],"count":true}';
+begin
+  if (public.source_shop('one','main',null,null,'select',asked)->>'total')::integer <> 2 then raise exception 'Archived payments were not found'; end if;
+  perform shop_test.fails(format('select public.source_shop(''one'',''main'',null,null,''select'',%L)',asked-'archived'),'PT404');
+  perform shop_test.fails(format('select public.source_shop(''one'',''main'',''owner'',null,''select'',%L)',asked),'PT403');
+  perform shop_test.fails(format('select public.source_shop(''one'',''main'',null,null,''select'',%L)',asked||'{"table":"orders"}'),'PT403');
+  perform shop_test.fails(format('select public.source_shop(''one'',''main'',null,null,''update'',%L)',asked),'PT403');
+  perform shop_test.fails($q$select public.source_shop('one','main',null,null,'call','{"archived":true,"name":"finance_claim_recovery","arguments":{"p_site_key":"one/main"}}')$q$,'PT403');
+  perform shop_test.fails(format('select public.source_shop(''one'',''blog'',null,null,''select'',%L)',asked),'PT503');
+end $$;
+reset role;
+update source_private.sites set active=true where workspace='one' and slug='main';
+
 -- What the gateway refuses.
 set role service_role;
 do $$

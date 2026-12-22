@@ -4996,7 +4996,17 @@ declare
   shop text; rel regclass; rel_name text; previous uuid; result jsonb; total bigint;
   picked text; condition text; ordering text; names text[]; routine record; arguments text;
 begin
-  shop := source_private.shop_schema(ws,website,actor_id,session_nonce);
+  if coalesce((input->>'archived')::boolean,false) then
+    -- Before a workspace is deleted, its archived sites are checked for payments
+    -- that still need a person. Nothing else can be read there.
+    if actor_id is not null or operation is distinct from 'select' or input->>'table' is distinct from 'finance_checkout_attempts' then
+      raise sqlstate 'PT403' using message='Operation denied';
+    end if;
+    select s.schema_name into shop from source_private.shops s where s.workspace=ws and s.site=website;
+    if not found then raise sqlstate 'PT503' using message='Shop not installed'; end if;
+  else
+    shop := source_private.shop_schema(ws,website,actor_id,session_nonce);
+  end if;
   -- Triggers without their own search path see this shop and nothing else.
   perform set_config('search_path',shop,true);
   execute format('select revision from %I.cms_publication where id=1',shop) into strict previous;

@@ -1,23 +1,24 @@
 import { ApiError } from "../http.js";
 import { getServiceClient } from "../supabase.js";
-import { environmentPrefix, sharedCms, siteKey, withWorkspace } from "../workspaces.js";
+import { environmentPrefix, sharedCms, siteKey, withArchivedSite, withWorkspace, type Site } from "../workspaces.js";
 
 /** PostgREST and PostgreSQL codes for a table that was never installed. */
 export const missingTable = (code: string | undefined) => code === "PGRST205" || code === "42P01";
 
-export type UnsettledAttempt = {
-  attemptId: string;
-  provider: string;
-  /** The provider's payment reference, when one was recorded. */
-  reference: string | null;
-  status: "reserved" | "pending";
-  createdAt: string;
+/** Payments that keep a site from being archived, by what a person can do about them. */
+export type Unsettled = {
+  total: number;
+  /** Still waiting for the shopper or the provider. */
+  open: number;
+  /** Ended, but money arrived for them and nobody has handled it. */
+  review: number;
+  /** Closed by hand, but the customer's payment page may still take money. */
+  payable: number;
+  /** When the last of those pages is certainly closed. */
+  payableUntil: string | null;
 };
 
-/** `total` can exceed the listed attempts. */
-export type Unsettled = { attempts: UnsettledAttempt[]; total: number };
-
-const none: Unsettled = { attempts: [], total: 0 };
+const none: Unsettled = { total: 0, open: 0, review: 0, payable: 0, payableUntil: null };
 
 /** Shared sites use the agency's database. Others name their own in the environment. */
 export function siteDatabaseConfigured(workspaceKey: string, siteSlug: string): boolean {
@@ -25,29 +26,31 @@ export function siteDatabaseConfigured(workspaceKey: string, siteSlug: string): 
   return sharedCms() || Boolean(process.env[`${prefix}SUPABASE_URL`] || process.env[`${prefix}SUPABASE_SERVICE_ROLE_KEY`]);
 }
 
+async function readUnsettled(): Promise<Unsettled> {
+  const client = getServiceClient();
+  if (!client) return none;
+  const { data, error, count } = await client.from("finance_checkout_attempts")
+    .select("recovery_issue,payable_until,status", { count: "exact" }).eq("site_key", siteKey())
+    .or(`status.eq.reserved,status.eq.pending,recovery_issue.not.is.null,payable_until.not.lte.${new Date().toISOString()}`)
+    .order("payable_until", { ascending: false, nullsFirst: false }).order("id").limit(1000).abortSignal(AbortSignal.timeout(5000));
+  if (missingTable(error?.code)) return none;
+  if (error || !data || count === null) throw new Error("Unreadable payment attempts");
+  const ended = data.filter(({ status }) => status === "failed" || status === "expired");
+  const review = ended.filter(({ recovery_issue }) => recovery_issue).length;
+  const payable = ended.length - review;
+  return { total: count, open: count - ended.length, review, payable, payableUntil: payable ? data[0].payable_until : null };
+}
+
 /**
- * Payments still open for one site. A site whose shop was never installed has
- * none. Any other failure throws, so a caller never mistakes it for "settled".
+ * What is left to settle for one site. A site whose shop was never installed has
+ * nothing. Any other failure throws, so a caller never mistakes it for "settled".
  */
-export async function unsettledPayments(workspaceKey: string, siteSlug: string): Promise<Unsettled> {
-  if (!siteDatabaseConfigured(workspaceKey, siteSlug)) return none;
+export async function unsettledPayments(workspaceKey: string, site: Site): Promise<Unsettled> {
+  if (!siteDatabaseConfigured(workspaceKey, site.slug)) return none;
   try {
-    return await withWorkspace({ headers: { "x-workspace": workspaceKey, "x-site": siteSlug } }, true, async () => {
-      const client = getServiceClient();
-      if (!client) return none;
-      const { data, error, count } = await client.from("finance_checkout_attempts")
-        .select("id,provider,provider_reference,status,created_at", { count: "exact" })
-        .eq("site_key", siteKey()).in("status", ["reserved", "pending"])
-        .order("created_at").order("id").limit(1000).abortSignal(AbortSignal.timeout(5000));
-      if (missingTable(error?.code)) return none;
-      if (error || !data || count === null) throw new Error("Unreadable payment attempts");
-      return {
-        total: count,
-        attempts: data.map((row): UnsettledAttempt => ({
-          attemptId: row.id, provider: row.provider, reference: row.provider_reference, status: row.status, createdAt: row.created_at
-        }))
-      };
-    }, true);
+    return site.archived
+      ? await withArchivedSite(workspaceKey, site, readUnsettled)
+      : await withWorkspace({ headers: { "x-workspace": workspaceKey, "x-site": site.slug } }, true, readUnsettled, true);
   } catch {
     throw new ApiError(503, "payment_attempts_unavailable", "Open payments couldn’t be checked, so nothing was changed. Try again.");
   }

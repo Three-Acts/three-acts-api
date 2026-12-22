@@ -182,13 +182,17 @@ test("a site with a shop is archived or deleted only once the shop is off, a min
   const prefix = "WORKSPACE_CEDAR_HOUSE__SITE_SHOP_";
   setup(t, { [prefix + "SUPABASE_URL"]: database, [prefix + "SUPABASE_SERVICE_ROLE_KEY"]: "database-fixture" });
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-22T08:00:00.000Z") });
-  let open: number | { status: number; code: string } = 0;
+  type Row = { status: string; recovery_issue: string | null; payable_until: string | null };
+  let open: Row[] | { status: number; code: string } = [];
+  const row = (status: string, recovery_issue: string | null = null, payable_until: string | null = null) => ({ status, recovery_issue, payable_until });
   t.mock.method(globalThis, "fetch", async (input: URL | string) => {
     const url = new URL(input);
     assert.equal(url.origin, database);
-    if (typeof open === "object") return Response.json({ code: open.code, message: "fixture" }, { status: open.status });
+    if (!Array.isArray(open)) return Response.json({ code: open.code, message: "fixture" }, { status: open.status });
     assert.equal(url.searchParams.get("site_key"), "eq.cedar-house/shop");
-    return Response.json([], { headers: { "Content-Range": `*/${open}` } });
+    assert.equal(url.searchParams.get("or"),
+      `(status.eq.reserved,status.eq.pending,recovery_issue.not.is.null,payable_until.not.lte.${new Date().toISOString()})`);
+    return Response.json(open, { headers: { "Content-Range": `0-0/${open.length}` } });
   });
   const shop = sites + "/shop";
   const archive = () => api("DELETE", shop, hannah);
@@ -209,11 +213,27 @@ test("a site with a shop is archived or deleted only once the shop is off, a min
   assert.equal(await closedAt(), first, "another change keeps the original time");
   refused(await archive(), 409, "shop_closing");
   t.mock.timers.tick(1000);
-  open = 2;
-  for (const attempt of [archive, remove]) assert.match(refused(await attempt(), 409, "payments_unsettled").message, /^2 payments are still open on /);
+  // Each case says what a person can do about it.
+  const page = row("expired", null, new Date(Date.now() + 40 * 60_000).toISOString());
+  const cases: [Row[], string][] = [
+    [[row("reserved"), row("pending", "unavailable")],
+      "2 payments are still open on Shop. Wait for them to finish, or check them in the payment review list."],
+    [[row("expired", "late_payment")],
+      "Money arrived for 1 checkout on Shop after it ended. Check it in the payment review list, then mark it as handled."],
+    [[page],
+      "1 payment on Shop was closed, but the customer’s payment page may still be open. Wait up to 40 minutes, then try again."],
+    [[page, page, row("failed", "mismatch"), row("expired", "credentials"), row("pending")],
+      "1 payment is still open on Shop. Wait for it to finish, or check it in the payment review list. " +
+      "Money arrived for 2 checkouts on Shop after they ended. Check them in the payment review list, then mark them as handled. " +
+      "2 payments on Shop were closed, but the customers’ payment pages may still be open. Wait up to 40 minutes, then try again."]
+  ];
+  for (const [rows, message] of cases) {
+    open = rows;
+    for (const attempt of [archive, remove]) assert.equal(refused(await attempt(), 409, "payments_unsettled").message, message);
+  }
   open = { status: 500, code: "XX000" };
   refused(await archive(), 503, "payment_attempts_unavailable");
-  open = 0;
+  open = [];
 
   // Selling again starts over.
   await sell(["commerce"]);
@@ -226,6 +246,13 @@ test("a site with a shop is archived or deleted only once the shop is off, a min
   // A database whose payment tables were never installed has no payments.
   open = { status: 404, code: "PGRST205" };
   data(await archive());
+
+  // An archived site is checked too, although nobody can open it.
+  open = [row("expired", "late_payment")];
+  assert.match(refused(await remove(), 409, "payments_unsettled").message, /^Money arrived for 1 checkout .* Shop is archived, so restore it first\.$/);
+  open = { status: 500, code: "XX000" };
+  refused(await remove(), 503, "payment_attempts_unavailable");
+  open = [];
   assert.equal((await remove()).status, 200);
 });
 
