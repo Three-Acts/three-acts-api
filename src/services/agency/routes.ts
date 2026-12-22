@@ -50,7 +50,7 @@ import {
 import { ApiError, ok, readJsonBody } from "../http.js";
 import { getBlobStore } from "../cms/resolve-store.js";
 import { projectSharing, projectSharingConfigured, requireUnboundContentSite } from "../cms/project-content.js";
-import { inheritedSiteFeatures } from "../features.js";
+import { inheritedSiteFeatures, sharedSiteFeatures } from "../features.js";
 import { requireFinanceUnconfiguredForRetirement } from "../finance/lifecycle.js";
 import { shopBindingForSite, shopFeatureConflict } from "../shop/project-binding.js";
 import { requireUnboundShopSite } from "../shop/project-binding.js";
@@ -333,8 +333,8 @@ route("PATCH", "workspaces/:key/sites/:siteSlug/features", async (context) => {
     features: context.body.features,
     inherited: () => inheritedSiteFeatures(key, siteSlug),
     validate: (workspace, site, features) => {
-      if (sharedCms() && features.some((feature) => feature !== "analytics")) {
-        throw invalid("features", "Shared sites currently support editorial content and analytics only.");
+      if (sharedCms() && features.some((feature) => !sharedSiteFeatures.has(feature))) {
+        throw invalid("features", "Shared sites currently support editorial content, forms and analytics only.");
       }
       const conflict = shopFeatureConflict(shopBindingForSite(workspace, site), site.slug, features);
       if (conflict) throw invalid("features", conflict);

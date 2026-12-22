@@ -86,7 +86,9 @@ async function scanSite(files: Map<string, string>): Promise<AssetUse[]> {
   const store = getDataStore();
   const registry = siteCollectionRegistry();
   const collections = registry.filter(collection =>
-    hasPublishWorkflow(collection) || collection.id === "redirect-rules" || collection.id === "form-submissions");
+    hasPublishWorkflow(collection) || collection.id === "redirect-rules" ||
+    // Shared websites have no upload field on submissions, so their inbox can't hold a file.
+    (collection.id === "form-submissions" && collection.fields.some(({ key }) => key === "attachment")));
   const uses: AssetUse[] = [];
   for (let i = 0; i < collections.length; i += 4) {
     await Promise.all(collections.slice(i, i + 4).map(async collection => {

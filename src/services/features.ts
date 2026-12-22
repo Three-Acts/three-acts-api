@@ -3,6 +3,9 @@ import { sharedCms, currentAgency, currentSite, currentWorkspace, environmentPre
 import { ApiError } from "./http.js";
 import { canManageShopAtSite, sharedShopBinding, shopFeatureConflict, unconfigured } from "./shop/project-binding.js";
 
+/** Accounts and commerce need a dedicated database. */
+export const sharedSiteFeatures: ReadonlySet<SiteFeature> = new Set(["analytics", "forms"]);
+
 function configuredEnvironmentFeatures(workspaceKey: string, siteSlug: string): string | undefined {
   return process.env[`${environmentPrefix(workspaceKey, siteSlug)}PLATFORM_FEATURES`];
 }
@@ -36,7 +39,7 @@ export function siteFeatures(): SiteFeature[] {
   const workspaceKey = currentWorkspace()?.key ?? DEFAULT_WORKSPACE;
   const site = currentSite() ?? { slug: MAIN_SITE_SLUG };
   const features = effectiveSiteFeatures(workspaceKey, site);
-  if (sharedCms() && features.some((feature) => feature !== "analytics")) {
+  if (sharedCms() && features.some((feature) => !sharedSiteFeatures.has(feature))) {
     throw new ApiError(503, "features_unconfigured", "This site requires a dedicated transactional backend.");
   }
   const shop = sharedShopBinding();

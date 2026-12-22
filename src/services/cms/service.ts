@@ -6,7 +6,7 @@ import { validateReleaseRedirects } from "./redirects.js";
 import { lookup as dnsLookup, type LookupAddress } from "node:dns";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
-import { isCustomFormId } from "../../contracts/forms/index.js";
+import { isCustomFormId, OTHER_FORMS_ID } from "../../contracts/forms/index.js";
 import {
   CmsError,
   MAX_ASSET_UPLOAD_BYTES,
@@ -59,9 +59,11 @@ import { restoredPermissions } from "../../domains/forms/permissions.js";
 import { requireOrderDeletionAllowed, requireOrderUpdateAllowed } from "../finance/order-policy.js";
 import { deleteLocalOrder, saveLocalOrder } from "../shop/simulated-store.js";
 import { normalizeAnswerSnapshot } from "../forms/answers.js";
+import { hasSharedInbox } from "../forms/inbox-rules.js";
+import { formsNotInstalled } from "../forms/shared-submissions.js";
 import { requirePageRoute } from "./page-routes.js";
 import { deployHookConfigured, vercelProject } from "../vercel.js";
-import { currentSite, sharedCms, workspaceEnv, workspacesEnabled } from "../workspaces.js";
+import { currentSite, sharedCms, workspacesEnabled } from "../workspaces.js";
 import { getBlobStore, getDataStore } from "./resolve-store.js";
 import { confirmAsset, createLibraryAsset, replacementReceipt, stageAsset } from "./staged-assets.js";
 import { assetUses, fileUrl, requireAvailableFiles, requireUnusedAsset } from "./asset-uses.js";
@@ -255,15 +257,28 @@ function matchesAcceptMetadata(fileName: string, contentType: string, accept?: s
   });
 }
 
+/** The inbox has storage of its own on shared websites. A missing table must not hide the rest of the CMS. */
+async function submissionSummary(store: CmsDataStore, collection: CmsCollection): Promise<CmsCollectionSummary> {
+  const summary = { ...collection, ...(sharedCms() && { versionHistory: false }) };
+  try {
+    return {
+      ...summary,
+      ...(hasSharedInbox() && { unreadSubmissions: await store.countRecords(collection, { unread: true }) }),
+      count: await store.countRecords(collection),
+      queuedCount: 0
+    };
+  } catch (error) {
+    if (!formsNotInstalled(error)) throw error;
+    return { ...summary, count: 0, queuedCount: 0, unavailable: (error as Error).message };
+  }
+}
+
 export async function listCollections(visible: (id: string) => boolean = () => true): Promise<CmsCollectionSummary[]> {
   const store = getDataStore();
   return Promise.all(
-    siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id) && visible(id)).map(async (collection) => ({
+    siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id) && visible(id)).map(async (collection) => collection.id === FORM_SUBMISSIONS ? submissionSummary(store, collection) : ({
       ...collection,
       ...(sharedCms() && !hasPublishWorkflow(collection) && { versionHistory: false }),
-      ...(collection.id === FORM_SUBMISSIONS && workspaceEnv("FORM_INBOX")
-        ? { unreadSubmissions: await store.countRecords(collection, { unread: true }) }
-        : {}),
       count: await store.countRecords(collection),
       queuedCount: hasPublishWorkflow(collection) || (sharedCms() && collection.id === MEDIA_LIBRARY)
         ? await store.countRecords(collection, { publishStatus: "queued_to_publish" })
@@ -418,7 +433,8 @@ export async function createSystemRecord(
   id?: string,
   briefData?: string
 ): Promise<CmsRecord> {
-  const collection = getCollectionOrThrow(collectionId);
+  let collection = getCollectionOrThrow(collectionId);
+  if (collection.id === FORM_SUBMISSIONS && sharedCms()) collection = withFormOption(collection, values.form);
   await assertSingletonCapacity(collection, 1);
   const normalizedValues = await buildRecordValues(collection, values, undefined, { enforceRequired: true, allowReadOnlyInput: true });
   await assertUniqueValues(collection, [{ values: normalizedValues }]);
@@ -753,6 +769,17 @@ function rowError(error: unknown, index: number): unknown {
   return error;
 }
 
+/** Accept a form the website uses that has no current definition. */
+function withFormOption(collection: CmsCollection, form: unknown): CmsCollection {
+  if (!isCustomFormId(form)) return collection;
+  return {
+    ...collection,
+    fields: collection.fields.map((field) => field.key === "form" && field.type === "select" && !field.options.some(({ value }) => value === form)
+      ? { ...field, options: [...field.options, { label: form, value: form }] }
+      : field)
+  };
+}
+
 async function restoreFormSubmission(collection: CmsCollection, row: Record<string, CmsRecordValue>): Promise<Record<string, CmsRecordValue>> {
   row = { ...row, ...restoredPermissions(row), unread: "" };
   const form = row.form;
@@ -766,14 +793,9 @@ async function restoreFormSubmission(collection: CmsCollection, row: Record<stri
 
   const customFields = normalizeAnswerSnapshot(providedSnapshot);
   // A backup can retain a form removed from the site's current configuration.
-  const restoreCollection = {
-    ...collection,
-    fields: collection.fields.map((field) => field.key === "form" && field.type === "select" && !field.options.some(({ value }) => value === form)
-      ? { ...field, options: [...field.options, { label: form, value: form }] }
-      : field)
-  };
-  const values = await buildRecordValues(restoreCollection, row, undefined, { enforceRequired: true });
-  return { ...values, customFields };
+  const values = await buildRecordValues(withFormOption(collection, form), row, undefined, { enforceRequired: true });
+  const originalForm = form === OTHER_FORMS_ID && isCustomFormId(row.originalForm) ? row.originalForm : undefined;
+  return { ...values, customFields, ...(originalForm && { originalForm }) };
 }
 
 export async function importRecords(

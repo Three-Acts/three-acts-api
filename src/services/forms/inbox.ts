@@ -3,23 +3,7 @@ import { cmsOrigin, loadAgency } from "../agency/service.js";
 import { getCmsAuthMode, getCmsEditors } from "../auth/config.js";
 import { mayViewCollection } from "../auth/operations.js";
 import { escapeHtml, sendEmail } from "../email.js";
-import { agencyEnabled, currentSite, currentWorkspace, workspaceEnv, workspacesEnabled } from "../workspaces.js";
-
-/** A true entry enables only the queue. An email additionally requests a link. */
-export function inboxRule(form: unknown): { recipient?: string } | undefined {
-  const configured = workspaceEnv("FORM_INBOX");
-  if (!configured || typeof form !== "string") return;
-  try {
-    const rules: unknown = JSON.parse(configured);
-    if (!rules || typeof rules !== "object" || !Object.hasOwn(rules, form)) return;
-    const entry: unknown = Reflect.get(rules, form);
-    if (entry === true) return {};
-    if (typeof entry === "string" && /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(entry)) return { recipient: entry.toLowerCase() };
-  } catch {
-    // An invalid optional setting must never block the form.
-    console.warn("[forms] Check FORM_INBOX configuration.");
-  }
-}
+import { agencyEnabled, currentSite, currentWorkspace, workspacesEnabled } from "../workspaces.js";
 
 /** Resolve the recipient against current membership, never a public request value. */
 async function inboxAddress(email: string): Promise<string | undefined> {
