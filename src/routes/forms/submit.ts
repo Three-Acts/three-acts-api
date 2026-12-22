@@ -144,11 +144,11 @@ export default withApi(["POST"], async (request, response) => {
   }
   if (isObject(body) && isCustomFormId(body.form)) {
     const submission = await validateCustomSubmission(body);
-    await save(submission.email, {
+    await save(submission.email ?? "", {
       form: submission.id,
       formRevision: submission.revision,
       submittedBy: submission.name || "Form respondent",
-      email: submission.email,
+      email: submission.email ?? "",
       customFields: submission.snapshot,
       submittedAt: new Date().toISOString()
     });
