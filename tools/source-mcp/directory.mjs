@@ -14,7 +14,7 @@ const fieldKey = z.string().regex(/^[a-z][A-Za-z0-9]{0,31}$/);
 const collections = z.array(z.strictObject({
   id: collectionId, label: name, fields: z.array(z.strictObject({
     key: fieldKey, label: name, type: z.enum(["text","textarea","datetime","number","boolean","reference","image","file","video","link","select"]),
-    required: z.boolean().optional(), format: z.literal("rich-text").optional(),
+    required: z.boolean().optional(), helpText: z.string().max(160).optional(), format: z.literal("rich-text").optional(),
     collectionId: collectionId.optional(), cardinality: z.enum(["single","multiple"]).optional(),
     options: z.array(z.strictObject({ value: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/), label: name })).min(1).max(24).optional()
   })).max(24)
@@ -66,7 +66,7 @@ export function directory({ request, read, create, change }) {
     { ...site, features: z.array(slug).nullable(), ...confirm }, a => agency(website(a) + "/features", "PATCH", { features: a.features }));
 
   read("read_site_schema", "Read the schema version and custom collection definitions. Agency administrators only.", site, a => agency(website(a) + "/schema"));
-  change("update_site_schema", "Send the full custom collection list after read_site_schema. Title and slug are automatic. Agency administrators only. Add collections, optional fields or select options, or edit labels. A select field needs options with permanent values. Existing options cannot be removed. References must stay in this schema.",
+  change("update_site_schema", "Send the full custom collection list after read_site_schema. Title and slug are automatic. Agency administrators only. Add collections, fields or select options, edit labels and helpText, or change required. A field can only become required, or be added as required, when no saved item has it empty. Plain textarea becomes text only without saved paragraphs, and text can always become textarea. No other type changes. A select field needs options with permanent values. Existing options cannot be removed. References must stay in this schema.",
     { ...site, ...version, collections },
     a => agency(website(a) + "/schema", "PATCH", { expectedVersion: a.expectedVersion, collections: a.collections }));
   const removal = { ...site, ...version, collectionId, ...confirm };

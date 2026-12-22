@@ -4,7 +4,7 @@ import { requireOperator } from "../../services/auth/operations.js";
 import { sharedCms } from "../../services/workspaces.js";
 import { sharedHistory } from "../../services/cms/shared-store.js";
 import { getDataStore } from "../../services/cms/resolve-store.js";
-import { parseSharedCollections, siteCollectionRegistry } from "../../services/cms/site-registry.js";
+import { fieldContract, parseSharedCollections, siteCollectionRegistry } from "../../services/cms/site-registry.js";
 import { createRecord, saveRecord } from "../../services/cms/service.js";
 
 function invalid(): never {
@@ -54,8 +54,8 @@ export default withApi(["GET", "POST"], async (request, response) => {
   if (!item) throw new ApiError(404, "not_found", "Item not found in this publication.");
   if (collectionId.startsWith("custom-")) {
     const original = parseSharedCollections(JSON.stringify(snapshot.collections)).find(c => c.id === collectionId);
-    const contracts = (fields: typeof collection.fields) => fields.map(f => ({ ...f, label: "" }));
-    if (!original || JSON.stringify(contracts(original.fields)) !== JSON.stringify(contracts(collection.fields))) {
+    const contracts = (fields: typeof collection.fields) => JSON.stringify(fields.map(fieldContract));
+    if (!original || contracts(original.fields) !== contracts(collection.fields)) {
       throw new ApiError(409, "schema_changed", "The collection changed. Review the old values and copy compatible fields manually.");
     }
   }

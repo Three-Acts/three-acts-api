@@ -46,7 +46,7 @@ Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolut
 }
 ```
 
-3. Choose **Refresh collections** in the empty CMS or reload the editor. Title and slug are automatic for custom collections. Add optional fields and change labels in place. Use `delete_field` or `delete_collection` with the latest version and explicit confirmation. The API rejects referenced or populated collections and fields with draft or live data, including false and zero. Changing types or adding required fields still requires a migration. The API validates up to 16 custom collections with 24 custom fields each. The equivalent HTTP path is `GET` or `PATCH /api/cms/agency/workspaces/{key}/sites/{slug}/schema`.
+3. Choose **Refresh collections** in the empty CMS or reload the editor. Title and slug are automatic for custom collections. Add optional fields and change labels in place. Use `delete_field` or `delete_collection` with the latest version and explicit confirmation. The API rejects referenced or populated collections and fields with draft or live data, including false and zero. The API validates up to 16 custom collections with 24 custom fields each. The equivalent HTTP path is `GET` or `PATCH /api/cms/agency/workspaces/{key}/sites/{slug}/schema`.
    | Field `type` | Stored value |
    | --- | --- |
    | `text`, `textarea`, `number`, `boolean`, `datetime` | The value itself. A textarea can set `"format": "rich-text"`. |
@@ -56,6 +56,17 @@ Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolut
    | `reference` | A record in `collectionId`, or an ordered list with `"cardinality": "multiple"`. |
 
    Options can be added, reordered and relabelled. The API refuses an update that removes an option value.
+
+   A saved field can still change in these ways. The database checks the saved values, drafts and live ones, in the same transaction.
+
+   | Change | Allowed |
+   | --- | --- |
+   | `helpText`, one line of up to 160 characters shown with the field | Always |
+   | `text` to a plain `textarea` | Always |
+   | A plain `textarea` to `text` | While no saved text has a line break. Otherwise `409 text_has_paragraphs`. |
+   | `required` off | Always |
+   | `required` on, also for a new field | While no saved item has the field empty. Otherwise `409 field_is_empty`. False and zero are values. |
+   | Any other type | Never. Add a new field instead. |
 
    Collection definitions belong to the agency. Only agency owners and administrators can read or change them, over HTTP or MCP. Client workspace administrators and agency editors receive HTTP 403. The workspace view reports this as `capabilities.manageCollections`. Everyone with access to the site still edits its items.
 4. Use `restrict_editor` with `workspace`, `personId`, `projects` and `sites` to restrict an existing editor. This tool cannot make someone an administrator.

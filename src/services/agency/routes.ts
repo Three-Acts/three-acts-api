@@ -1,7 +1,7 @@
 import { availability, hostingView, provision } from "./provisioning.js";
 import { managedSites } from "./providers.js";
 import { readSiteConfig, updateSiteConfig } from "./site-config.js";
-import { removeSchemaEntry, siteSchema } from "./site-schema.js";
+import { removeSchemaEntry, saveSiteSchema, siteSchema } from "./site-schema.js";
 import { readSiteForms, readSiteUsage, saveSiteForms } from "./site-forms.js";
 import { randomBytes } from "node:crypto";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
@@ -320,7 +320,7 @@ route("PATCH", "workspaces/:key/sites/:siteSlug/schema", async (context) => {
   if (!sharedCms()) throw new ApiError(404, "feature_disabled", "Shared CMS is disabled.");
   const { key, siteSlug } = context.params;
   const { expectedVersion, collections } = context.body;
-  return (await run(context, siteSchema, { key, siteSlug, update: { expectedVersion, collections } })).result;
+  return saveSiteSchema(context.doc, context.person, { key, siteSlug }, { expectedVersion, collections });
 });
 route("POST", "workspaces/:key/sites/:siteSlug/schema/remove", async (context) => {
   if (!sharedCms()) throw new ApiError(404, "feature_disabled", "Shared CMS is disabled.");

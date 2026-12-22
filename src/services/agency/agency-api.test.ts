@@ -38,7 +38,7 @@ import { setDataStoreForTests } from "../cms/resolve-store.js";
 import { importAgencyFromEnvironment } from "./import.js";
 import { invitationMessage } from "./mailer.js";
 import { loadAgency, setAgencyStoreForTests } from "./service.js";
-import { MemoryAgencyStore } from "./store.js";
+import { MemoryAgencyStore, SupabaseAgencyStore } from "./store.js";
 import { setBlobStoreForTests } from "../cms/resolve-store.js";
 
 const SECRET = "fixture-auth-secret";
@@ -1035,6 +1035,59 @@ test("select options can be added, reordered and renamed, never removed", async 
   assert.match(JSON.stringify(refusal.body), /Keep every existing option of Level/);
   // A choice cannot turn into free text, or an image into a file.
   refused(await patch(2, [{ id: "custom-courses", label: "Courses", fields: [{ key: "level", type: "text", label: "Level" }] }]), 422);
+});
+
+test("help text, required and text length change after a field is saved, other types never", async t => {
+  await useAgency(t);
+  setEnv(t, { SOURCE_SHARED_CMS: "1" });
+  const path = "workspaces/cedar-house/sites/journal/schema";
+  const bio = { key: "bio", type: "text", label: "Bio" };
+  const patch = (expectedVersion: number, ...fields: object[]) =>
+    api<{ collections: unknown[] }>("PATCH", path, ama, { expectedVersion, collections: [{ id: "custom-people", label: "People", fields }] });
+  data(await patch(0, bio));
+  const helped = data(await patch(1, { ...bio, helpText: "  One line, in the third person.  " }));
+  assert.deepEqual(helped.collections, [{ id: "custom-people", label: "People", fields: [{ ...bio, helpText: "One line, in the third person." }] }]);
+  const cleared = data(await patch(2, { ...bio, helpText: "   " }));
+  assert.deepEqual(cleared.collections, [{ id: "custom-people", label: "People", fields: [bio] }]);
+  for (const helpText of ["x".repeat(161), "one\ntwo", "tab\there", 4, null]) refused(await patch(3, { ...bio, helpText }), 422);
+  data(await patch(3, { ...bio, type: "textarea", helpText: "x".repeat(160) }));
+  for (const change of [{ type: "textarea", format: "rich-text" }, { type: "number" }, { type: "image" }]) {
+    refused(await patch(4, { ...bio, ...change }), 422);
+  }
+  // Without a database that checks saved values these two changes wait. This store has none.
+  for (const change of [{ type: "text" }, { type: "textarea", required: true }]) {
+    refused(await patch(4, { ...bio, ...change }), 503, "schema_guard_required");
+  }
+  refused(await patch(4, { ...bio, type: "textarea" }, { key: "photo", type: "image", label: "Photo", required: true }), 503, "schema_guard_required");
+  data(await patch(4, { ...bio, type: "textarea" }, { key: "photo", type: "image", label: "Photo" }));
+  // A new collection has no items, so its fields can be required at once.
+  const team = { id: "custom-team", label: "Team", fields: [{ ...bio, required: true }] };
+  const current = data(await api<{ collections: unknown[] }>("GET", path, ama)).collections;
+  data(await api("PATCH", path, ama, { expectedVersion: 5, collections: [...current, team] }));
+  data(await api("PATCH", path, ama, { expectedVersion: 6, collections: [...current, { ...team, fields: [bio] }] }));
+});
+
+test("the database's reasons for refusing a schema change reach the person", async t => {
+  const answers = [
+    [{ message: "Text has paragraphs", details: "Bio" }, "text_has_paragraphs", "“Bio” has paragraphs in saved items, so it can’t become short text."],
+    [{ message: "Field is empty", details: "Photo" }, "field_is_empty",
+      "“Photo” is empty in some items. Fill it in everywhere before you make it required."],
+    [{ message: "Field still has values", details: null }, "schema_in_use",
+      "Empty the collection or clear all draft and live field values before removal."]
+  ] as const;
+  const store = new SupabaseAgencyStore("https://db.example.test", "fixture");
+  let guard: unknown;
+  let refusal: object = {};
+  t.mock.method(globalThis, "fetch", async (input: URL | string) => String(input).endsWith("/rpc/source_schema_guard")
+    ? Response.json(guard) : Response.json({ code: "PT409", hint: null, ...refusal }, { status: 409 }));
+  // The checks before schema/shared/008_dashboard.sql answered true.
+  for (guard of [true, null, 7]) assert.equal(await store.schemaGuardsInstalled(), false);
+  guard = 8;
+  assert.equal(await store.schemaGuardsInstalled(), true);
+  for (const [answer, code, message] of answers) {
+    refusal = answer;
+    await assert.rejects(store.write(sampleAgency(), 1), { status: 409, code, message });
+  }
 });
 
 test("shared sites expose only their declared editorial schema and cannot select starter collections", async t => {
