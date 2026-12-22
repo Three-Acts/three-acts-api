@@ -138,6 +138,12 @@ test("configured sites expose only their features over public and editor routes"
   for (const id of ["products", "product-categories", "product-reviews", "orders", "discount-codes", "customers"]) {
     assert.ok(!visible.includes(id), id);
   }
+  const testimonialFields = async (scope: typeof site | { workspace: string }) => result(
+    await request<Array<{ id: string; fields: Array<{ key: string }> }>>(collections, { ...scope, token })
+  ).find(({ id }) => id === "testimonials")!.fields.map(({ key }) => key);
+  const withShop = await testimonialFields({ workspace });
+  assert.ok(withShop.includes("product"));
+  assert.deepEqual(await testimonialFields(site), withShop.filter((key) => key !== "product"));
   const portal = result(await request<Array<{ id: string }>>(collections, { workspace, site: "portal", token })).map(({ id }) => id);
   assert.ok(portal.includes("customers"));
   assert.ok(!portal.includes("orders"));
