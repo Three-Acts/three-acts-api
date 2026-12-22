@@ -158,7 +158,7 @@ function isAddedSetting(collection: CmsCollection, key: string) {
 function requireAddedColumns(collection: CmsCollection, error: { code?: string; message?: string } | null) {
   if (error?.code !== "PGRST204") return;
   const missing = addedSettings.find((setting) => setting.collectionId === collection.id && error.message?.includes(`'${setting.column}'`));
-  if (missing) throw new CmsError("unavailable", `Apply the site’s ${missing.migration} migration before turning on this setting.`);
+  if (missing) throw new CmsError("validation", `This website’s database needs an update before this can be turned on. Ask your developer to apply the ${missing.migration} migration.`);
 }
 
 function mapRecordToRow(collection: CmsCollection, values: Record<string, CmsRecordValue>, stored?: Record<string, CmsRecordValue>): Record<string, unknown> {

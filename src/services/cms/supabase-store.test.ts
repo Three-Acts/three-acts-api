@@ -106,7 +106,7 @@ for (const { id, key, column, base, migration } of [
   await store.updateRecord(settings, workingRecord(record, { schemaMarkup: "{}" }));
   assert.equal(writes.length, 2);
   assert.ok(writes.every((write) => !(column in write)));
-  await assert.rejects(store.updateRecord(settings, workingRecord(record, { [key]: true })), { code: "unavailable", message: migration });
+  await assert.rejects(store.updateRecord(settings, workingRecord(record, { [key]: true })), { code: "validation", message: migration });
   row = { ...row, [column]: true };
   await store.updateRecord(settings, workingRecord(record, { [key]: false }));
   assert.equal(row[column], false);
