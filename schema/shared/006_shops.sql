@@ -100,6 +100,9 @@ begin
     perform source_private.shop_schema(ws,website,actor_id,session_nonce);
     return jsonb_build_object('installed',true,'created',false);
   end if;
+  -- An upgrade adds its steps before it lists the shops. Wait for one that has
+  -- started, and hold off the next until this shop is on the list.
+  lock table source_private.shop_template in share mode;
   if not exists (select from source_private.shop_template) then
     raise sqlstate 'PT503' using message='Shop template missing';
   end if;

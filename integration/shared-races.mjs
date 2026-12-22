@@ -106,4 +106,43 @@ test("a product edit never puts an older revision back on the website", () => se
   assert.equal(live, marker);
 }));
 
+test("two installs of one site create one shop", () => sessions(["first", "second"], async (first, second) => {
+  await first.run("begin");
+  assert.equal(JSON.parse(await first.run(install("one", "hidden"))).created, true);
+  const repeated = second.start(install("one", "hidden"));
+  await blocked(second, first);
+  await first.run("commit");
+  const { code, output } = await repeated;
+  assert.equal(code, "00000");
+  assert.deepEqual(JSON.parse(output), { created: false, installed: true });
+  assert.equal(await control.run("select (select count(*) from source_private.shops)=(select count(*) from pg_namespace where nspname ~ '^shop_[a-f0-9]{32}$')"), "t");
+}));
+
+const upgrade = name => `select source_private.add_shop_step((select max(position)+1 from source_private.shop_template),'${name}','alter table {{shop}}.customers add column ${name} text;');
+  select source_private.upgrade_shops()`;
+async function current(ws, site, column) {
+  const { code } = await control.start(`select public.source_shop('${ws}','${site}',null,null,'select','{"table":"customers","select":["${column}"]}')`);
+  assert.equal(code, "00000", `${ws}/${site} is missing the step`);
+}
+
+test("a shop installed during an upgrade gets the new step", () => sessions(["upgrader", "installer"], async (upgrader, installer) => {
+  await upgrader.run("begin");
+  await upgrader.run(upgrade("race_one"));
+  const installed = installer.start(install("one", "blog"));
+  await blocked(installer, upgrader);
+  await upgrader.run("commit");
+  assert.equal((await installed).code, "00000");
+  await current("one", "blog", "race_one");
+}));
+
+test("an upgrade started during an install reaches the new shop", () => sessions(["installer", "upgrader"], async (installer, upgrader) => {
+  await installer.run("begin");
+  await installer.run(install("two", "main"));
+  const upgraded = upgrader.start(`begin; ${upgrade("race_two")}; commit`);
+  await blocked(upgrader, installer);
+  await installer.run("commit");
+  assert.equal((await upgraded).code, "00000");
+  await current("two", "main", "race_two");
+}));
+
 test.after(() => { control.child.kill(); });
