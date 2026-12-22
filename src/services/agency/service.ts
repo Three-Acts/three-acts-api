@@ -160,7 +160,7 @@ export async function resolveAgencyScope(workspaceKey: string, siteSlug: string,
   return {
     workspace: { key: workspace.key, slug: workspace.slug, name: workspace.name, members: [], sites: workspace.sites },
     project,
-    site: { collections: site.collections, slug: site.slug, name: site.name, siteUrl: site.siteUrl, previewImageUrl: site.previewImageUrl, features: site.features, forms: site.forms, config: site.config },
+    site: { collections: site.collections, slug: site.slug, name: site.name, siteUrl: site.siteUrl, previewImageUrl: site.previewImageUrl, features: site.features, forms: site.forms, config: site.config, shop: site.shop },
     agency: doc
   };
 }

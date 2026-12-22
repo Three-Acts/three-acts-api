@@ -6,7 +6,7 @@ import { projectKeyForSite, type AgencyDocument, type ProjectView, type SiteConf
 import { ApiError } from "./http.js";
 import { storedSetting } from "./site-settings.js";
 
-export type Site = { collections?: unknown[]; slug: string; name: string; siteUrl?: string; previewImageUrl?: string; features?: SiteFeature[]; forms?: SiteForms; config?: SiteConfig };
+export type Site = { collections?: unknown[]; slug: string; name: string; siteUrl?: string; previewImageUrl?: string; features?: SiteFeature[]; forms?: SiteForms; config?: SiteConfig; shop?: true };
 /**
  * `key` is the workspace's immutable identity: environment prefixes, storage
  * paths, the `X-Workspace` header and shop sessions all use it. `slug` is

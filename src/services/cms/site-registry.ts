@@ -192,7 +192,7 @@ function parseCollections(input: string, referenceTargets: CmsCollection[]): Cms
 
 // Only the independent Pages, Assets and Settings screens use system definitions.
 const systemCollections = collectionRegistry.filter(collection => collection.settingsView);
-let cached: { input: string; shared: boolean; registry: CmsCollection[] } | undefined;
+let cached: { input: string; shared: boolean; shop: boolean; registry: CmsCollection[] } | undefined;
 
 function withFormOptions(registry: CmsCollection[]): CmsCollection[] {
   const options = formOptionsForSource();
@@ -219,6 +219,13 @@ const sharedSubmissions = collectionRegistry.filter(({ id }) => id === "form-sub
     ];
   })
 }));
+
+const shopIds = new Set(["products", "product-categories", "product-reviews", "orders", "customers", "discount-codes"]);
+const shopCollections = collectionRegistry.filter(({ id }) => shopIds.has(id));
+
+/** Kept in a shared site's own shop instead of its content. */
+export const isShopCollection = (collection: Pick<CmsCollection, "id">) => shopIds.has(collection.id);
+
 /** Without a shop there are no products to choose. The stored column keeps any earlier value. */
 function withoutShopFields(registry: CmsCollection[]): CmsCollection[] {
   try {
@@ -239,14 +246,15 @@ function forSite(registry: CmsCollection[]): CmsCollection[] {
 
 export function siteCollectionRegistry(): CmsCollection[] {
   const shared = sharedCms();
+  const shop = shared && Boolean(currentSite()?.shop);
   const input = shared ? JSON.stringify(currentSite()?.collections ?? []) : workspaceEnv("CMS_EDITORIAL_COLLECTIONS");
   if (input === undefined) return forSite(collectionRegistry);
-  if (cached?.input === input && cached.shared === shared) return forSite(cached.registry);
+  if (cached?.input === input && cached.shared === shared && cached.shop === shop) return forSite(cached.registry);
   try {
     const registry = shared
-      ? [...systemCollections, ...sharedSubmissions, ...parseSharedCollections(input)]
+      ? [...systemCollections, ...(shop ? shopCollections : []), ...sharedSubmissions, ...parseSharedCollections(input)]
       : [...collectionRegistry, ...parseEditorialCollections(input)];
-    cached = { input, shared, registry };
+    cached = { input, shared, shop, registry };
     return forSite(registry);
   } catch {
     throw new ApiError(503, "collections_unconfigured", "Check the website's editorial collection configuration.");

@@ -81,6 +81,8 @@ export type Site = {
   forms?: SiteForms;
   /** Commerce, payment and email settings with encrypted credentials. Only the config route returns it. */
   config?: SiteConfig;
+  /** Its shop exists in the shared database. Set once and never removed, even while commerce is off. */
+  shop?: true;
   createdAt: string;
 };
 

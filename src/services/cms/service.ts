@@ -57,7 +57,7 @@ import {
 import { hasSiteFeatureConfiguration, isCollectionEnabled, requireCollectionFeature, siteFeatures } from "../features.js";
 import { restoredPermissions } from "../../domains/forms/permissions.js";
 import { requireOrderDeletionAllowed, requireOrderUpdateAllowed } from "../finance/order-policy.js";
-import { deleteLocalOrder, saveLocalOrder } from "../shop/simulated-store.js";
+import { deleteLocalOrder, hasOrderDatabase, saveLocalOrder } from "../shop/simulated-store.js";
 import { normalizeAnswerSnapshot } from "../forms/answers.js";
 import { hasSharedInbox } from "../forms/inbox-rules.js";
 import { formsNotInstalled } from "../forms/shared-submissions.js";
@@ -68,7 +68,7 @@ import { getBlobStore, getDataStore } from "./resolve-store.js";
 import { confirmAsset, createLibraryAsset, replacementReceipt, stageAsset } from "./staged-assets.js";
 import { assetUses, fileUrl, requireAvailableFiles, requireUnusedAsset } from "./asset-uses.js";
 import { validatePublicationProjection } from "./selected-publication.js";
-import { siteCollectionRegistry } from "./site-registry.js";
+import { isShopCollection, siteCollectionRegistry } from "./site-registry.js";
 import { journalCollections } from "./project-content.js";
 import { rebuildAfterWithdrawal, rebuildJournalReaders } from "./journal-rebuild.js";
 import { submissionRestore } from "./submission-restore.js";
@@ -278,7 +278,7 @@ export async function listCollections(visible: (id: string) => boolean = () => t
   return Promise.all(
     siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id) && visible(id)).map(async (collection) => collection.id === FORM_SUBMISSIONS ? submissionSummary(store, collection) : ({
       ...collection,
-      ...(sharedCms() && !hasPublishWorkflow(collection) && { versionHistory: false }),
+      ...(sharedCms() && !hasPublishWorkflow(collection) && !isShopCollection(collection) && { versionHistory: false }),
       count: await store.countRecords(collection),
       queuedCount: hasPublishWorkflow(collection) || (sharedCms() && collection.id === MEDIA_LIBRARY)
         ? await store.countRecords(collection, { publishStatus: "queued_to_publish" })
@@ -572,7 +572,7 @@ export async function saveRecord(
     }
     await requireAvailableFiles([normalizedValues], existing.values);
   }
-  const result = collection.id === "orders" && store.name !== "supabase"
+  const result = collection.id === "orders" && !hasOrderDatabase(store)
     ? await saveLocalOrder(store, nextRecord, revision)
     : await commitRows(store, collection, [nextRecord], () => store.updateRecord(collection, nextRecord, revision));
 
@@ -606,7 +606,7 @@ export async function deleteRecord(collectionId: string, recordId: string, repor
   const registry = siteCollectionRegistry();
   const deleted = await withTypedReferenceLock(store, registry, collection, async () => {
     await assertTypedDeleteAllowed(registry, collectionId, recordId, async (source) => (await store.listRecords(source, {})).records);
-    return collection.id === "orders" && store.name !== "supabase"
+    return collection.id === "orders" && !hasOrderDatabase(store)
       ? deleteLocalOrder(store, recordId)
       : store.deleteRecord(collection, recordId, asset?.modifiedAt);
   });

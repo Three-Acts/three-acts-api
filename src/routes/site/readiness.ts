@@ -7,10 +7,10 @@ import { publicationMarker, verificationOrigin } from "../../services/publishing
 import { sitePricing } from "../../services/shop/checkout.js";
 import { sharedShopBinding, withProjectShopData } from "../../services/shop/project-shop.js";
 import { getServiceClient } from "../../services/supabase.js";
-import { isHosted, sharedCms, workspaceEnv } from "../../services/workspaces.js";
+import { currentSite, isHosted, sharedCms, workspaceEnv } from "../../services/workspaces.js";
 
 async function checkDatabase() {
-  if (sharedCms()) return; // publicationMarker checks the selected site through the scoped RPC.
+  if (sharedCms() && !currentSite()?.shop) return; // publicationMarker checks the selected site through the scoped RPC.
   const client = getServiceClient();
   if (!client) throw new Error("No site database");
   const { data, error } = await client.rpc("platform_site_ready").abortSignal(AbortSignal.timeout(4000));
