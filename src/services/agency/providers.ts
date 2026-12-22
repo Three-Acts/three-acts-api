@@ -275,6 +275,19 @@ async function siteStorage(workspace: string, slug: string, staging: boolean, si
   return ensureSiteBucket(workspace + "/" + slug, true).catch(failed);
 }
 
+/** Lets a site install the private SDK package. Vercel writes these lines to `.npmrc` before installing. */
+function packageAccess(): string | undefined {
+  const token = process.env.SOURCE_PACKAGES_TOKEN?.trim();
+  if (!token) return;
+  // A line break or space would change the file's meaning. Never repeat the value.
+  if (!/^[A-Za-z0-9_]+$/.test(token)) stop("github", "SOURCE_PACKAGES_TOKEN on the API isn’t a valid GitHub token. Replace or remove it, then retry.");
+  return [
+    "registry=https://registry.npmjs.org",
+    "@three-acts:registry=https://npm.pkg.github.com/",
+    "//npm.pkg.github.com/:_authToken=" + token
+  ].join("\n");
+}
+
 export async function configureProject(host: SiteHosting, workspace: string, slug: string, staging: boolean, siteCreatedAt: string) {
   const id = staging ? host.stagingId : host.productionId;
   if (!id || host.productionId === host.stagingId) stop("vercel", "Production and staging need separate Vercel projects.");
@@ -293,6 +306,8 @@ export async function configureProject(host: SiteHosting, workspace: string, slu
   const storage = await siteStorage(workspace, slug, staging, siteCreatedAt);
   const values = { API_ORIGIN: api, PUBLIC_WORKSPACE: workspace, PUBLIC_SITE: slug, PUBLIC_MEDIA_ORIGIN: storage?.origin ?? media, VITE_SITE_URL: origin };
   await Promise.all(Object.entries(values).map(([key, value]) => setEnv(id, key, value, ["production", "preview"])));
+  const npmrc = packageAccess();
+  if (npmrc) await setEnv(id, "NPM_RC", npmrc, ["production", "preview"], true);
   if (staging) {
     const secret = buildCredential(workspace + "/" + slug, id);
     if (!secret) throw new ApiError(503, "hosting_unavailable", "Set SOURCE_STAGING_KEY on the API.");

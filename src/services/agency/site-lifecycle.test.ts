@@ -77,7 +77,8 @@ function providers(t: TestContext) {
     /** `lost`: created, but the reply never arrives. `dropped`: never created. A number: refused with that status. */
     fail: undefined as { on: Kind; how: "lost" | "dropped" | number } | undefined,
     reads: undefined as { host: string; status: number } | undefined,
-    bucket: undefined as string | undefined
+    bucket: undefined as string | undefined,
+    env: [] as { project: string; key: string; value: string; type: string; target: string[] }[], failEnv: undefined as string | undefined
   };
   const missing = () => Response.json({ message: "provider-private" }, { status: 404 });
   const rejected = (status: number) => Response.json({ error: { message: "provider-private github-token-value vercel-token-value" } }, { status });
@@ -135,7 +136,10 @@ function providers(t: TestContext) {
     const [, , , id, rest] = pathname.split("/");
     const project = [...state.projects.values()].find(p => p.id === id || p.name === id);
     if (!project) return missing();
-    if (rest === "env") return Response.json({ created: true });
+    if (rest === "env") {
+      state.env.push({ project: project.name, ...body });
+      return body.key === state.failEnv ? rejected(400) : Response.json({ created: true });
+    }
     if (rest === "domains") return Response.json({ domains: project.domains });
     return Response.json(project);
   });
@@ -441,4 +445,37 @@ test("a storage bucket that was there before the site is refused", async t => {
   // A new bucket passes the ownership check. This fixture has no R2 zone, so storage setup itself then stops.
   state.bucket = new Date().toISOString();
   assert.match((await retry()).problem!.message, /couldn’t be set up/);
+});
+
+test("new sites can install the private SDK package only when the server has a token for it", async t => {
+  setup(t, hosted);
+  const state = providers(t);
+  const token = "ghp_packagesFixture123";
+  const start = async () => {
+    setAgencyStoreForTests(new MemoryAgencyStore(sampleAgency()));
+    state.repos.clear();
+    state.projects.clear();
+    state.env = [];
+    const view = data(await api("POST", sites, ama, request));
+    assert.doesNotMatch(JSON.stringify(view) + JSON.stringify((await loadAgency({ fresh: true })).doc), /packagesFixture/);
+    return launch(view);
+  };
+  const saved = () => state.env.filter(({ key }) => key === "NPM_RC");
+  for (const unset of [undefined, " "]) {
+    if (unset) process.env.SOURCE_PACKAGES_TOKEN = unset;
+    assert.equal((await start()).state, "ready");
+    assert.deepEqual(saved(), []);
+  }
+  process.env.SOURCE_PACKAGES_TOKEN = token + "\n";
+  assert.equal((await start()).state, "ready");
+  const value = "registry=https://registry.npmjs.org\n@three-acts:registry=https://npm.pkg.github.com/\n//npm.pkg.github.com/:_authToken=" + token;
+  assert.deepEqual(saved(), ["launch", "launch-staging"].map(project =>
+    ({ project, key: "NPM_RC", value, type: "sensitive", target: ["production", "preview"] })));
+  state.failEnv = "NPM_RC";
+  assert.equal((await start()).problem?.provider, "vercel");
+  state.failEnv = undefined;
+  process.env.SOURCE_PACKAGES_TOKEN = token + "\nregistry=https://elsewhere.example";
+  const malformed = await start();
+  assert.match(malformed.problem!.message, /SOURCE_PACKAGES_TOKEN/);
+  assert.deepEqual(saved(), []);
 });
