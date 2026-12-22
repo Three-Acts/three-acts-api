@@ -9,7 +9,7 @@ import { MemoryDataStore } from "../cms/memory-store.js";
 import { setDataStoreForTests } from "../cms/resolve-store.js";
 import { getRecord, listPublishedRecords, setPublishStatus } from "../cms/service.js";
 import { withWorkspace } from "../workspaces.js";
-import { readStaging, stageReviewed } from "./staging.js";
+import { readStaging, stagePreview, stageReviewed } from "./staging.js";
 
 const collectionId = "article-categories";
 const modifiedAt = "2026-12-10T11:00:00Z";
@@ -34,6 +34,7 @@ test("staging snapshots hold reviewed and live content only, with a site-specifi
   t.after(() => { process.env = original; setDataStoreForTests(undefined); });
   let staged: Awaited<ReturnType<typeof readStaging>> | undefined;
   let rejectConcurrentEdit = false;
+  let previewing = false;
   let writes = 0;
   const db = await listen(t, createServer(async (req, res) => {
     const path = req.url?.split("?")[0];
@@ -54,7 +55,8 @@ test("staging snapshots hold reviewed and live content only, with a site-specifi
       const { queues, live_revision, content } = JSON.parse(text);
       assert.equal(live_revision, liveRevision);
       assert.ok(Array.isArray(queues.articles));
-      assert.equal(queues.article_categories.length, 2);
+      if (previewing) assert.deepEqual(queues.article_categories.map(({ id }: { id: string }) => id), ["rewrite"]);
+      else assert.equal(queues.article_categories.length, 2);
       assert.equal(queues.orders, undefined);
       if (rejectConcurrentEdit) return res.writeHead(409).end(JSON.stringify({ code: "PT409" }));
       writes++;
@@ -80,7 +82,7 @@ test("staging snapshots hold reviewed and live content only, with a site-specifi
     [collectionId]: [
       record("rewrite", "queued_to_publish", "previous"), record("new", "queued_to_publish"),
       record("working", "draft", "public"), record("unreleased", "draft"), record("removed", "not_published"),
-      record("unchanged", "published", "unchanged")
+      record("unchanged", "published", "unchanged"), { ...record("incomplete", "draft"), values: { name: "", slug: "incomplete" } }
     ],
     orders: [record("private", "published", "private")],
     products: [record("disabled", "published", "disabled")],
@@ -130,6 +132,43 @@ test("staging snapshots hold reviewed and live content only, with a site-specifi
     assert.deepEqual(await listPublishedRecords(collectionId, {}), previous);
     assert.equal((await getRecord(collectionId, "rewrite")).publishStatus, "queued_to_publish");
     assert.equal((await getRecord(collectionId, "unreleased")).publishStatus, "draft");
+    // A preview adds one record of any status to live content and the queue.
+    // At this point only "rewrite" is queued.
+    const names = async () => (await readStaging()).collections[collectionId].map(row => row.values.name).sort();
+    const pick = async (id: string) => [{ collectionId, id, modifiedAt: (await getRecord(collectionId, id)).modifiedAt }];
+    const base = ["public", "rewrite", "unchanged"];
+    previewing = true;
+    for (const [reviewed, published, expected] of [
+      [[], 1, base],
+      [await pick("unchanged"), 1, base],
+      [await pick("rewrite"), 1, base],
+      [await pick("working"), 2, ["rewrite", "unchanged", "working"]],
+      [await pick("unreleased"), 2, [...base, "unreleased"]],
+      [await pick("removed"), 2, ["public", "removed", "rewrite", "unchanged"]]
+    ] as const) {
+      const result = await stagePreview([...reviewed]);
+      const saved = await readStaging();
+      assert.deepEqual(result, { published, revision: saved.revision, preview: true });
+      assert.equal(saved.preview, true);
+      assert.deepEqual(await names(), [...expected].sort());
+      assert.doesNotMatch(JSON.stringify(saved), /private|previous|secret/);
+    }
+    assert.deepEqual(await listPublishedRecords(collectionId, {}), previous);
+    for (const [id, status] of [["rewrite", "queued_to_publish"], ["working", "draft"], ["removed", "not_published"]] as const) {
+      assert.equal((await getRecord(collectionId, id)).publishStatus, status);
+    }
+    const kept = await readStaging();
+    await assert.rejects(stagePreview([...await pick("working"), ...await pick("unreleased")]), { code: "validation" });
+    await assert.rejects(stagePreview([{ collectionId, id: "working", modifiedAt: "2026-12-01T00:00:00Z" }]), { code: "conflict" });
+    await assert.rejects(stagePreview([{ collectionId, id: "missing", modifiedAt }]), { code: "conflict" });
+    for (const other of ["orders", "products", "media-library"]) {
+      await assert.rejects(stagePreview([{ collectionId: other, id: "private", modifiedAt }]), { code: "validation" });
+    }
+    await assert.rejects(stagePreview(await pick("incomplete")), { code: "validation", message: /can't be previewed.*Name/ });
+    assert.deepEqual(await readStaging(), kept);
+    previewing = false;
+    await stageReviewed([{ collectionId, id: "unreleased", modifiedAt }], "selected");
+    assert.equal("preview" in await readStaging(), false);
     if (staged) staged.site = "alpha/main";
     assert.equal((await read()).status, 503);
   });

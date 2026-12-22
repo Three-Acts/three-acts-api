@@ -1321,9 +1321,7 @@ export async function validatedQueue(collectionId?: string, reviewed?: ReviewedR
   if (scope === "selected" && (!Array.isArray(reviewed) || !reviewed.length)) {
     throw new CmsError("validation", "Review at least one saved change before publishing.");
   }
-  const collections = (collectionId
-    ? [getCollectionOrThrow(collectionId)]
-    : siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id))).filter(c => hasPublishWorkflow(c) || (sharedCms() && c.id === MEDIA_LIBRARY));
+  const collections = publishedCollections(collectionId);
   const store = getDataStore();
   const remaining = reviewed === undefined ? undefined : reviewedVersions(reviewed);
   const queues: PublicationQueues = {};
@@ -1351,6 +1349,55 @@ export async function validatedQueue(collectionId?: string, reviewed?: ReviewedR
     }
   }
   if (remaining?.size) throw stale();
+  await validateRelease(collections, queued);
+  return { collections, queues, queued };
+}
+
+function publishedCollections(collectionId?: string) {
+  return (collectionId
+    ? [getCollectionOrThrow(collectionId)]
+    : siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id))).filter(c => hasPublishWorkflow(c) || (sharedCms() && c.id === MEDIA_LIBRARY));
+}
+
+/**
+ * A preview holds the whole current queue plus at most one more saved record,
+ * with the same checks as publishing. `queues` names only the real queue, so
+ * the database can confirm that it hasn't changed. Other drafts stay out.
+ */
+export async function previewQueue(reviewed: ReviewedRecord[]) {
+  reviewedVersions(reviewed);
+  if (reviewed.length > 1) throw new CmsError("validation", "Preview one saved item at a time.");
+  const [chosen] = reviewed;
+  const collections = publishedCollections();
+  if (chosen && !collections.some(c => c.id === chosen.collectionId && hasPublishWorkflow(c))) {
+    throw new CmsError("validation", "This item has no website preview.");
+  }
+  const store = getDataStore();
+  const queues: PublicationQueues = {};
+  const queued = new Map<string, CmsRecord[]>();
+  for (const collection of collections) {
+    const { records } = await store.listRecords(collection, { publishStatus: "queued_to_publish" });
+    queues[collection.tableName] = records.map(({ id, modifiedAt }) => ({ id, modifiedAt }));
+    const included = [...records];
+    if (chosen?.collectionId === collection.id) {
+      const record = await store.getRecord(collection, chosen.id);
+      if (!record || record.modifiedAt !== chosen.modifiedAt) {
+        throw new CmsError("conflict", "This item changed. Refresh it before previewing.");
+      }
+      // The live version already stands for an unchanged published record.
+      if (record.publishStatus !== "published" && !records.some(({ id }) => id === record.id)) included.push(record);
+    }
+    queued.set(collection.id, included);
+    await validatePublishRecords(collection, included, "previewed");
+    if (included.length) await assertUniqueValues(collection, included);
+  }
+  await validateRelease(collections, queued);
+  return { collections, queues, queued };
+}
+
+/** Redirects, references and live slugs must still work once these records join the live content. */
+async function validateRelease(collections: CmsCollection[], queued: Map<string, CmsRecord[]>) {
+  const store = getDataStore();
   const [live, rules] = await Promise.all([
     sharedCms() ? { records: [] } : listPublishedRecords("articles", {}),
     store.listRecords(getCollectionOrThrow("redirect-rules"), {})
@@ -1365,7 +1412,6 @@ export async function validatedQueue(collectionId?: string, reviewed?: ReviewedR
       ? (await listPublishedRecords(id, {})).records
       : (await store.listRecords(collection, {})).records;
   });
-  return { collections, queues, queued };
 }
 
 export async function publishQueued(collectionId?: string, reviewed?: ReviewedRecord[], scope?: "selected"): Promise<{ published: number; revision?: string; journalRebuildFailures?: JournalRebuildFailure[] }> {
