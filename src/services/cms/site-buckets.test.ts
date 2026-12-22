@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { S3Client, ListObjectsV2Command, PutBucketCorsCommand } from "@aws-sdk/client-s3";
-import { ensureSiteBucket, flatKey, libraryKey, siteBucket, siteObject } from "./site-buckets.js";
+import { S3Client, ListObjectsV2Command, PutBucketCorsCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import { bucketAvailable, ensureSiteBucket, folders, siteFileKey, libraryKey, siteBucket, siteObject } from "./site-buckets.js";
 import { R2BlobStore } from "./r2-blob-store.js";
 import { siteKey } from "../workspaces.js";
 import { imageKey } from "./image-replacements.js";
@@ -9,14 +9,17 @@ import { imageKey } from "./image-replacements.js";
 const id = "42b16320-8808-480b-8231-83302a784bae";
 const path = "media_library/file/" + id + "/hero.home.webp";
 
-test("one root file with the upload id, preserving the useful part of the name", () => {
-  assert.equal(flatKey(path), "hero.home_" + id + ".webp");
-  assert.equal(libraryKey.exec(flatKey(path))?.[1], id);
-  assert.equal(flatKey("products/video/" + id + "-tour.mp4"), "tour-" + id + ".mp4");
+test("one folder per file type with the upload id, preserving the useful part of the name", () => {
+  assert.equal(siteFileKey(path, "image/webp"), "media/hero.home_" + id + ".webp");
+  assert.equal(libraryKey.exec(siteFileKey(path, "image/webp"))?.[1], id);
+  assert.equal(siteFileKey("products/video/" + id + "-tour.mp4", "video/mp4"), "videos/tour-" + id + ".mp4");
+  assert.equal(siteFileKey("posts/image/" + id + "-image.jpg", "image/jpeg"), "cms-images/image-" + id + ".jpg");
+  assert.equal(siteFileKey("media_library/file/" + id + "/guide.pdf", "application/pdf"), "pdf/guide_" + id + ".pdf");
+  assert.ok(!siteObject("media/extra/hero_" + id + ".svg"));
   assert.ok(siteObject("tour-" + id + ".mp4"));
   assert.ok(!libraryKey.test("tour-" + id + ".mp4"));
-  assert.ok(!siteObject("../" + flatKey(path)));
-  assert.throws(() => flatKey("bad/path"));
+  assert.ok(!siteObject("../" + siteFileKey(path, "image/webp")));
+  assert.throws(() => siteFileKey("bad/path", "image/png"));
 });
 
 test("bucket and origin isolation, concurrent setup, direct uploads and failed provisioning", async t => {
@@ -29,6 +32,8 @@ test("bucket and origin isolation, concurrent setup, direct uploads and failed p
   assert.notEqual(siteBucket("client/a")?.bucket, siteBucket("other/a")?.bucket);
   assert.notEqual(siteBucket("client/main")?.bucket, siteBucket("client/a")?.bucket);
   assert.ok(siteBucket("client/" + "a".repeat(100))!.bucket.length <= 63);
+  assert.equal(siteBucket("agency/lumacast", true)?.bucket, "lumacast");
+  assert.equal(siteBucket("agency/lumacast", true)?.domain, "lumacast-assets.example.org");
   let connect = 0;
   let denied = true;
   let occupied = false;
@@ -42,9 +47,15 @@ test("bucket and origin isolation, concurrent setup, direct uploads and failed p
     }
     return new Response(null, { status: init.method === "GET" ? 404 : 200 });
   });
+  const markers: string[] = [];
   let cors = 0;
   t.mock.method(S3Client.prototype, "send", async (command: unknown) => {
     if (command instanceof ListObjectsV2Command) return { Contents: occupied ? [{ Key: "private" }] : [] };
+    if (command instanceof PutObjectCommand) {
+      assert.equal(command.input.IfNoneMatch, "*");
+      markers.push(command.input.Key!);
+      return {};
+    }
     assert.ok(command instanceof PutBucketCorsCommand);
     assert.deepEqual(command.input.CORSConfiguration?.CORSRules?.[0].AllowedOrigins, [process.env.R2_UPLOAD_ORIGIN]);
     cors++;
@@ -54,6 +65,7 @@ test("bucket and origin isolation, concurrent setup, direct uploads and failed p
   const upload = () => store.prepareUpload({ bucket: "cms-assets", path, contentType: "image/webp", size: 36 });
   await assert.rejects(upload, /unavailable/);
   denied = false;
+  assert.equal(await bucketAvailable("new-site"), true);
   occupied = true;
   await assert.rejects(upload, /unavailable/);
   assert.equal(connect, 0);
@@ -61,13 +73,14 @@ test("bucket and origin isolation, concurrent setup, direct uploads and failed p
   const [asset] = await Promise.all([upload(), ensureSiteBucket(siteKey())]);
   assert.equal(connect, 1);
   assert.equal(cors, 1);
-  assert.equal(new URL(asset.uploadUrl).pathname, "/" + storage.bucket + "/" + flatKey(path));
-  assert.equal(asset.url, storage.origin + "/" + flatKey(path));
-  assert.equal(imageKey(asset.url), "/" + flatKey(path));
-  assert.deepEqual(store.locate(asset.url), { bucket: storage.bucket, path: flatKey(path) });
-  const other = siteBucket("another/website")!.origin + "/" + flatKey(path);
+  assert.deepEqual(markers, folders.map(folder => folder + "/"));
+  assert.equal(new URL(asset.uploadUrl).pathname, "/" + storage.bucket + "/" + siteFileKey(path, "image/webp"));
+  assert.equal(asset.url, storage.origin + "/" + siteFileKey(path, "image/webp"));
+  assert.equal(imageKey(asset.url), "/" + siteFileKey(path, "image/webp"));
+  assert.deepEqual(store.locate(asset.url), { bucket: storage.bucket, path: siteFileKey(path, "image/webp") });
+  const other = siteBucket("another/website")!.origin + "/" + siteFileKey(path, "image/webp");
   assert.equal(store.locate(other), null);
   assert.equal(imageKey(other), undefined);
-  assert.equal(store.locate(storage.origin + "/../" + flatKey(path)), null);
+  assert.equal(store.locate(storage.origin + "/../" + siteFileKey(path, "image/webp")), null);
   assert.equal(imageKey("https://assets.example.org/client/sites/a/cms-assets/" + path, "client/a"), "/client/sites/a/cms-assets/" + path);
 });

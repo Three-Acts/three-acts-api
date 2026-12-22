@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { dispatch } from "../src/http/dispatch.ts";
 import { connect } from "../tools/source-mcp/test-client.mjs";
 import { MemoryBlobStore } from "../src/services/cms/memory-store.ts";
-import { flatKey, siteBucket } from "../src/services/cms/site-buckets.ts";
+import { siteFileKey, siteBucket } from "../src/services/cms/site-buckets.ts";
 import { setBlobStoreForTests } from "../src/services/cms/resolve-store.ts";
 import { createRecord, listCollections, listPublishedRecords, publishQueued, saveRecord, setPublishStatus } from "../src/services/cms/service.ts";
 import { withWorkspace } from "../src/services/workspaces.ts";
@@ -255,14 +255,14 @@ try {
   const prefix = siteBucket("cedar-house/journal").origin + "/";
   setBlobStoreForTests({
     name: "memory",
-    async upload({ path }) { const key = flatKey(path); return { path: key, url: prefix + key }; },
+    async upload({ path }) { const key = siteFileKey(path, "image/webp"); return { path: key, url: prefix + key }; },
     locate(url) { return url.startsWith(prefix) ? { bucket: "fixture", path: url.slice(prefix.length) } : null; }
   });
   const image = { fileName: "a.webp", assetName: "Cover", contentType: "image/webp", data: "YQ==", confirm: true };
   const cover = await asAdmin("upload_asset", image);
   const key = record => new URL(record.values.file).pathname;
   const original = key(cover);
-  assert.equal(original, "/a_" + cover.id + ".webp");
+  assert.equal(original, "/media/a_" + cover.id + ".webp");
   const lookup = async (paths, site = "journal") => {
     const res = await originalFetch(new URL("/api/site/media", endpoint), {
       method: "POST", headers: { "content-type": "application/json", "x-workspace": w.key, "x-site": site },
