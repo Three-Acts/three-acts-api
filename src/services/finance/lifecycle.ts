@@ -24,18 +24,19 @@ export function openPaymentsError(total: number): ApiError {
     { unsettled: total });
 }
 
-function storesFinance(config: SiteConfig | undefined): boolean {
-  return Boolean(config?.payments || hostedProviders.credentialKeys.some((key) => config?.secrets && Object.hasOwn(config.secrets, key)));
+/** A shared site's shop can hold open payments even after its payment settings are gone, so it is always checked. */
+function mayHoldPayments({ config, shop }: Pick<Site, "config" | "shop">): boolean {
+  return Boolean(shop || config?.payments || hostedProviders.credentialKeys.some((key) => config?.secrets && Object.hasOwn(config.secrets, key)));
 }
 
 /**
  * Run before the retirement command. Returns the sites whose saved payments
  * are paused with none open, and throws for any that aren't.
  */
-export async function settledFinanceSites(workspaceKey: string, sites: readonly Pick<Site, "slug" | "config">[]): Promise<Set<string>> {
+export async function settledFinanceSites(workspaceKey: string, sites: readonly Pick<Site, "slug" | "config" | "shop">[]): Promise<Set<string>> {
   const settled = new Set<string>();
-  for (const { slug, config } of sites) {
-    if (!storesFinance(config)) continue;
+  for (const { slug, config, shop } of sites) {
+    if (!mayHoldPayments({ config, shop })) continue;
     if (config?.payments) requirePaymentsPaused(config);
     const { total } = await unsettledPayments(workspaceKey, slug);
     if (total) throw openPaymentsError(total);
@@ -50,7 +51,7 @@ export async function settledFinanceSites(workspaceKey: string, sites: readonly 
  * with the site, so they only need to be in `settled` and still paused.
  */
 export function requireFinanceUnconfiguredForRetirement(
-  workspaceKey: string, site: Pick<Site, "slug" | "config">, settled: ReadonlySet<string> = new Set()
+  workspaceKey: string, site: Pick<Site, "slug" | "config" | "shop">, settled: ReadonlySet<string> = new Set()
 ): void {
   const prefix = environmentPrefix(workspaceKey, site.slug);
   const selected = process.env[prefix + "PAYMENT_PROVIDER"];
@@ -58,7 +59,7 @@ export function requireFinanceUnconfiguredForRetirement(
       process.env[prefix + "FINANCE_RECONCILE_TOKEN"]) {
     throw new ApiError(409, "finance_site_active", "Drain this site’s payment attempts and remove its Finance configuration before retiring it.");
   }
-  if (!storesFinance(site.config)) return;
+  if (!mayHoldPayments(site)) return;
   if (site.config?.payments) requirePaymentsPaused(site.config);
   if (!settled.has(site.slug)) {
     throw new ApiError(409, "finance_site_active", "Check that this site’s payments have settled before retiring it.");
