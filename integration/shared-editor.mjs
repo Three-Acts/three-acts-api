@@ -10,6 +10,7 @@ import { connect } from "../tools/source-mcp/test-client.mjs";
 import { MemoryBlobStore } from "../src/services/cms/memory-store.ts";
 import { siteFileKey, siteBucket } from "../src/services/cms/site-buckets.ts";
 import { setBlobStoreForTests } from "../src/services/cms/resolve-store.ts";
+import { writeInitialSiteSettings } from "../src/services/cms/initial-settings.ts";
 import { listRecordVersions, restoreRecordVersion } from "../src/services/cms/history.ts";
 import { createRecord, listCollections, listPublishedRecords, publishQueued, saveRecord, setPublishStatus } from "../src/services/cms/service.ts";
 import { withWorkspace } from "../src/services/workspaces.ts";
@@ -267,7 +268,7 @@ try {
   const prefix = siteBucket("cedar-house/journal").origin + "/";
   setBlobStoreForTests({
     name: "memory",
-    async upload({ path }) { const key = siteFileKey(path, "image/webp"); return { path: key, url: prefix + key }; },
+    async upload({ path, contentType }) { const key = siteFileKey(path, contentType); return { path: key, url: prefix + key }; },
     locate(url) { return url.startsWith(prefix) ? { bucket: "fixture", path: url.slice(prefix.length) } : null; }
   });
   const image = { fileName: "a.webp", assetName: "Cover", contentType: "image/webp", data: "YQ==", confirm: true };
@@ -312,6 +313,96 @@ try {
   await replace(edited, "fourth.webp");
   assert.deepEqual(await lookup([original]), { [original]: key(next) });
   console.log("Verified image-only publication, review conflicts, history, staging and site isolation");
+
+  // Documents follow the same path, and must stay documents.
+  const pdf = await asAdmin("upload_asset", { ...image, fileName: "menu.pdf", assetName: "Menu", contentType: "application/pdf" });
+  const swap = { recordId: pdf.id, expectedModifiedAt: pdf.modifiedAt, data: image.data, confirm: true };
+  await asAdmin("replace_asset", { ...swap, fileName: "menu.webp", contentType: "image/webp" }, 400);
+  const menu = await asAdmin("replace_asset", { ...swap, fileName: "menu-2.pdf", contentType: "application/pdf" });
+  assert.deepEqual(await lookup([key(pdf)]), {});
+  await asAdmin("publish_site", { ...production, reviewed: (await asAdmin("review_queue")).reviewed });
+  assert.deepEqual(await lookup([key(pdf)]), { [key(pdf)]: key(menu) });
+  console.log("Passed document replacement on the next publish");
+
+  // A client's own workspace administrator edits content, never collections.
+  const client = SAMPLE_PEOPLE.hannah;
+  const clientToken = signSessionToken({ sub: client.id, email: client.email, name: client.name, scope: "cms", ttlSeconds: 600 }, process.env.AUTH_SECRET).token;
+  const hosted = new Client({ name: "client-admin", version: "1" });
+  const local = await connect(api, clientToken);
+  await hosted.connect(new StreamableHTTPClientTransport(endpoint, { fetch: originalFetch, requestInit: { headers: { Authorization: "Bearer " + clientToken } } }));
+  const definitions = await asAdmin("read_site_schema");
+  try {
+    for (const asClient of [call(local), call(hosted)]) {
+      assert.ok((await asClient("list_items", { collectionId: collection })).records);
+      await asClient("read_site_schema", {}, 403);
+      await asClient("update_site_schema", { expectedVersion: definitions.version, collections: [] }, 403);
+      await asClient("delete_collection", { collectionId: extra.id, expectedVersion: definitions.version, confirm: true }, 403);
+      await asClient("delete_field", { collectionId: extra.id, fieldKey: "show", expectedVersion: definitions.version, confirm: true }, 403);
+    }
+  } finally {
+    await Promise.all([local.close(), hosted.close()]);
+  }
+  assert.deepEqual(await asAdmin("read_site_schema"), definitions);
+
+  const rooms = { id: "custom-rooms", label: "Rooms", fields: [
+    { key: "photo", label: "Photo", type: "image" }, { key: "brochure", label: "Brochure", type: "file" },
+    { key: "tour", label: "Tour", type: "video" }, { key: "booking", label: "Booking", type: "link", required: true },
+    { key: "size", label: "Size", type: "select", options: [{ value: "small", label: "Small" }, { value: "large", label: "Large" }] }
+  ] };
+  await asAdmin("update_site_schema", { expectedVersion: definitions.version, collections: [...definitions.collections, rooms] });
+  const values = { title: "Garden", slug: "garden", booking: "/book", size: "large" };
+  for (const bad of [{ booking: "javascript:alert(1)" }, { booking: " JaVaScRiPt:alert(1)" }, { booking: "data:text/html,x" }, { size: "huge" }]) {
+    await asEditor("create_item", { collectionId: rooms.id, values: { ...values, ...bad } }, 400);
+  }
+  const room = await asEditor("create_item", { collectionId: rooms.id, values });
+  const waiting = await asEditor("create_item", { collectionId: rooms.id, values: { ...values, title: "Queued", slug: "queued" } });
+  await asEditor("create_item", { collectionId: rooms.id, values: { ...values, title: "Other draft", slug: "other" } });
+  await asEditor("set_item_status", { collectionId: rooms.id, recordIds: [waiting.id], publishStatus: "queued_to_publish", confirm: true });
+
+  // Preview: live content, the queue and one chosen record.
+  const session = async (path, bearer, body) => {
+    const res = await originalFetch(new URL(path, endpoint), { method: body ? "POST" : "GET", ...(body && { body: JSON.stringify(body) }), headers: {
+      "content-type": "application/json", authorization: "Bearer " + bearer, "x-workspace": w.key, "x-site": "journal"
+    } });
+    return { status: res.status, ...await res.json() };
+  };
+  const { version } = (await session("/api/cms/publishing", token)).data.environments.staging;
+  const previewed = (reviewed, extraBody = {}) => session("/api/cms/publish", token, { target: "staging", preview: true, version, reviewed, ...extraBody });
+  const chosen = ({ id, modifiedAt }) => ({ collectionId: rooms.id, id, modifiedAt });
+  const titles = async () => (await readStage()).collections[rooms.id].map(row => row.values.title).sort();
+  const queueBefore = (await asEditor("review_queue")).reviewed;
+  const shown = await previewed([chosen(room)]);
+  assert.equal(shown.status, 200, JSON.stringify(shown));
+  assert.deepEqual(shown.data, { published: 2, revision: (await readStage()).revision, preview: true });
+  assert.deepEqual(await titles(), ["Garden", "Queued"]);
+  assert.equal((await readStage()).preview, true);
+  assert.equal((await previewed([])).status, 200);
+  assert.deepEqual(await titles(), ["Queued"]);
+  for (const extraBody of [{ target: "production" }, { scope: "selected" }, { collectionId: rooms.id }, { version: undefined }, { preview: "yes" }]) {
+    assert.equal((await previewed([chosen(room)], extraBody)).status, 400);
+  }
+  assert.equal((await previewed([chosen(room)], { version: "changed" })).status, 409);
+  assert.equal((await previewed([{ ...chosen(room), modifiedAt: waiting.createdAt }])).status, 409);
+  assert.deepEqual((await asEditor("review_queue")).reviewed, queueBefore);
+  assert.equal((await asEditor("get_item", { collectionId: rooms.id, recordId: room.id })).publishStatus, room.publishStatus);
+  assert.equal((await run("journal", false, () => listPublishedRecords(rooms.id, {}))).total, 0);
+  await asAdmin("publish_site", { target: "staging", reviewed: queueBefore, confirm: true });
+  assert.equal("preview" in await readStage(), false);
+  console.log("Passed new field types, client administrator refusal and single-record staging preview");
+
+  // A new site has its settings live before anyone opens Source.
+  const createdSite = await session("/api/cms/agency/workspaces/cedar-house/sites", adminToken, { name: "Harbour Café", slug: "harbour" });
+  assert.equal(createdSite.status, 200, JSON.stringify(createdSite));
+  await writeInitialSiteSettings(w.key, "harbour", owner.id);
+  const initial = JSON.parse(query("select jsonb_agg(payload) from source_private.records where workspace='cedar-house' and site='harbour'"));
+  assert.equal(initial.length, 1);
+  assert.equal(initial[0].publishStatus, "published");
+  assert.deepEqual(initial[0].liveValues, initial[0].values);
+  assert.equal(initial[0].values.siteName, "Harbour Café");
+  assert.equal(initial[0].values.allowStagingIndexing, false);
+  assert.equal(query("select count(*) from source_private.checkpoints where workspace='cedar-house' and site='harbour'"), "1");
+  assert.equal((await run("harbour", false, () => listPublishedRecords("site-settings", {}))).total, 1);
+  console.log("Passed initial published settings for a new site");
   console.log("Passed real MCP → HTTP → SQL edits, history, media, isolation, conflicts and guarded schema changes");
 } finally {
   await Promise.all([admin.close(), editor.close(), remote.close()]);
