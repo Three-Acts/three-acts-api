@@ -469,7 +469,13 @@ test("archiving keeps everything for a restore, reserves the slug and shows only
   assert.deepEqual(archived.hosting, doc.hosting);
   assert.equal(canOpenSite(archived, P.cameron.id, cedar(archived), "journal"), false);
   const [view] = directoryView(archived, P.hannah.id);
-  assert.deepEqual(view.archivedSites, [{ slug: "journal", name: "Journal", archivedAt: NOW }]);
+  assert.deepEqual(view.archivedSites, [
+    { slug: "journal", name: "Journal", siteUrl: "https://journal.cedarhouse.example", archivedAt: NOW, archivedBy: "Hannah Reid" }
+  ]);
+  const unknown = structuredClone(archived);
+  cedar(unknown).archivedSites![0].archivedBy = "person-who-left";
+  delete cedar(unknown).archivedSites![0].site.siteUrl;
+  assert.deepEqual(directoryView(unknown, P.hannah.id)[0].archivedSites, [{ slug: "journal", name: "Journal", archivedAt: NOW }]);
   assert.equal(view.sites.some(({ slug }) => slug === "journal"), false);
   assert.equal("archivedSites" in directoryView(archived, P.daniel.id)[0], false);
   refused(archived, P.hannah.id, createSite, { key, name: "Journal", slug: "journal" }, "address_taken");
