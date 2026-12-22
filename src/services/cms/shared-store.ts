@@ -1,11 +1,12 @@
 import { approvedFile, fileAliases, queueReplacement } from "./media-replacements.js";
 import { isDeepStrictEqual } from "node:util";
 import { createClient } from "@supabase/supabase-js";
-import { CmsError, hasPublishWorkflow, type CmsCollection, type CmsRecord, type ListRecordsOptions, type PublishStatus } from "../../domains/cms-schema/index.js";
+import { CmsError, columnForField, hasPublishWorkflow, type CmsCollection, type CmsRecord, type ListRecordsOptions, type PublishStatus } from "../../domains/cms-schema/index.js";
 import { ApiError } from "../http.js";
 import { requestScope, type Scope } from "../workspaces.js";
 import { RecordCollectionEngine, type StoredRecord } from "./collection-engine.js";
-import { siteCollectionRegistry } from "./site-registry.js";
+import { isShopCollection, siteCollectionRegistry } from "./site-registry.js";
+import { shopError } from "../shop/shared-shop.js";
 import type { RecordVersion, VersionQuery } from "./versions.js";
 import {
   markPublished, selectFileDeletions, type CmsDataStore, type FileDeletionQuery, type NewRecordRow,
@@ -13,6 +14,9 @@ import {
 } from "./store.js";
 
 type SharedRecord = StoredRecord & { editHistory?: RecordVersion[] };
+
+/** What publishing or staging also changes in the site's shop, in the same database transaction. */
+type ShopRelease = { queues: PublicationQueues; liveRevision: string; selected: boolean; columns?: Record<string, Record<string, string>> };
 
 type Snapshot = {
   generation: number;
@@ -57,25 +61,47 @@ function unavailable(): never {
   throw new CmsError("unavailable", "The shared website database is unavailable.");
 }
 
+/** Separates the shop's tables from the content. A site without a shop has no release, and publishes as it always has. */
+function shopRelease(queues: PublicationQueues, liveRevision: string | undefined, selected: boolean): { content: PublicationQueues; shop?: ShopRelease } {
+  if (!requestScope().site.shop) return { content: queues };
+  if (!liveRevision) throw new CmsError("unavailable", "Cannot verify the site's current publication.");
+  const collections = new Map(siteCollectionRegistry().filter(isShopCollection).map((collection) => [collection.tableName, collection]));
+  const inShop = Object.entries(queues).filter(([table, rows]) => collections.has(table) && (!selected || rows.length));
+  return {
+    content: Object.fromEntries(Object.entries(queues).filter(([table]) => !collections.has(table))),
+    shop: {
+      queues: Object.fromEntries(inShop), liveRevision, selected,
+      // The database reads the values itself. Only the trusted field names are sent.
+      columns: Object.fromEntries(inShop.map(([table]) => {
+        const collection = collections.get(table)!;
+        return [table, Object.fromEntries(collection.fields.map((field) => [field.key, columnForField(collection, field)]))];
+      }))
+    }
+  };
+}
+
+const queueSize = (queues: PublicationQueues) => Object.values(queues).reduce((total, rows) => total + rows.length, 0);
+
 // Never accept actor, site or workspace from a mutation body. Only
 // requireAgencySiteAuth can attach a verified editor to this request.
-async function rpc<T>(operation: string, input: object = {}): Promise<T> {
+async function rpc<T>(operation: string, input: object = {}, shop?: ShopRelease): Promise<T> {
   const { workspace, site, editor } = requestScope();
   const url = process.env.AGENCY_SUPABASE_URL;
   const key = process.env.AGENCY_SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) unavailable();
   const db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-  const procedure = operation === "history" ? "source_history" :
+  const procedure = shop ? "source_shop_publish" : operation === "history" ? "source_history" :
     operation === "stage" || operation === "read_staging" ? "source_staging" : "source_cms";
   const { data, error } = await db.rpc(procedure, {
     ws: workspace.key, website: site.slug, actor_id: editor?.id ?? null,
-    session_nonce: editor?.sessionVersion ?? null, operation,
-    input: { ...input, collections: site.collections ?? [] }
+    session_nonce: editor?.sessionVersion ?? null, operation: shop && operation === "commit" ? "publish" : operation,
+    input: { ...input, ...shop, collections: site.collections ?? [] }
   }).abortSignal(AbortSignal.timeout(8000));
   if (error?.code === "PT404") throw new ApiError(404, "not_found", "Site or version unavailable.");
   if (error?.code === "PT409") conflict();
   if (error?.code === "PT403") throw new ApiError(403, "forbidden", "Site access was revoked.");
   if (error?.code === "PT413") throw new ApiError(413, "site_full", "The shared site reached its content limit.");
+  if (shop && error) throw shopError(error) === error ? new CmsError("unavailable", "Could not confirm publication. Refresh the queue and check the site database.") : shopError(error);
   if (error || data == null) unavailable();
   return data;
 }
@@ -110,9 +136,9 @@ class SharedStore implements CmsDataStore {
     return { revision: snapshot.revision, files: fileAliases(snapshot.records["media-library"] ?? [], reviewed) };
   }
 
-  async stage(snapshot: { revision: string }) {
+  async stage(snapshot: { revision: string }, queues: PublicationQueues, liveRevision: string, selected: boolean) {
     const { generation } = await this.read();
-    const saved = await rpc<string>("stage", { generation, snapshot });
+    const saved = await rpc<string>("stage", { generation, snapshot }, shopRelease(queues, liveRevision, selected).shop);
     if (saved !== snapshot.revision) conflict();
   }
 
@@ -124,7 +150,7 @@ class SharedStore implements CmsDataStore {
     return new RecordCollectionEngine(collection, state.records[collection.id] ??= [], undefined, id => state.records[id], history);
   }
 
-  private mutate<T>(change: (state: Snapshot) => T, publish = false) {
+  private mutate<T>(change: (state: Snapshot) => T, publish = false, shop?: ShopRelease) {
     const run = this.pending.then(async () => {
       if (!this.actor) throw new ApiError(403, "forbidden", "Sign in to edit this website.");
       const before = await this.read();
@@ -143,14 +169,14 @@ class SharedStore implements CmsDataStore {
         for (const id of old.keys()) remove.push({ collection, id });
       }
       if (remove.length || put.length || !isDeepStrictEqual(before.deletions, after.deletions) || publish) {
-        const saved = await rpc<Pick<Snapshot, "generation" | "revision">>("commit", {
+        const saved = await rpc<Pick<Snapshot, "generation" | "revision"> & { published?: number }>("commit", {
           generation: before.generation, put, remove, deletions: after.deletions, publish
-        });
+        }, shop);
         if (saved.generation !== before.generation + 1 || !saved.revision) unavailable();
         this.snapshot = Promise.resolve({ ...after, generation: saved.generation, revision: saved.revision });
-        return { result, revision: saved.revision };
+        return { result, revision: saved.revision, shopItems: saved.published ?? 0 };
       }
-      return { result, revision: before.revision };
+      return { result, revision: before.revision, shopItems: 0 };
     });
     this.pending = run.then(() => undefined, () => undefined);
     return run;
@@ -222,10 +248,12 @@ class SharedStore implements CmsDataStore {
   }
   private async publish(queues: PublicationQueues, liveRevision: string | undefined, selected: boolean) {
     const registry = siteCollectionRegistry();
-    const { result, revision } = await this.mutate(state => {
+    const { content, shop } = shopRelease(queues, liveRevision, selected);
+    const expectedShopItems = shop ? queueSize(shop.queues) : 0;
+    const { result, revision, shopItems } = await this.mutate(state => {
       if (liveRevision !== undefined && state.revision !== liveRevision) conflict();
       let media: Set<string> | undefined;
-      const engines = Object.entries(queues).map(([table, expected]) => {
+      const engines = Object.entries(content).map(([table, expected]) => {
         const c = registry.find(item => item.tableName === table);
         if (!c || (!hasPublishWorkflow(c) && c.id !== "media-library")) conflict();
         const engine = this.engine(state, c);
@@ -236,16 +264,17 @@ class SharedStore implements CmsDataStore {
         if (c.id === "media-library" && expected.length) media = new Set(expected.map(row => row.id));
         return engine;
       });
-      const { published } = RecordCollectionEngine.publishSelected(engines, queues);
-      if (selected && !published) conflict();
+      const { published } = RecordCollectionEngine.publishSelected(engines, content);
+      if (selected && !published && !expectedShopItems) conflict();
       if (media) {
         for (const row of state.records["media-library"]) {
           if (media.has(row.id)) row.liveValues = approvedFile(row.values);
         }
       }
       return published;
-    }, true);
-    return { published: result, revision };
+    }, true, shop);
+    if (shopItems !== expectedShopItems) throw new CmsError("unavailable", "Could not confirm publication. Refresh the queue and check the site database.");
+    return { published: result + shopItems, revision };
   }
   async queueFileDeletions(urls: string[], requestedAt: string) {
     await this.mutate(state => {
