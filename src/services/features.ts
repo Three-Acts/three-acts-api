@@ -1,4 +1,4 @@
-import { LEGACY_SITE_FEATURES, SHOP_FEATURES, parseSiteFeatures, type SiteFeature } from "../contracts/site-contract.js";
+import { LEGACY_SITE_FEATURES, SHOP_FEATURES, SITE_FEATURES, parseSiteFeatures, type SiteFeature } from "../contracts/site-contract.js";
 import { sharedCms, currentAgency, currentSite, currentWorkspace, environmentPrefix, MAIN_SITE_SLUG, DEFAULT_WORKSPACE } from "./workspaces.js";
 import { ApiError } from "./http.js";
 import { canManageShopAtSite, sharedShopBinding, shopFeatureConflict, unconfigured } from "./shop/project-binding.js";
@@ -6,6 +6,11 @@ import { canManageShopAtSite, sharedShopBinding, shopFeatureConflict, unconfigur
 /** A shared site gets its own shop when one of these features is turned on. */
 export function needsShop(features: readonly SiteFeature[]): boolean {
   return features.some((feature) => SHOP_FEATURES.has(feature));
+}
+
+/** What the current installation can turn on for a website. */
+export function availableSiteFeatures(): SiteFeature[] {
+  return [...SITE_FEATURES];
 }
 
 function configuredEnvironmentFeatures(workspaceKey: string, siteSlug: string): string | undefined {

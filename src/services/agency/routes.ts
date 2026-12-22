@@ -56,7 +56,7 @@ import { ApiError, ok, readJsonBody } from "../http.js";
 import { writeInitialSiteSettings } from "../cms/initial-settings.js";
 import { getBlobStore } from "../cms/resolve-store.js";
 import { projectSharing, projectSharingConfigured, requireUnboundContentSite } from "../cms/project-content.js";
-import { inheritedSiteFeatures } from "../features.js";
+import { availableSiteFeatures, inheritedSiteFeatures } from "../features.js";
 import { requireFinanceUnconfiguredForRetirement, settledFinanceSites } from "../finance/lifecycle.js";
 import { requireUnboundShopSite } from "../shop/project-binding.js";
 import { agencyEnabled, sharedCms } from "../workspaces.js";
@@ -347,7 +347,8 @@ route("PATCH", "workspaces/:key/sites/:siteSlug/project", async (context) => {
 });
 route("GET", "workspaces/:key/sites/:siteSlug/features", async ({ doc, person, params }) => {
   const { key, siteSlug } = params;
-  return queryAgency(doc, siteFeatureSettings, person.id, { key, siteSlug, inherited: () => inheritedSiteFeatures(key, siteSlug) });
+  const settings = queryAgency(doc, siteFeatureSettings, person.id, { key, siteSlug, inherited: () => inheritedSiteFeatures(key, siteSlug) });
+  return { ...settings, available: availableSiteFeatures() };
 });
 route("PATCH", "workspaces/:key/sites/:siteSlug/features", async (context) => {
   const { key, siteSlug } = context.params;
