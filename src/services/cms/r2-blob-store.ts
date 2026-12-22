@@ -1,7 +1,8 @@
 import { DeleteObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { CmsError } from "../../domains/cms-schema/index.js";
-import { MAIN_SITE_SLUG, currentSite, currentWorkspace } from "../workspaces.js";
+import { MAIN_SITE_SLUG, currentSite, currentWorkspace, siteKey } from "../workspaces.js";
+import { ensureSiteBucket, flatKey, siteBucket, siteClient, siteObject } from "./site-buckets.js";
 import { cmsBuckets, type CmsBlobStore, type StoredBlob } from "./store.js";
 
 const CACHE_CONTROL = "public, max-age=31536000, immutable";
@@ -53,16 +54,25 @@ export class R2BlobStore implements CmsBlobStore {
     return site === MAIN_SITE_SLUG ? `${workspace}/` : `${workspace}/sites/${site}/`;
   }
 
-  private object(input: { bucket: string; path: string; scope?: "agency" }) {
+  private dedicated?: S3Client;
+
+  private async object(input: { bucket: string; path: string; scope?: "agency" }) {
+    if (input.scope !== "agency") {
+      const storage = await ensureSiteBucket(siteKey());
+      if (storage) {
+        const path = flatKey(input.path);
+        return { path, url: storage.origin + "/" + path, bucket: storage.bucket, client: this.dedicated ??= siteClient() };
+      }
+    }
     // The agency's own files sit beside the workspaces.
     const prefix = input.scope === "agency" ? "" : this.sitePrefix();
     const path = `${prefix}${input.bucket}/${input.path}`;
     const url = `${this.origin}/${path.split("/").map(encodeURIComponent).join("/")}`;
-    return { path, url };
+    return { path, url, bucket: this.bucket, client: this.client };
   }
 
   async prepareUpload(input: Parameters<NonNullable<CmsBlobStore["prepareUpload"]>>[0]) {
-    const object = this.object(input);
+    const { path, url, bucket, client } = await this.object(input);
     const contentDisposition = disposition(input.contentType);
     const headers = {
       "Cache-Control": CACHE_CONTROL,
@@ -71,20 +81,20 @@ export class R2BlobStore implements CmsBlobStore {
       "If-None-Match": "*"
     };
     const command = new PutObjectCommand({
-      Bucket: this.bucket,
-      Key: object.path,
+      Bucket: bucket,
+      Key: path,
       CacheControl: CACHE_CONTROL,
       ContentDisposition: contentDisposition,
       ContentLength: input.size,
       ContentType: input.contentType,
       IfNoneMatch: "*"
     });
-    const uploadUrl = await getSignedUrl(this.client, command, {
+    const uploadUrl = await getSignedUrl(client, command, {
       expiresIn: UPLOAD_EXPIRES_SECONDS,
       // The browser supplies Content-Length from the File body.
       signableHeaders: new Set([...Object.keys(headers).map((name) => name.toLowerCase()), "content-length"])
     });
-    return { ...object, uploadUrl, headers };
+    return { path, url, uploadUrl, headers };
   }
 
   /**
@@ -93,6 +103,11 @@ export class R2BlobStore implements CmsBlobStore {
    * main) and agency files fail that, so they're never located.
    */
   locate(url: string): StoredBlob | null {
+    const storage = siteBucket(siteKey());
+    if (storage && url.startsWith(storage.origin + "/")) {
+      const path = url.slice(storage.origin.length + 1);
+      return siteObject(path) ? { bucket: storage.bucket, path } : null;
+    }
     if (!url.startsWith(`${this.origin}/`)) return null;
     let key: string;
     try {
@@ -108,14 +123,17 @@ export class R2BlobStore implements CmsBlobStore {
 
   async delete(blob: StoredBlob): Promise<void> {
     // S3 and R2 answer a delete of a missing key with success.
-    await this.client.send(new DeleteObjectCommand({ Bucket: blob.bucket, Key: blob.path }));
+    const client = blob.bucket === this.bucket ? this.client :
+      blob.bucket === siteBucket(siteKey())?.bucket && siteObject(blob.path) ? this.dedicated ??= siteClient() : undefined;
+    if (!client) throw new CmsError("validation", "Unknown website file.");
+    await client.send(new DeleteObjectCommand({ Bucket: blob.bucket, Key: blob.path }));
   }
 
   async upload(input: Parameters<CmsBlobStore["upload"]>[0]) {
-    const object = this.object(input);
-    await this.client.send(new PutObjectCommand({
-      Bucket: this.bucket,
-      Key: object.path,
+    const { path, url, bucket, client } = await this.object(input);
+    await client.send(new PutObjectCommand({
+      Bucket: bucket,
+      Key: path,
       Body: input.data,
       ContentLength: input.data.length,
       ContentType: input.contentType,
@@ -123,6 +141,6 @@ export class R2BlobStore implements CmsBlobStore {
       CacheControl: CACHE_CONTROL,
       IfNoneMatch: "*"
     }));
-    return object;
+    return { path, url };
   }
 }

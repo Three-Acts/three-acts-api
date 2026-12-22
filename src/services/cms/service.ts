@@ -256,7 +256,7 @@ export async function listCollections(visible: (id: string) => boolean = () => t
         ? { unreadSubmissions: await store.countRecords(collection, { unread: true }) }
         : {}),
       count: await store.countRecords(collection),
-      queuedCount: hasPublishWorkflow(collection)
+      queuedCount: hasPublishWorkflow(collection) || (sharedCms() && collection.id === MEDIA_LIBRARY)
         ? await store.countRecords(collection, { publishStatus: "queued_to_publish" })
         : 0
     }))
@@ -1296,7 +1296,7 @@ function reviewedVersions(reviewed: ReviewedRecord[]): Set<string> {
 export async function validatedQueue(collectionId?: string, reviewed?: ReviewedRecord[]) {
   const collections = (collectionId
     ? [getCollectionOrThrow(collectionId)]
-    : siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id))).filter(hasPublishWorkflow);
+    : siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id))).filter(c => hasPublishWorkflow(c) || (sharedCms() && c.id === MEDIA_LIBRARY));
   const store = getDataStore();
   const remaining = reviewed === undefined ? undefined : reviewedVersions(reviewed);
   const queues: PublicationQueues = {};

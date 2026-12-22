@@ -59,6 +59,7 @@ const routes = {
   "/api/shop/discounts/validate": () => import("../routes/shop/discounts/validate.js"),
   "/api/shop/quote": () => import("../routes/shop/quote.js"),
   "/api/site/staging": () => import("../routes/site/staging.js"),
+  "/api/site/media": () => import("../routes/site/media.js"),
   "/api/site/revision": () => import("../routes/site/revision.js"),
   "/api/site/readiness": () => import("../routes/site/readiness.js"),
   "/api/finance/recovery": () => import("../routes/finance/recovery.js"),

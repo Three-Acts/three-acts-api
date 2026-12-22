@@ -19,6 +19,7 @@ type Snapshot = {
   revision: string;
   collections: Record<string, CmsRecord[]>;
   redirects: ReturnType<typeof publicRedirects>;
+  media?: Record<string, string>;
 };
 
 function stagingSecret(): string | undefined {
@@ -75,9 +76,15 @@ export async function stageReviewed(reviewed: ReviewedRecord[]): Promise<{ publi
 
 async function assemble(collections: CmsCollection[], queued: Map<string, CmsRecord[]>, revision: string) {
   const snapshot: Snapshot = { site: siteKey(), revision, collections: {}, redirects: [] };
+  if (sharedCms()) {
+    const media = queued.get("media-library") ?? [];
+    const { files } = await sharedStore().images(new Set(media.map(row => row.id)));
+    if (Object.keys(files).length) snapshot.media = files;
+  }
   let remaining = maxRows;
   let bytes = 0;
   for (const collection of collections) {
+    if (collection.id === "media-library") continue;
     const live = await listPublishedRecords(collection.id, { limit: remaining + 1 }, { omitAnalyticsSettings: true });
     if (live.total > remaining) tooLarge();
     const rows = new Map(live.records.map((record) => [record.id, record]));

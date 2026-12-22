@@ -201,7 +201,7 @@ export class RecordCollectionEngine {
     // Profile or product edits can race a simulated checkout within one clock tick.
     // Keep their optimistic revisions distinct even in the local stores.
     const previous = Date.parse(stored.modifiedAt);
-    const modifiedAt = (this.collection.id === "customers" || this.collection.id === "products") && Number.isFinite(previous)
+    const modifiedAt = (this.collection.id === "customers" || this.collection.id === "products" || this.collection.id === "media-library") && Number.isFinite(previous)
       ? new Date(Math.max(Date.now(), previous + 1))
       : new Date();
     // A live patch (site-driven stock changes) lands in the snapshot too, so

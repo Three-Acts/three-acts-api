@@ -1,4 +1,5 @@
 import type { SiteHosting } from "../../domains/agency/index.js";
+import { ensureSiteBucket } from "../cms/site-buckets.js";
 import { ApiError } from "../http.js";
 import { buildCredential, sharedCms } from "../workspaces.js";
 
@@ -141,7 +142,8 @@ export async function configureProject(host: SiteHosting, workspace: string, slu
       (staging && result.domains.some(d => !d.name.endsWith(".vercel.app")))) unavailable();
   const origin = "https://" + alias;
   const { api, media } = policy();
-  const values = { API_ORIGIN: api, PUBLIC_WORKSPACE: workspace, PUBLIC_SITE: slug, PUBLIC_MEDIA_ORIGIN: media, VITE_SITE_URL: origin };
+  const storage = await ensureSiteBucket(workspace + "/" + slug);
+  const values = { API_ORIGIN: api, PUBLIC_WORKSPACE: workspace, PUBLIC_SITE: slug, PUBLIC_MEDIA_ORIGIN: storage?.origin ?? media, VITE_SITE_URL: origin };
   await Promise.all(Object.entries(values).map(([key, value]) => setEnv(id, key, value, ["production", "preview"])));
   if (staging) {
     const secret = buildCredential(workspace + "/" + slug, id);
