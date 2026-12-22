@@ -4,6 +4,7 @@ import { discountCodeKey } from "../../domains/cms-schema/discounts.js";
 import { MAX_CART_LINES, MAX_CART_QUANTITY } from "../../contracts/commerce/models.js";
 import { columnForField, collectionRegistry, type CmsRecord } from "../../domains/cms-schema/index.js";
 import type { QuoteChangeDetails, QuoteDestination, QuoteResponse } from "../../contracts/commerce/api-contract.js";
+import { readShopPricing, validMoney } from "./pricing-settings.js";
 import { quoteSnapshot, readAcceptedQuote } from "./quote-revision.js";
 import {
   isPurchasable,
@@ -220,34 +221,14 @@ async function resolveDiscount(code: string | undefined): Promise<ResolvedDiscou
   return result;
 }
 
-function validMoney(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(Math.round(value * 100)) && value >= 0 && value === money(value);
-}
-
 /** Site configuration is authoritative and is never supplied by the shopper. */
 export function sitePricing(): ShopPricing | undefined {
   const raw = workspaceEnv("SHOP_PRICING");
   if (raw === undefined) return undefined;
-  try {
-    const policy = JSON.parse(raw);
-    const { currency, vatRate, pricesIncludeVat, shipping } = policy;
-    if (typeof currency === "string" && /^[A-Z]{3}$/.test(currency) &&
-        typeof vatRate === "number" && vatRate >= 0 && vatRate <= 1 && Math.round(vatRate * 10_000) / 10_000 === vatRate &&
-        typeof pricesIncludeVat === "boolean" &&
-        typeof shipping.domesticCountry === "string" && /^[A-Z]{2}$/.test(shipping.domesticCountry) &&
-        (shipping.defaultCountry == null || (typeof shipping.defaultCountry === "string" && /^[A-Z]{2}$/.test(shipping.defaultCountry))) &&
-        (shipping.delivery === undefined || typeof shipping.delivery === "boolean") &&
-        [shipping.domestic, shipping.international, shipping.freeOverInclVat].every(validMoney) &&
-        (shipping.collection === undefined || shipping.collection === 0)) {
-      const { domesticCountry, defaultCountry, delivery, domestic, international, freeOverInclVat } = shipping;
-      return { currency, vatRate, pricesIncludeVat, shipping: {
-        domesticCountry, defaultCountry, delivery, domestic, international, freeOverInclVat, collection: 0
-      } };
-    }
-  } catch {
-    // Malformed or incomplete settings must never fall back to default prices.
-  }
-  throw new ApiError(503, "pricing_unconfigured", "Check the pricing settings for this website.");
+  const pricing = readShopPricing(raw);
+  // Malformed or incomplete settings must never fall back to default prices.
+  if (!pricing) throw new ApiError(503, "pricing_unconfigured", "Check the pricing settings for this website.");
+  return pricing;
 }
 
 export function quoteDestination(): QuoteDestination {
