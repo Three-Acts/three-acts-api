@@ -45,7 +45,7 @@ The next three routes need permission to manage sites in the workspace.
 
 | Request | Contract |
 | --- | --- |
-| `GET /api/cms/agency/workspaces/:key/sites/:siteSlug/forms` | Returns `{ version, definitions, recipients: { default, forms }, seen: [{ id, count, lastAt }] }`. Definitions from `PLATFORM_FORMS` appear until stored ones replace them. `FORM_INBOX` addresses are never returned. `seen` lists every form name with stored submissions. |
+| `GET /api/cms/agency/workspaces/:key/sites/:siteSlug/forms` | Returns `{ version, definitions, recipients: { default, forms }, seen: [{ id, count, lastAt }] }`. Definitions from `PLATFORM_FORMS` appear until stored ones replace them. `FORM_INBOX` addresses are never returned. `environmentInbox: true` says they are in use because no recipients are stored. `seen` lists every form name with stored submissions. |
 | `PATCH /api/cms/agency/workspaces/:key/sites/:siteSlug/forms` | Takes `{ expectedVersion, definitions?, recipients? }` and returns the same shape. A part left out is unchanged. An outdated version returns `409 forms_changed`. |
 | `GET /api/cms/agency/workspaces/:key/sites/:siteSlug/usage` | Returns `{ records, maxRecords, bytes, maxBytes, submissions, maxSubmissions }` on shared installations. Dedicated sites return 404. |
 

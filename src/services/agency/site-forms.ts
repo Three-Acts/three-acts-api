@@ -9,7 +9,7 @@ import { siteFeatures } from "../features.js";
 import { editableFormDefinitions, isObject, parseSiteForms, type StoredFormDefinition } from "../forms/definitions.js";
 import { maxSharedSubmissions, seenSharedForms, sharedUsage, type SeenForm } from "../forms/shared-submissions.js";
 import { ApiError } from "../http.js";
-import { currentSite, requestScope, sharedCms, withWorkspace } from "../workspaces.js";
+import { currentSite, requestScope, sharedCms, withWorkspace, workspaceEnv } from "../workspaces.js";
 import { mutateAgency, queryAgency } from "./service.js";
 
 type Target = { key: string; siteSlug: string };
@@ -19,6 +19,8 @@ export type SiteFormSettings = {
   version: number;
   definitions: StoredFormDefinition[];
   recipients: FormRecipients;
+  /** Set when nothing is stored and FORM_INBOX decides who is emailed. Saving recipients replaces it for every form. */
+  environmentInbox?: true;
   /** Every form name with stored submissions, whether or not it has a definition. */
   seen: SeenForm[];
 };
@@ -118,6 +120,7 @@ function settings(seen: SeenForm[]): SiteFormSettings {
     version: forms?.version ?? 0,
     definitions: editableFormDefinitions(),
     recipients: forms?.recipients ?? { default: [], forms: {} },
+    ...(!forms?.recipients && workspaceEnv("FORM_INBOX") && { environmentInbox: true as const }),
     seen
   };
 }

@@ -281,6 +281,10 @@ test("site administrators edit form settings with a version check, and nobody el
     version: 0, definitions: [{ id: "custom-env", label: "From setup", fields: [] }], recipients: { default: [], forms: {} },
     seen: [{ id: "contact", count: 2, lastAt: "2026-12-01T10:00:00.000Z" }]
   });
+  process.env[prefix + "FORM_INBOX"] = JSON.stringify({ contact: "operator@example.test" });
+  const inherited = await agencyCall<SiteFormSettings>(site, "forms", P.hannah);
+  assert.deepEqual([inherited.data?.environmentInbox, inherited.data?.recipients], [true, { default: [], forms: {} }]);
+  assert.doesNotMatch(JSON.stringify(inherited.data), /operator@/);
   assert.equal((await agencyCall(site, "forms", P.daniel)).status, 403);
   assert.equal((await agencyCall(site, "forms", P.daniel, { expectedVersion: 0, definitions: [] })).status, 403);
   assert.equal((await agencyCall(site, "usage", P.daniel)).status, 403);
@@ -288,6 +292,7 @@ test("site administrators edit form settings with a version check, and nobody el
   const recipients = { default: ["Owner@Example.test", "owner@example.test"], forms: { "custom-visit": [] } };
   const saved = await agencyCall<SiteFormSettings>(site, "forms", P.hannah, { expectedVersion: 0, recipients });
   assert.deepEqual([saved.data?.version, saved.data?.recipients], [1, { default: ["owner@example.test"], forms: { "custom-visit": [] } }]);
+  assert.equal(saved.data?.environmentInbox, undefined, "stored addresses replace the environment's");
   assert.equal(saved.data?.definitions[0].id, "custom-env", "saving addresses leaves the inherited definitions alone");
   assert.equal((await agencyCall(site, "forms", P.hannah, { expectedVersion: 0, recipients })).error?.code, "forms_changed");
   const definitions = [{ id: "custom-visit", label: "Visit", revision: "ignored", enabled: false, fields: [{ key: "day", label: "Day", type: "text" }] }];
