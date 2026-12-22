@@ -52,6 +52,7 @@ async function fixture(t: TestContext) {
       website.onSite(() => engine.start(input, user, idempotencyKey, prepare)),
     notice: (notice: PaymentNotice) => website.onSite(() => engine.notice(notice)),
     close: () => website.onSite(() => engine.close(attempts.current().id, "admin@example.test")),
+    handle: () => website.onSite(() => engine.handleLatePayment(attempts.current().id, "admin@example.test")),
     reconcile: (id = attempts.current().id, reference?: string) => website.onSite(() => engine.reconcile(id, reference)),
     status: (user: AuthUser | null = null, idempotencyKey: unknown = key, receipt = false, site = scope) =>
       getHostedStatus(attempts.store, site, attempts.current().id, user, idempotencyKey, receipt),
@@ -362,6 +363,47 @@ test("a payment that arrives after its checkout ended is kept, and never becomes
       f.website.payments[0].amountMinor = 1;
       await assert.rejects(f.notice(notice), { code: "payment_mismatch" });
       await assert.rejects(f.notice({ ...notice, reference: "pay_2" }), { code: "payment_mismatch" });
+    });
+  }
+});
+
+test("a payment refused for a checkout that ended is left to a person, once", async (t) => {
+  const wrongs: Record<string, (website: Awaited<ReturnType<typeof fixture>>["website"], wrong: boolean) => void> = {
+    mismatch: ({ payments }, wrong) => { payments[0].amountMinor = wrong ? 1 : 1200; },
+    credentials: ({ account }, wrong) => { account.mode = wrong ? "live" : "test"; }
+  };
+  for (const [issue, arrange] of Object.entries(wrongs)) {
+    await t.test(issue, async (t) => {
+      const f = await fixture(t);
+      await f.start();
+      const notice = { attemptId: f.current().id, reference: "pay_1" };
+      arrange(f.website, true);
+      // While it is open, the scheduled check keeps the issue and tries again.
+      Object.assign(f.website.payments[0], { status: "paid", redirectUrl: undefined });
+      await assert.rejects(f.notice(notice), { status: 409 });
+      assert.equal(f.issue(), null);
+      arrange(f.website, false);
+      f.website.payments[0].status = "expired";
+      await f.notice(notice);
+      assert.equal(f.current().status, "expired");
+
+      arrange(f.website, true);
+      await assert.rejects(f.notice(notice), { status: 409 });
+      assert.equal(f.issue(), null, "nobody paid");
+      f.website.payments[0].status = "paid";
+      await assert.rejects(f.notice(notice), { status: 409 }, "the provider sends it again");
+      assert.equal(f.issue(), issue);
+      assert.deepEqual([f.current().status, f.counts.settled], ["expired", 0]);
+      // Once the website answers correctly, it is an ordinary late payment.
+      arrange(f.website, false);
+      await f.notice(notice);
+      assert.equal(f.issue(), "late_payment");
+      await f.handle();
+      arrange(f.website, true);
+      await assert.rejects(f.notice(notice), { status: 409 });
+      arrange(f.website, false);
+      await f.notice(notice);
+      assert.equal(f.issue(), null, "a person has already looked");
     });
   }
 });

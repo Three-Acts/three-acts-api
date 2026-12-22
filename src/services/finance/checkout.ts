@@ -1,13 +1,15 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { formatMoney } from "../../contracts/commerce/presentation.js";
 import type { CheckoutRequest, HostedCheckoutResponse, QuoteResponse } from "../../contracts/commerce/api-contract.js";
-import type { PaymentAccount, PaymentDescription, PaymentNotice, PaymentReply } from "../../contracts/commerce/website-payments.js";
+import type { PaymentAccount, PaymentDescription, PaymentNotice, PaymentReply, WebsitePayment } from "../../contracts/commerce/website-payments.js";
 import type { ResolvePaymentResponse } from "../../contracts/site-contract.js";
 import type { AuthUser } from "../../domains/auth/index.js";
 import { getPaymentProvider } from "../shop/payments.js";
 import { ApiError } from "../http.js";
 import { isHosted, siteKey, workspaceEnv } from "../workspaces.js";
-import { alreadyPaid, paymentStore, type AttemptStore, type CheckoutAttempt, type CheckoutPlan } from "./store.js";
+import {
+  alreadyPaid, paymentStore, type AttemptStore, type CheckoutAttempt, type CheckoutPlan, type RefusedPayment
+} from "./store.js";
 import { guestReceipt } from "./receipt.js";
 import {
   accountChanged, isPaymentReference, paymentUnavailable, websiteOrigin, websiteProvider, type HostedPaymentProvider
@@ -57,6 +59,20 @@ function isSameAccount(attempt: CheckoutAttempt, { provider, mode }: PaymentAcco
 
 function requireSameAccount(attempt: CheckoutAttempt, account: PaymentAccount): void {
   if (!isSameAccount(attempt, account)) throw accountChanged(attempt.id);
+}
+
+/** Null for a payment that is this attempt's own. */
+function refusal(
+  attempt: CheckoutAttempt, account: PaymentAccount, payment: WebsitePayment, reference: string | null
+): RefusedPayment | null {
+  if (!isSameAccount(attempt, account)) return "credentials";
+  return payment.attemptId === attempt.id && payment.amountMinor === attempt.amount_minor && payment.currency === attempt.currency &&
+    (!reference || payment.reference === reference) ? null : "mismatch";
+}
+
+/** Another attempt's payment is no reason to look at this one. */
+function concerns(attempt: CheckoutAttempt, payment: WebsitePayment): boolean {
+  return payment.attemptId === attempt.id || payment.reference === attempt.provider_reference;
 }
 
 /** An attempt that still holds its stock. */
@@ -182,16 +198,20 @@ type HostedCheckoutOptions = {
 
 export function createHostedCheckout({ scope, store, provider, now = Date.now }: HostedCheckoutOptions) {
   /**
-   * The only way a payment reaches the database. The reply must come from the
+   * The only way a payment settles an attempt. The reply must come from the
    * provider and mode the attempt was reserved with, and describe its payment.
+   * Refused money is left to a person if the attempt has ended by now. The
+   * database checks that, because another request may have just ended it.
    */
   async function apply(
     attempt: CheckoutAttempt, { account, payment }: PaymentReply, reference = attempt.provider_reference
   ): Promise<CheckoutAttempt> {
-    requireSameAccount(attempt, account);
-    if (payment.attemptId !== attempt.id || payment.amountMinor !== attempt.amount_minor || payment.currency !== attempt.currency ||
-        (reference && payment.reference !== reference)) {
-      throw mismatch();
+    const issue = refusal(attempt, account, payment, reference);
+    if (issue) {
+      if (payment.status === "paid" && concerns(attempt, payment)) {
+        await store.flag({ ...payment, attemptId: attempt.id, siteKey: scope }, issue);
+      }
+      throw issue === "credentials" ? accountChanged(attempt.id) : mismatch();
     }
     const { status } = payment;
     const session = { ...payment, siteKey: scope };

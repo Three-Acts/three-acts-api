@@ -33,6 +33,7 @@ declare
   expired uuid := gen_random_uuid();
   closed uuid := gen_random_uuid();
   paid uuid := gen_random_uuid();
+  refused uuid := gen_random_uuid();
   row jsonb;
   again jsonb;
 begin
@@ -65,6 +66,27 @@ begin
   then raise exception 'Handling a late payment was not recorded'; end if;
   if public.finance_handle_late_payment(site, expired, 'second@example.test') <> row or pg_temp.settle(expired, 'late_1', 'paid') <> row
   then raise exception 'A handled late payment was reopened or reassigned'; end if;
+
+  -- A refused payment is listed only once its attempt has ended, and a matching one replaces it.
+  perform pg_temp.reserve(refused, 'LATE-4', item);
+  perform public.finance_flag_payment(site, refused, 'late_4', 'mismatch');
+  if (select provider_reference is not null or recovery_issue is not null or late_payment_at is not null
+    from public.finance_checkout_attempts where id = refused) then raise exception 'An open attempt was flagged'; end if;
+  row := pg_temp.settle(refused, 'late_4', 'expired');
+  perform public.finance_flag_payment('fixture/other', refused, 'late_4', 'mismatch');
+  perform public.finance_flag_payment(site, refused, 'late_4', 'unavailable');
+  if (select to_jsonb(a) from public.finance_checkout_attempts a where id = refused) <> row then raise exception 'An unrelated report flagged an attempt'; end if;
+  perform public.finance_flag_payment(site, refused, 'late_4', 'mismatch');
+  perform public.finance_flag_payment(site, refused, 'late_4', 'credentials');
+  select to_jsonb(a) into row from public.finance_checkout_attempts a where id = refused;
+  if row->>'status' <> 'expired' or row->>'recovery_issue' <> 'mismatch' or row->>'late_payment_at' is null
+    or (select inventory from public.products where id = item) <> 9
+  then raise exception 'A refused payment was not kept for review'; end if;
+  if pg_temp.settle(refused, 'late_4', 'paid')->>'recovery_issue' <> 'late_payment' then raise exception 'A matching payment was not recognised'; end if;
+  row := public.finance_handle_late_payment(site, refused, 'admin@example.test');
+  perform public.finance_flag_payment(site, refused, 'late_4', 'mismatch');
+  if row->>'recovery_issue' is not null or (select to_jsonb(a) from public.finance_checkout_attempts a where id = refused) <> row
+  then raise exception 'A handled payment was listed again'; end if;
 
   -- An administrator may close a fresh attempt without a reference. The API may not.
   perform pg_temp.reserve(closed, 'LATE-2', item, promo);
@@ -106,10 +128,11 @@ declare
 begin
   foreach role_name in array array['anon', 'authenticated', 'outside_client'] loop
     if has_function_privilege(role_name, 'public.finance_close_checkout(text,uuid,text)', 'EXECUTE')
+      or has_function_privilege(role_name, 'public.finance_flag_payment(text,uuid,text,text)', 'EXECUTE')
       or has_function_privilege(role_name, 'public.finance_handle_late_payment(text,uuid,text)', 'EXECUTE')
     then raise exception 'Unexpected access to payment decisions for %', role_name; end if;
   end loop;
 end $$;
 rollback;
 
-\echo Verified late payments, closing by hand, single stock release and who acted.
+\echo Verified late and refused payments, closing by hand, single stock release and who acted.

@@ -78,31 +78,34 @@ export async function recoverPayments() {
 const pageSize = 25;
 const overdueMs = 2 * 60 * 60 * 1000;
 
+const hasEnded = ({ status }: Pick<RecoveryAttempt, "status">) => status === "failed" || status === "expired";
+
+/** Open attempts, and ended ones a person has to look at. An ended attempt keeps an issue only until then. */
 export async function recoveryQueue(): Promise<RecoveryQueueResponse> {
   const client = getServiceClient();
   if (!client) return { available: false };
   const { data, error } = await client.from("finance_checkout_attempts")
     .select("id,provider,provider_reference,status,created_at,recovery_count,recovery_after,recovery_issue")
-    .eq("site_key", siteKey()).or("status.eq.reserved,status.eq.pending,recovery_issue.eq.late_payment")
+    .eq("site_key", siteKey()).or("status.eq.reserved,status.eq.pending,recovery_issue.not.is.null")
     .order("created_at").order("id").limit(pageSize + 1).abortSignal(AbortSignal.timeout(5000));
   if (missingTable(error?.code)) return { available: false };
   if (error || !data) unavailable();
   const now = Date.now();
   const attempts = data.slice(0, pageSize).map((row) => ({
     id: row.id, provider: row.provider, reference: row.provider_reference, status: row.status, createdAt: row.created_at,
-    overdue: row.recovery_issue !== "late_payment" && now - Date.parse(row.created_at) >= overdueMs,
-    checks: row.recovery_count, nextCheck: row.recovery_after, issue: row.recovery_issue
+    overdue: !hasEnded(row) && now - Date.parse(row.created_at) >= overdueMs,
+    checks: row.recovery_count, nextCheck: hasEnded(row) ? null : row.recovery_after, issue: row.recovery_issue
   }));
   return { available: true, attempts, more: data.length > pageSize };
 }
 
-/** One pass for the current site. `review` means a person has to look: an attempt is overdue or was paid late. */
+/** One pass for the current site. `review` means a person has to look: an attempt is overdue, or money arrived after it ended. */
 export async function recoverSite() {
   // A database without payment tables never had a shop.
   if (!(await recoveryQueue()).available) return { ...nothing, review: false };
   const result = await recoverPayments();
   const queue = await recoveryQueue();
-  return { ...result, review: queue.available && queue.attempts.some(({ overdue, issue }) => overdue || issue === "late_payment") };
+  return { ...result, review: queue.available && queue.attempts.some((attempt) => attempt.overdue || hasEnded(attempt)) };
 }
 
 /** The scheduled pass over every shop, including shops that are switched off. */

@@ -6,6 +6,9 @@ import type { ReceiptRow } from "./receipt.js";
 /** A payment the website verified, for one site's attempt. */
 export type HostedSession = WebsitePayment & { siteKey: string };
 
+/** Why a payment the website reported can't be this attempt's. */
+export type RefusedPayment = "credentials" | "mismatch";
+
 export type CheckoutProduct = {
   id: string;
   slug: string;
@@ -49,7 +52,7 @@ export type CheckoutAttempt = {
   currency: string;
   status: "reserved" | HostedSession["status"];
   provider_reference: string | null;
-  /** Set when a payment arrived after the attempt ended unpaid. */
+  /** Set when money was reported after the attempt ended unpaid. */
   late_payment_at?: string | null;
   redirect_url: string | null;
   order_number: string;
@@ -76,6 +79,8 @@ export interface AttemptStore {
   releaseTest(attempt: CheckoutAttempt): Promise<CheckoutAttempt>;
   /** Ends an open attempt as unpaid on a person's word. */
   close(attempt: CheckoutAttempt, actor: string): Promise<CheckoutAttempt>;
+  /** Lists a refused payment for a person when its attempt has ended. An open, paid or handled attempt stays as it is. */
+  flag(session: HostedSession, issue: RefusedPayment): Promise<void>;
   handleLatePayment(siteKey: string, id: string, actor: string): Promise<CheckoutAttempt>;
   settle(session: HostedSession & { status: "paid" | "failed" | "expired" }, provider: string): Promise<CheckoutAttempt>;
   recordRefund(session: HostedSession, provider: string, refund: WebsiteRefund): Promise<CheckoutAttempt>;
@@ -185,6 +190,12 @@ export function paymentStore(): AttemptStore {
     releaseUncreated: (attempt) => expire(attempt, null),
     releaseTest: (attempt) => expire(attempt, attempt.provider_reference),
     close: (attempt, actor) => rpc("finance_close_checkout", { p_site_key: attempt.site_key, p_id: attempt.id, p_actor: actor }),
+    async flag({ siteKey, attemptId, reference }, issue) {
+      const { error } = await client.rpc("finance_flag_payment", {
+        p_site_key: siteKey, p_id: attemptId, p_reference: reference, p_issue: issue
+      });
+      if (error) paymentStoreError(error);
+    },
     handleLatePayment: (siteKey, id, actor) => rpc("finance_handle_late_payment", { p_site_key: siteKey, p_id: id, p_actor: actor }),
     settle: (session, provider) => rpc("finance_settle_checkout", {
       ...verifiedArguments(session, provider),

@@ -8,7 +8,7 @@ import {
 } from "../../contracts/commerce/website-payments.js";
 import { ApiError } from "../http.js";
 import { withWorkspace } from "../workspaces.js";
-import type { AttemptStore, CheckoutAttempt } from "./store.js";
+import type { AttemptStore, CheckoutAttempt, RefusedPayment } from "./store.js";
 
 /**
  * For tests. A website that takes payments, reached over real loopback HTTP
@@ -136,20 +136,27 @@ export function memoryAttempts(createdAt = () => new Date().toISOString()) {
   let attempt: CheckoutAttempt | null = null;
   const counts = { reserved: 0, settled: 0, released: 0, late: 0, refunds: 0 };
   const closedBy: string[] = [];
+  /** What a person still has to look at. */
+  let issue: RefusedPayment | "late_payment" | null = null;
+  let handled = false;
   const conflict = () => new ApiError(409, "payment_conflict", "Payment could not be applied to this checkout.");
   function current(): CheckoutAttempt {
     if (!attempt) throw new Error("No attempt was reserved.");
     return attempt;
   }
+  function flag(reference: string | null, next: NonNullable<typeof issue>): CheckoutAttempt {
+    const row = current();
+    const ended = row.status === "failed" || row.status === "expired";
+    if (!ended || handled || issue === next || (issue && next !== "late_payment")) return row;
+    if (!issue) counts.late++;
+    issue = next;
+    return (attempt = { ...row, provider_reference: row.provider_reference ?? reference, late_payment_at: row.late_payment_at ?? createdAt() });
+  }
   function settle(status: "paid" | "failed" | "expired", reference: string | null): CheckoutAttempt {
     const row = current();
     if (row.status === status) return row;
     if (row.status === "paid") throw conflict();
-    if (row.status !== "reserved" && row.status !== "pending") {
-      if (status !== "paid" || row.late_payment_at) return row;
-      counts.late++;
-      return (attempt = { ...row, provider_reference: reference, late_payment_at: createdAt() });
-    }
+    if (row.status !== "reserved" && row.status !== "pending") return status === "paid" ? flag(reference, "late_payment") : row;
     counts[status === "paid" ? "settled" : "released"]++;
     return (attempt = { ...row, status, provider_reference: reference, redirect_url: null, checkout_payload: null });
   }
@@ -177,12 +184,17 @@ export function memoryAttempts(createdAt = () => new Date().toISOString()) {
       closedBy.push(actor);
       return settle("expired", row.provider_reference);
     },
-    async handleLatePayment() { return current(); },
+    async flag({ reference }, refused) { flag(reference, refused); },
+    async handleLatePayment() {
+      handled = true;
+      issue = null;
+      return current();
+    },
     async settle(session) { return settle(session.status, session.reference); },
     async recordRefund(_session, _provider, refund) {
       counts.refunds++;
       return (attempt = { ...current(), refunded_minor: refund.amountMinor });
     }
   };
-  return { store, counts, closedBy, current };
+  return { store, counts, closedBy, current, issue: () => issue };
 }

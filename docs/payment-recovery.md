@@ -34,7 +34,7 @@ Send an alert when:
 
 - a run is missing or doesn't answer with 200. `503 payment_check_failed` means that at least one site couldn't be checked. The others were. The API log names the site.
 - `credentials`, `mismatch` or `unavailable` isn't zero.
-- `review` isn't empty. It names the sites where a payment has been open for two hours or was paid late.
+- `review` isn't empty. It names the sites where a payment has been open for two hours, or where money arrived after a checkout ended.
 
 ### What each run does
 
@@ -48,7 +48,9 @@ To check one site now, send `POST /api/finance/recovery` with `X-Workspace`, `X-
 
 ## Review payments
 
-In Source, open **Ecommerce → Orders → Review payments**. Workspace administrators can use it, also while the shop is off. It lists the 25 oldest open payments and late payments.
+In Source, open **Ecommerce → Orders → Review payments**. Workspace administrators can use it, also while the shop is off. It lists up to 25 payments: open ones, and ended ones that need a person.
+
+An ended payment (`failed` or `expired`) is on the list for one reason: the website reported money for it after it ended. Someone has to look at it, whatever its issue is. See [late payments](#late-payments).
 
 `GET /api/finance/recovery` returns `{ available: false }` for a site without a shop database, or:
 
@@ -65,9 +67,9 @@ Use `reference` to find the payment in the provider's dashboard. It is `null` wh
 | --- | --- | --- |
 | none | The payment is open and will be checked again. | Wait. A payment page closes after 45 minutes. |
 | `unavailable` | The website or its provider didn't answer. | See [below](#when-online-payment-is-unavailable). |
-| `credentials` | The website now uses another provider, mode or account. | Put the old account back until the payment ends, or close the payment. |
+| `credentials` | The website now uses another provider, mode or account. | While the payment is open, put the old account back until it ends, or close it. |
 | `mismatch` | The provider reports another amount, currency, attempt or reference. | Compare the payment with the provider. Don't ship anything. |
-| `late_payment` | The shopper paid after the checkout ended. | See [late payments](#late-payments). |
+| `late_payment` | The shopper paid the right amount after the checkout ended. | See [late payments](#late-payments). |
 
 ### Close a payment as unpaid
 
@@ -82,11 +84,11 @@ Do this when a payment won't end by itself, for example because its provider acc
 
 ### Late payments
 
-A payment is late when the provider reports it as paid after the API gave up on it. The stock may have been sold, so the API doesn't create an order. It keeps the provider's reference and lists the payment for review. The shopper still sees that checkout expired.
+A payment is late when the provider reports it as paid after the API gave up on it. The stock may have been sold, so the API doesn't create an order. It keeps the provider's reference and lists the payment for review. A payment that doesn't match the ended checkout is listed the same way, with the issue `mismatch` or `credentials`. The shopper still sees that checkout expired.
 
 1. Find the payment in the provider's dashboard with its reference.
 2. Refund it there, or contact the shopper and agree on something else. The email address is at the provider. The API deletes the checkout details when a checkout ends.
-3. Mark it as handled: `POST /api/finance/resolve` with `{ "attemptId": "…", "action": "late_payment_handled" }`. The API records who did it and takes it off the list.
+3. Mark it as handled: `POST /api/finance/resolve` with `{ "attemptId": "…", "action": "late_payment_handled" }`. The API records who did it and takes it off the list. It doesn't come back when the provider reports the same payment again.
 
 A refund of a late payment isn't recorded, because there is no order. A late payment that nobody handled doesn't stop you from archiving the site, so check the list first.
 

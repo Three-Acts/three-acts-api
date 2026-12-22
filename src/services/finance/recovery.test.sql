@@ -47,6 +47,11 @@ begin
   if not exists (select from public.finance_checkout_attempts where id = first_lease.attempt_id
     and recovery_after = now() + interval '10 minutes' and recovery_issue = 'unavailable' and recovery_lease is null
     and status = 'pending') then raise exception 'Retry changed the payment or did not defer it'; end if;
+  -- An open attempt's issue ends with it. On an ended attempt it would ask for a person.
+  perform public.finance_settle_checkout(site_key, id, provider, provider_reference, amount_minor, currency, 'expired')
+    from public.finance_checkout_attempts where id = first_lease.attempt_id;
+  if not exists (select from public.finance_checkout_attempts where id = first_lease.attempt_id
+    and status = 'expired' and recovery_issue is null) then raise exception 'An unpaid attempt kept its issue'; end if;
 end;
 $$;
 rollback;

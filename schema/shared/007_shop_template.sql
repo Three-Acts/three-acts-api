@@ -4675,12 +4675,28 @@ alter table {{shop}}.finance_checkout_attempts
   add column if not exists late_payment_handled_by text,
   add column if not exists late_payment_handled_at timestamptz;
 
-create index if not exists finance_late_payment_idx
-  on {{shop}}.finance_checkout_attempts (site_key, created_at)
-  where recovery_issue = 'late_payment';
+-- An attempt that ended unpaid keeps an issue only until a person has handled it.
+create index if not exists finance_review_idx
+  on {{shop}}.finance_checkout_attempts (site_key, late_payment_at)
+  where status in ('failed', 'expired') and recovery_issue is not null;
+
+-- Money was reported for an attempt that ended unpaid. `late_payment` is a
+-- payment that matches it. The other issues are payments the API refused. The
+-- stock and the discount are already released and may be gone, so none of them
+-- becomes an order here. Once a person has handled it, repeats change nothing.
+create or replace function {{shop}}.finance_flag_payment(p_site_key text, p_id uuid, p_reference text, p_issue text)
+returns void language sql security definer set search_path = '' as $$
+  update {{shop}}.finance_checkout_attempts set
+    provider_reference = coalesce(provider_reference, p_reference), late_payment_at = coalesce(late_payment_at, now()),
+    recovery_issue = p_issue, updated_at = now()
+  where id = p_id and site_key = p_site_key and status in ('failed', 'expired')
+    and p_issue in ('credentials', 'mismatch', 'late_payment') and late_payment_handled_at is null
+    and (recovery_issue is null or (p_issue = 'late_payment' and recovery_issue <> p_issue));
+$$;
 
 -- Unchanged except for a paid result on an attempt that already ended unpaid,
--- a second unpaid result, and an attempt an administrator is closing.
+-- a second unpaid result, an attempt an administrator is closing, and an open
+-- attempt's issue, which ends with it.
 create or replace function {{shop}}.finance_settle_checkout(
   p_site_key text, p_id uuid, p_provider text, p_reference text, p_amount_minor bigint,
   p_currency text, p_status text
@@ -4736,12 +4752,9 @@ begin
     raise sqlstate 'PT409' using message = 'This payment already reached a different terminal state.';
   end if;
   if attempt.status in ('failed', 'expired') then
-    -- The stock and the discount are already released and may be gone, so a late
-    -- payment never becomes an order here. It is kept for an administrator.
-    if p_status = 'paid' and attempt.late_payment_at is null then
-      update {{shop}}.finance_checkout_attempts set
-        provider_reference = p_reference, late_payment_at = paid_at, recovery_issue = 'late_payment', updated_at = paid_at
-      where id = p_id returning * into attempt;
+    if p_status = 'paid' then
+      perform {{shop}}.finance_flag_payment(p_site_key, p_id, p_reference, 'late_payment');
+      select * into attempt from {{shop}}.finance_checkout_attempts where id = p_id;
     end if;
     return to_jsonb(attempt);
   end if;
@@ -4861,7 +4874,7 @@ begin
   -- Terminal idempotency survives while the extra checkout copy of customer
   -- information and the now-unusable redirect URL are discarded.
   update {{shop}}.finance_checkout_attempts set
-    provider_reference = p_reference, status = p_status, updated_at = paid_at, redirect_url = null,
+    provider_reference = p_reference, status = p_status, updated_at = paid_at, redirect_url = null, recovery_issue = null,
     checkout_payload = '{}'::jsonb, products = '[]'::jsonb, discount_id = null
   where id = p_id returning * into attempt;
   return to_jsonb(attempt);
@@ -4920,6 +4933,8 @@ begin
 end;
 $$;
 
+revoke all on function {{shop}}.finance_flag_payment(text, uuid, text, text) from public, anon, authenticated;
+grant execute on function {{shop}}.finance_flag_payment(text, uuid, text, text) to service_role;
 revoke all on function {{shop}}.finance_settle_checkout(text, uuid, text, text, bigint, text, text) from public, anon, authenticated;
 grant execute on function {{shop}}.finance_settle_checkout(text, uuid, text, text, bigint, text, text) to service_role;
 revoke all on function {{shop}}.finance_close_checkout(text, uuid, text) from public, anon, authenticated;
@@ -4945,7 +4960,7 @@ begin
   if operation='call' then
     if input->>'name' not in ('register_shop_customer','shopper_orders','platform_site_ready',
         'finance_reserve_checkout','finance_record_session','finance_settle_checkout','finance_record_refund',
-        'finance_close_checkout','finance_handle_late_payment',
+        'finance_close_checkout','finance_flag_payment','finance_handle_late_payment',
         'finance_claim_recovery','finance_defer_recovery','commit_simulated_checkout') then
       raise sqlstate 'PT403' using message='Operation denied';
     end if;

@@ -144,6 +144,9 @@ test("anything that is not stored asks the provider to send the notice again", a
   website.payments[0].amountMinor++;
   assert.equal((await deliver(notice)).code, "payment_mismatch");
   website.payments[0].amountMinor--;
+  // Refused money is reported to the database, which keeps it only if the attempt has ended.
+  assert.deepEqual(database.writes.splice(0), ["credentials", "mismatch"].map((p_issue) =>
+    ({ name: "finance_flag_payment", facts: { p_site_key: fakeSite, p_id: attemptId, p_reference: "pay_1", p_issue } })));
   database.failing = true;
   assert.equal((await deliver(notice)).status, 409);
   assert.equal(database.writes.length, 0);
