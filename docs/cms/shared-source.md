@@ -18,7 +18,7 @@ Agency owners and administrators can open every site. Workspace administrators c
 - `PATCH /api/cms/agency/workspaces/{key}/members/{personId}/access` replaces an editor's selection. Supply `{"access":{"projects":["campaign"],"sites":["news"]}}` to grant all current and future sites in that registered project plus one site. Two empty arrays grant no sites. Explicit `null` restores workspace access. Administrative roles always have their full scope.
 - Browser sessions never get privileged database credentials. Source verifies the signed session and filters its directory and activity. The server-only database function checks the current identity, session generation, membership and grants again. Browser database roles have no table or RPC access. The public projection includes published field values and redirect rules only.
 
-The directory document is the atomic write interface for existing agency commands. A trigger maintains structured people, workspace, project, website, role and grant tables in the same transaction. Never edit the projection directly. Site retirement deactivates its records. Changing a workspace address preserves its key. Public media URLs remain public, including files linked to drafts.
+The directory document is the atomic write interface for existing agency commands. A trigger maintains structured people, workspace, project, website, role and grant tables in the same transaction. Never edit the projection directly. Archiving a site deactivates its records and restoring it makes the same records available again. Changing a workspace address preserves its key. Public media URLs remain public, including files linked to drafts.
 
 ## Manage a schema through MCP
 
@@ -71,8 +71,20 @@ Set the following on the API production deployment. GitHub must be able to read 
 | SOURCE_VERCEL_TEAM_ID | Team that owns the website projects. |
 | SOURCE_API_ORIGIN, R2_PUBLIC_ORIGIN | Public HTTPS origins without trailing slashes. |
 | SOURCE_GITHUB_TOKEN, SOURCE_VERCEL_TOKEN | Sensitive production secrets. Rotate before provider expiry and redeploy the API. |
+| SOURCE_PACKAGES_TOKEN | Optional. GitHub personal access token (classic) with only `read:packages`. Setup saves it in a sensitive `NPM_RC` variable on both Vercel projects so a site can install the private `@three-acts/sdk` package. Existing sites are not updated: when adding or replacing the token, change `NPM_RC` on their projects too. |
 | SOURCE_STAGING_KEY | Sensitive random master key of at least 32 characters. Rotating it requires updating each derived staging credential. |
 
-Source reserves the site before generating any resources. The admin receives an empty CMS, a repository and two Git-linked projects. Preview builds read public content. Only the staging project's production environment gets its own build credential. Keep Vercel system variables enabled. A staging build sends its deployment ID so Source can verify the project, Git link and requested revision. The staging URL is shareable. The live CMS publish action requires a verified primary custom domain.
+Source reserves the site before generating any resources. The admin receives an empty CMS, a repository and two Git-linked projects. Preview builds read public content. Only the staging project's production environment gets its own build credential. Keep Vercel system variables enabled. A staging build sends its deployment ID so Source can verify the project, Git link and requested revision. The staging URL is shareable. Until a custom domain is valid, production publishes to the Vercel address recorded during setup. No other Vercel alias is accepted. Once a custom domain is valid, confirm it with **Check DNS and update address**. Production publishing pauses until then, so a build never carries the old canonical address on the new domain.
 
-If setup stops, refresh the workspace and choose Retry setup. A lost deployment response is matched by its original operation ID. A lost repository or project creation response may require manual verification. For a reconcile state, confirm ownership and immutable provider IDs against the original request before an operator repairs the binding. Never infer ownership by name. Retiring a site in Source leaves external resources intact.
+If setup stops, agency administrators see which provider stopped it and what to do. Fix the cause and choose Retry setup. Provider response text is never stored or shown.
+
+Source records the start time before it asks a provider to create anything. When the reply is lost, setup enters the `reconcile` state and Retry looks for the result:
+
+- **Repository**: adopted only if it has the expected owner, name and visibility, was generated from `SOURCE_WEB_TEMPLATE`, still has its single initial commit and was created between two minutes before and five minutes after the recorded start.
+- **Vercel project**: adopted only if it has the exact name and team, is linked to the recorded repository ID on `main`, has the build settings Source uses, serves no custom domain and was created in the same window.
+- **Build**: matched by its original operation ID.
+- **R2 bucket**: refused if it was created before the site.
+
+When nothing exists, Source waits a minute after the original request and creates it again. In every other case setup stays in `reconcile` and says what doesn't match. Check who owns that resource. Rename it, or delete it if nobody needs it, then retry. An attempt stored without a start time is never adopted. Neither is a resource recorded for another site.
+
+Archiving a site in Source leaves its repository, projects, bucket and hosting binding intact. The public website keeps serving its last build until someone takes it down at the hosting provider.

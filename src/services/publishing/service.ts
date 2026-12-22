@@ -1,5 +1,5 @@
 import { checkLink } from "../agency/providers.js";
-import { managedHosting, sharedCms } from "../workspaces.js";
+import { currentSite, managedHosting, sharedCms } from "../workspaces.js";
 import { createHash } from "node:crypto";
 import {
   CmsError,
@@ -126,6 +126,15 @@ async function toSiteDomain(domain: VercelProjectDomain, projectId: string, now:
 const links = (domains: VercelProjectDomain[], now: number) =>
   domains.map(({ name, redirect, createdAt }) => ({ name, redirect: redirect ?? null, addedAt: new Date(createdAt ?? now).toISOString() }));
 
+function addressIssue(target: PublishTarget, primary: string | null): string {
+  if (!primary) return "Connect a verified domain.";
+  // A domain that just became valid isn't the website's address until an administrator confirms it.
+  if (target === "production" && managedHosting()?.state === "ready" && !isVercelAddress(primary) && currentSite()?.siteUrl !== "https://" + primary) {
+    return `${primary} is ready. Check it in the domain settings to make it the website’s address.`;
+  }
+  return "Finish deployment setup for this project.";
+}
+
 /** Prefer the serving custom domain, unless redirects explicitly point at a managed alias. */
 async function environment(target: PublishTarget, now = Date.now(), retired?: string) {
   const { projectId } = requireProject(target);
@@ -139,11 +148,12 @@ async function environment(target: PublishTarget, now = Date.now(), retired?: st
   const candidates = links(all, now).filter((entry, index) => entry.redirect || domains[index].status === "valid");
   let primary: string | null;
   if (managed) {
-    // Provisioning binds staging to a specific alias. The production Vercel
-    // alias can still serve the launch build while the custom domain is set up.
-    primary = target === "staging"
-      ? candidates.find(({ name, redirect }) => !redirect && managed.stagingUrl === "https://" + name)?.name ?? null
-      : primaryDomain(candidates.filter(({ name }) => !isVercelAddress(name)));
+    // Provisioning binds each target to one alias. Production uses its alias
+    // only until a custom domain is ready to serve the site.
+    const bound = target === "staging" ? managed.stagingUrl : managed.productionUrl;
+    const alias = candidates.find(({ name, redirect }) => !redirect && bound === "https://" + name)?.name ?? null;
+    const custom = target === "staging" ? null : primaryDomain(candidates.filter(({ name }) => !isVercelAddress(name)));
+    primary = custom ?? alias;
   } else {
     primary = primaryDomain(candidates.filter(({ name, redirect }) =>
       redirect || !isVercelAddress(name) || candidates.some((other) => other.redirect === name))) ?? primaryDomain(candidates);
@@ -154,7 +164,7 @@ async function environment(target: PublishTarget, now = Date.now(), retired?: st
   const settings: PublishingEnvironment = {
     domains, branch: git?.branch ?? null, repository: git?.repository ?? null, version,
     ...(managed && { managed: true as const }),
-    ...(!address ? { issue: !primary ? "Connect a verified domain." : "Finish deployment setup for this project." } : {})
+    ...(!address ? { issue: addressIssue(target, primary) } : {})
   };
   return { projectId, address, settings, git };
 }

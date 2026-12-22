@@ -55,6 +55,14 @@ export function primaryOrigin(domains: SiteDomain[]): string | null {
   }
 }
 
+/**
+ * Until a site has a valid custom domain, production is the one address
+ * provisioning recorded. No other Vercel alias is ever a production address.
+ */
+function managedAliasAllowed(productionUrl: string | undefined, origin: string, domains: SiteDomain[]): boolean {
+  return productionUrl === origin && !domains.some((d) => !d.name.endsWith(".vercel.app") && !d.redirectTo && d.status === "valid");
+}
+
 /** A verified, directly serving alias on the independently configured project. */
 export function publishingAddress(target: PublishTarget, domains: SiteDomain[], github: boolean): string | null {
   const managed = managedHosting();
@@ -67,7 +75,7 @@ export function publishingAddress(target: PublishTarget, domains: SiteDomain[], 
     const origin = alias ? verificationOrigin("https://" + primary.name).origin : primaryOrigin(domains);
     if (!origin) return null;
     if (target === "production") {
-      if (managed && alias) return null;
+      if (managed && alias && !managedAliasAllowed(managed.productionUrl, origin, domains)) return null;
       const canonical = workspaceEnv("PUBLISH_CANONICAL_ORIGIN");
       if (canonical !== undefined) verificationOrigin(canonical);
       const configured = workspaceEnv("PUBLISH_VERIFY_ORIGIN");

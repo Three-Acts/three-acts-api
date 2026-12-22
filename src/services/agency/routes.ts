@@ -13,6 +13,7 @@ import {
   createWorkspace,
   deleteProject,
   deleteWorkspace,
+  duplicateSite,
   directoryView,
   inviteMember,
   inviteTeammate,
@@ -25,16 +26,18 @@ import {
   readInvitation,
   moveSite,
   removeMember,
-  removeSite,
+  archiveSite,
   removeTeammate,
   renameProject,
   resendInvitation,
+  restoreSite,
   revokeInvitation,
   setSiteFeatures,
   siteFeatureSettings,
   teamView,
   transferOwnership,
   updateSettings,
+  updateSite,
   updateTeammate,
   updateWorkspace,
   workspaceDetailView as agencyWorkspace,
@@ -250,6 +253,8 @@ route("DELETE", "workspaces/:key", async (context) => {
     key: context.params.key,
     validateRemoval: (workspace) => {
       for (const site of workspace.sites) validateSiteRetirement(workspace, site);
+      // Payment settings may have been added back since the site was archived.
+      for (const { site } of workspace.archivedSites ?? []) requireFinanceUnconfiguredForRetirement(workspace.key, site.slug);
     }
   });
   return { deleted: result.key, name: result.name };
@@ -342,8 +347,35 @@ route("PATCH", "workspaces/:key/sites/:siteSlug/features", async (context) => {
   });
   return result;
 });
+route("PATCH", "workspaces/:key/sites/:siteSlug", async (context) => {
+  const { doc } = await run(context, updateSite, {
+    key: context.params.key,
+    siteSlug: context.params.siteSlug,
+    ...("name" in context.body ? { name: context.body.name } : {}),
+    ...("siteUrl" in context.body ? { siteUrl: context.body.siteUrl } : {})
+  });
+  return workspaceDetailView(doc, context.person.id, context.params.key);
+});
+route("POST", "workspaces/:key/sites/:siteSlug/duplicate", async (context) => {
+  const { key, siteSlug } = context.params;
+  const { name, slug, confirm, visibility } = context.body;
+  const copy = { key, siteSlug, name, slug, inherited: () => inheritedSiteFeatures(key, siteSlug) };
+  if (managedSites()) {
+    // Refuse a bad request before asking any provider, and check names against the source's project.
+    const { projectKey } = queryAgency(context.doc, duplicateSite, context.person.id, copy);
+    const body = { name, slug, confirm, visibility, projectKey };
+    return workspaceDetailView(await provision({ ...context, body }, false, siteSlug), context.person.id, key);
+  }
+  const { doc } = await run(context, duplicateSite, copy);
+  return workspaceDetailView(doc, context.person.id, key);
+});
+route("POST", "workspaces/:key/sites/:siteSlug/restore", async (context) => {
+  const { doc } = await run(context, restoreSite, { key: context.params.key, siteSlug: context.params.siteSlug });
+  return workspaceDetailView(doc, context.person.id, context.params.key);
+});
+// Archives the site. Its content, access and hosting are kept for restoring.
 route("DELETE", "workspaces/:key/sites/:siteSlug", async (context) => {
-  const { doc } = await run(context, removeSite, {
+  const { doc } = await run(context, archiveSite, {
     key: context.params.key,
     siteSlug: context.params.siteSlug,
     validateRemoval: validateSiteRetirement

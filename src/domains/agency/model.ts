@@ -70,6 +70,9 @@ export type Site = {
   createdAt: string;
 };
 
+/** A site taken out of the CMS that can be restored with its content, settings and access. */
+export type ArchivedSite = { site: Site; archivedAt: string; archivedBy: string };
+
 export type Workspace = {
   /**
    * Immutable identity: the environment prefix (`WORKSPACE_<KEY>_…`), storage
@@ -86,8 +89,13 @@ export type Workspace = {
   /** Absent in documents created before projects were registered. */
   projects?: Project[];
   members: WorkspaceMembership[];
-  /** Site slugs that were removed. They can't be reused, so a new site never inherits old data. */
+  /**
+   * Site slugs that were removed. They can't be reused, so a new site never
+   * inherits old data. An archived site's slug stays here until it's restored.
+   */
   retiredSiteSlugs: string[];
+  /** Absent until the first site is archived. Older removals left only a retired slug. */
+  archivedSites?: ArchivedSite[];
 };
 
 export type InvitationTarget =
@@ -133,13 +141,20 @@ export type AgencySettings = {
   clientsCanInvite: boolean;
 };
 
+export type HostingProvider = "github" | "vercel" | "cloudflare";
+/** Why setup stopped, in Source's own words. Never provider response text. */
+export type HostingProblem = { provider: HostingProvider; message: string };
+
 /** Internal only. No credentials are stored in the directory. */
 export type SiteHosting = {
   org: string; team: string; repo: string; visibility: "public" | "private";
   repoId?: number; productionId?: string; stagingId?: string;
   productionUrl?: string; stagingUrl?: string;
   state: "working" | "failed" | "ready" | "reconcile";
-  pending?: { kind: "repoId" | "productionId" | "stagingId" | "productionBuild" | "stagingBuild"; token: string };
+  pending?: { kind: "repoId" | "productionId" | "stagingId" | "productionBuild" | "stagingBuild"; token: string;
+    /** When the provider write was about to be sent. Rows without it can never prove what they created. */
+    startedAt?: string };
+  problem?: HostingProblem;
   step: "repository" | "production" | "staging" | "deploy" | "complete";
   lease?: string; expires?: number;
   productionBuild?: string; stagingBuild?: string;
