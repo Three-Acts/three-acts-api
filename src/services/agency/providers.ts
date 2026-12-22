@@ -1,5 +1,5 @@
 import type { SiteHosting } from "../../domains/agency/index.js";
-import { ensureSiteBucket } from "../cms/site-buckets.js";
+import { bucketAvailable, ensureSiteBucket } from "../cms/site-buckets.js";
 import { ApiError } from "../http.js";
 import { buildCredential, sharedCms } from "../workspaces.js";
 
@@ -67,13 +67,13 @@ async function aliasFree(slug: string) {
 
 export async function freeNames(slug: string) {
   const { org } = policy();
-  const [repo, project, stage, alias, stagingAlias] = await Promise.all([
+  const [repo, project, stage, alias, stagingAlias, storage] = await Promise.all([
     call("github", "/repos/" + org + "/" + slug, undefined, true),
     call("vercel", "/v9/projects/" + slug, undefined, true),
     call("vercel", "/v9/projects/" + slug + "-staging", undefined, true),
-    aliasFree(slug), aliasFree(slug + "-staging")
+    aliasFree(slug), aliasFree(slug + "-staging"), bucketAvailable(slug)
   ]);
-  return { github: !repo, vercel: !project && !stage, domain: alias && stagingAlias };
+  return { github: !repo, vercel: !project && !stage, domain: alias && stagingAlias, ...(process.env.R2_SITE_DOMAIN && { storage }) };
 }
 
 function checkRepo(host: SiteHosting, repo?: Repository) {
@@ -142,7 +142,7 @@ export async function configureProject(host: SiteHosting, workspace: string, slu
       (staging && result.domains.some(d => !d.name.endsWith(".vercel.app")))) unavailable();
   const origin = "https://" + alias;
   const { api, media } = policy();
-  const storage = await ensureSiteBucket(workspace + "/" + slug);
+  const storage = await ensureSiteBucket(workspace + "/" + slug, true);
   const values = { API_ORIGIN: api, PUBLIC_WORKSPACE: workspace, PUBLIC_SITE: slug, PUBLIC_MEDIA_ORIGIN: storage?.origin ?? media, VITE_SITE_URL: origin };
   await Promise.all(Object.entries(values).map(([key, value]) => setEnv(id, key, value, ["production", "preview"])));
   if (staging) {

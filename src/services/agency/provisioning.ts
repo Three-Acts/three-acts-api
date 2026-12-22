@@ -4,6 +4,7 @@ import {
   type AgencyDocument, type Command, type SiteHosting, type WorkspaceView
 } from "../../domains/agency/index.js";
 import { RejectedWrite, recoverBuild, configureProject, createProject, deployGit, freeNames, generate, managedSites, policy, repositoryReady, verifyTemplate } from "./providers.js";
+import { managedBucketName } from "../cms/site-buckets.js";
 import { mutateAgency, queryAgency } from "./service.js";
 
 type Request = { doc: AgencyDocument; person: { id: string }; body: Record<string, unknown>; params: Record<string, string> };
@@ -37,7 +38,7 @@ export function hostingView(doc: AgencyDocument, actor: string, view: WorkspaceV
 function reserved(doc: AgencyDocument, slug: string) {
   return Object.values(doc.hosting ?? {}).some(h => {
     const repo = h.repo.toLowerCase();
-    return repo === slug || repo + "-staging" === slug || repo === slug + "-staging";
+    return (Boolean(process.env.R2_SITE_DOMAIN) && managedBucketName(repo) === managedBucketName(slug)) || repo === slug || repo + "-staging" === slug || repo === slug + "-staging";
   });
 }
 
@@ -65,7 +66,7 @@ export async function availability({ doc, person, params: { key }, body }: Reque
       if ((await check(candidate)).available) { alternative = candidate; break; }
     }
   }
-  return { slug, org, visibility, ...result, alternative };
+  return { slug, org, visibility, ...result, alternative, ...(process.env.R2_SITE_DOMAIN && { bucket: managedBucketName(slug) }) };
 }
 
 export async function provision(request: Request, retry = false) {

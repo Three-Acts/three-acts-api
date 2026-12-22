@@ -172,14 +172,19 @@ bucket and credentials for agency uploads and legacy URLs. Never enable
 public access on the private editor storage bucket.
 
 Managed sites configure the same dedicated public origin for both deployments.
-The first upload also checks setup. The bucket name combines a readable site
-slug and a digest of the immutable workspace/site pair. Files are at the root.
-A library file is named `cover_<uuid>.webp`. A direct field file uses a dash
-before the UUID. The UUID identifies an upload, so replacing a file produces
+The first upload also checks setup. The bucket uses the globally reserved site slug. Names shorter than three
+characters receive a `-site` suffix. An existing R2 bucket makes a proposed
+name unavailable. Source suggests the next free name without changing
+the display name. Legacy sites without a global reservation include the
+workspace key to prevent collisions. Each site uses its own HTTPS hostname.
+
+Library files use `media/cover_<uuid>.webp`, direct CMS image fields use
+`cms-images/cover-<uuid>.webp`, and PDFs and videos go to `pdf/` and
+`videos/`. The four empty folder markers are created with the bucket. The UUID identifies an upload, so replacing a file produces
 a new immutable URL. A setup failure blocks uploads and can be retried.
 
 Before enabling this on an existing site, copy the verified objects with
-`flatKey`, preserve content type and cache headers, check the custom hostname
+`siteFileKey`, preserve content type and cache headers, check the custom hostname
 and update both deployments' `PUBLIC_MEDIA_ORIGIN` and Source file references
 together. Keep old addresses accessible for existing releases and rollbacks.
 Never move private files or agency logos into website buckets.

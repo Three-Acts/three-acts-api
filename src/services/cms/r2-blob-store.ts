@@ -2,7 +2,7 @@ import { DeleteObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { CmsError } from "../../domains/cms-schema/index.js";
 import { MAIN_SITE_SLUG, currentSite, currentWorkspace, siteKey } from "../workspaces.js";
-import { ensureSiteBucket, flatKey, siteBucket, siteClient, siteObject } from "./site-buckets.js";
+import { ensureSiteBucket, siteFileKey, siteBucket, siteClient, siteObject } from "./site-buckets.js";
 import { cmsBuckets, type CmsBlobStore, type StoredBlob } from "./store.js";
 
 const CACHE_CONTROL = "public, max-age=31536000, immutable";
@@ -56,11 +56,11 @@ export class R2BlobStore implements CmsBlobStore {
 
   private dedicated?: S3Client;
 
-  private async object(input: { bucket: string; path: string; scope?: "agency" }) {
+  private async object(input: { bucket: string; path: string; contentType: string; scope?: "agency" }) {
     if (input.scope !== "agency") {
       const storage = await ensureSiteBucket(siteKey());
       if (storage) {
-        const path = flatKey(input.path);
+        const path = siteFileKey(input.path, input.contentType);
         return { path, url: storage.origin + "/" + path, bucket: storage.bucket, client: this.dedicated ??= siteClient() };
       }
     }
