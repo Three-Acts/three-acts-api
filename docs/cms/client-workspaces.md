@@ -85,9 +85,9 @@ A logo uploads as soon as it's chosen, apart from **Save**: `POST /api/cms/agenc
 
 Deleting a workspace removes it from the CMS and from everyone's access. Its websites stop receiving content, form submissions and orders through this API. Their databases, media and deployments stay with the hosting provider.
 
-Archiving a site stops the same things for one site, but keeps its content, settings, access and hosting binding. A workspace admin can restore it later. Its address stays reserved. Members keep a grant for an archived site only while it stays selected in their access; clearing it is permanent. If its project was deleted in the meantime, the site returns on its own. Sites removed before archiving existed can't be restored, and their addresses stay reserved. Before archiving a site that takes payments, pause its payments in Source and wait for open ones to settle. Payment settings held in the environment must be removed instead.
+Archiving a site stops the same things for one site, but keeps its content, settings, access and hosting binding. A workspace admin can restore it later. Its address stays reserved. Members keep a grant for an archived site only while it stays selected in their access; clearing it is permanent. If its project was deleted in the meantime, the site returns on its own. Sites removed before archiving existed can't be restored, and their addresses stay reserved. Before you archive a site with a shop, or delete its workspace, turn off the shop, wait a minute and let open payments finish. See [archive or delete a site](../finance.md#archive-or-delete-a-site).
 
-Duplicating a site creates a new, empty one with the same collections, features, forms and configuration in the same project. Content, media, addresses and saved secrets aren't copied.
+Duplicating a site creates a new, empty one with the same collections, features, forms and configuration in the same project. Content, media, addresses and payment keys aren't copied. The copy takes no payments until its own website has a provider.
 
 ### Invitations
 

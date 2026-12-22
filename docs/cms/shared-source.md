@@ -89,7 +89,7 @@ This isolation is enforced by those functions and the API. Shops still share one
 
 **Publishing.** Products, categories and content publish in one database transaction under one revision. If either part changed since the review, or fails, neither is published. Staging works the same way. Publication checkpoints hold content only. Products use [record history](record-history.md) instead.
 
-**Copying, archiving and restoring.** A copied site gets its own empty shop. If that installation fails, the copy is still created with those features off. Archiving refuses while the shop has open payments or can't be read. It keeps the shop, and restoring brings it back. Turning the features off hides the shop and keeps its data. Source never deletes a shop.
+**Copying, archiving and restoring.** A copied site gets its own empty shop. If that installation fails, the copy is still created with those features off. Archiving refuses until the shop has been turned off for a minute and has no open payments, or when that can't be checked. It keeps the shop, and restoring brings it back. Turning the features off hides the shop and keeps its data. Source never deletes a shop.
 
 ### Updating shops
 
@@ -122,9 +122,9 @@ Set the following on the API production deployment. GitHub must be able to read 
 | SOURCE_API_ORIGIN, R2_PUBLIC_ORIGIN | Public HTTPS origins without trailing slashes. |
 | SOURCE_GITHUB_TOKEN, SOURCE_VERCEL_TOKEN | Sensitive production secrets. Rotate before provider expiry and redeploy the API. |
 | SOURCE_PACKAGES_TOKEN | Optional. GitHub personal access token (classic) with only `read:packages`. Setup saves it in a sensitive `NPM_RC` variable on both Vercel projects so a site can install the private `@three-acts/sdk` package. Existing sites are not updated: when adding or replacing the token, change `NPM_RC` on their projects too. |
-| SOURCE_STAGING_KEY | Sensitive random master key of at least 32 characters. Rotating it requires updating each derived staging credential. |
+| SOURCE_STAGING_KEY | Sensitive random master key of at least 32 characters. [Each website's staging and payment credentials](#credentials-derived-from-source_staging_key) come from it, so rotating it means updating all of them. |
 
-Source reserves the site before generating any resources. The admin receives an empty CMS, a repository and two Git-linked projects. Preview builds read public content. Only the staging project's production environment gets its own build credential. Keep Vercel system variables enabled. A staging build sends its deployment ID so Source can verify the project, Git link and requested revision. The staging URL is shareable. Until a custom domain is valid, production publishes to the Vercel address recorded during setup. No other Vercel alias is accepted. Once a custom domain is valid, confirm it with **Check DNS and update address**. Production publishing pauses until then, so a build never carries the old canonical address on the new domain.
+Source reserves the site before generating any resources. The admin receives an empty CMS, a repository and two Git-linked projects. Preview builds read public content. Only the staging project's production environment gets its own build credential. Only the production project's production environment gets `PAYMENT_SITE_SECRET`, which signs [payment messages](../finance.md) between the API and the website. Nobody can pay on previews or staging. Keep Vercel system variables enabled. A staging build sends its deployment ID so Source can verify the project, Git link and requested revision. The staging URL is shareable. Until a custom domain is valid, production publishes to the Vercel address recorded during setup. No other Vercel alias is accepted. Once a custom domain is valid, confirm it with **Check DNS and update address**. Production publishing pauses until then, so a build never carries the old canonical address on the new domain.
 
 If setup stops, agency administrators see which provider stopped it and what to do. Fix the cause and choose Retry setup. Provider response text is never stored or shown.
 
@@ -136,5 +136,18 @@ Source records the start time before it asks a provider to create anything. When
 - **R2 bucket**: refused if it was created before the site.
 
 When nothing exists, Source waits a minute after the original request and creates it again. In every other case setup stays in `reconcile` and says what doesn't match. Check who owns that resource. Rename it, or delete it if nobody needs it, then retry. An attempt stored without a start time is never adopted. Neither is a resource recorded for another site.
+
+### Credentials derived from SOURCE_STAGING_KEY
+
+The API works these values out and never stores them. To set one by hand, use the immutable workspace key, the site's slug and the Vercel project's ID. Mark the variable as sensitive, for Production only, and redeploy the website.
+
+```sh
+# PAYMENT_SITE_SECRET on the production project
+printf %s "cedar-house/shop/payments:prj_PRODUCTION" | openssl dgst -sha256 -hmac "$SOURCE_STAGING_KEY"
+# STAGING_CONTENT_SECRET on the staging project
+printf %s "cedar-house/shop:prj_STAGING" | openssl dgst -sha256 -hmac "$SOURCE_STAGING_KEY"
+```
+
+After you change `SOURCE_STAGING_KEY`, checkout and staging builds stop on every managed site until its values match again.
 
 Archiving a site in Source leaves its repository, projects, bucket and hosting binding intact. The public website keeps serving its last build until someone takes it down at the hosting provider.
