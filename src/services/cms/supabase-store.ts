@@ -144,7 +144,18 @@ export function publishFunctionName(tableName: string): string {
   return `cms_publish_${tableName}`;
 }
 
-function mapRecordToRow(collection: CmsCollection, values: Record<string, CmsRecordValue>): Record<string, unknown> {
+function stagingIndexing(collection: CmsCollection, key: string) {
+  return collection.id === "site-settings" && key === "allowStagingIndexing";
+}
+
+/** PostgREST names a column the database doesn't have. Only the new setting is unavailable then. */
+function requireStagingIndexingColumn(error: { code?: string; message?: string } | null) {
+  if (error?.code === "PGRST204" && error.message?.includes("allow_staging_indexing")) {
+    throw new CmsError("unavailable", "Apply the site’s staging indexing migration before turning on this setting.");
+  }
+}
+
+function mapRecordToRow(collection: CmsCollection, values: Record<string, CmsRecordValue>, stored?: Record<string, CmsRecordValue>): Record<string, unknown> {
   const row: Record<string, unknown> = {};
 
   for (const field of collection.fields) {
@@ -152,6 +163,8 @@ function mapRecordToRow(collection: CmsCollection, values: Record<string, CmsRec
     const value = values[field.key];
     // Built-in form writes stay compatible with databases that have not applied the custom-forms migration.
     if (collection.id === "form-submissions" && field.key === "customFields" && !value) continue;
+    // The same applies to site settings until the staging indexing migration. Turning it off again is still written.
+    if (stagingIndexing(collection, field.key) && !value && !stored?.[field.key]) continue;
     row[column] = value === undefined || ((field.type === "datetime" || field.storageType === "uuid") && value === "") ? null : value;
   }
 
@@ -353,6 +366,7 @@ export class SupabaseDataStore implements CmsDataStore {
     }));
 
     const { data, error } = await client.from(collection.tableName).insert(payload).select<string, Record<string, unknown>>(recordColumns(collection));
+    requireStagingIndexingColumn(error);
     if (error?.code === "PT409") throw new CmsError("conflict", error.message);
     if (error?.code === "23505" && collection.id === "discount-codes") throw discountConflict();
     if (error) {
@@ -375,7 +389,7 @@ export class SupabaseDataStore implements CmsDataStore {
 
     const payload: Record<string, unknown> = {
       ...await this.checkedRoutes(collection, [{ ...record, publishStatus: status }]),
-      ...mapRecordToRow(collection, record.values),
+      ...mapRecordToRow(collection, record.values, stored.values),
       [sys.publishStatus]: status,
       [sys.modifiedAt]: new Date().toISOString(),
       // A normal article edit (including reverting to the live copy) must
@@ -387,6 +401,7 @@ export class SupabaseDataStore implements CmsDataStore {
     // A concurrent promotion/edit must not be overwritten by this request.
     const { data, error } = await client.from(collection.tableName).update(payload)
       .eq(sys.id, record.id).eq(sys.modifiedAt, stored.modifiedAt).select<string, Record<string, unknown>>(recordColumns(collection));
+    requireStagingIndexingColumn(error);
     if (error?.code === "PT409") throw new CmsError("conflict", error.message);
     if (error?.code === "23505" && collection.id === "discount-codes") throw discountConflict();
     if (error) throw error;

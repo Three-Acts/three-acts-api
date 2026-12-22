@@ -638,6 +638,7 @@ export const collectionRegistry: CmsCollection[] = [
     // Exactly one record: sitewide defaults every page falls back to.
     singleton: true,
     settingsView: "site",
+    createDefaults: { allowIndexing: true, allowStagingIndexing: false },
     description: "Sitewide SEO defaults, social metadata, and indexing. Only the published record reaches the site.",
     fields: [
       { key: "siteName", label: "Site name", type: "text", required: true },
@@ -695,6 +696,12 @@ export const collectionRegistry: CmsCollection[] = [
         label: "Allow search engine indexing",
         type: "boolean",
         helpText: "Turn off to add noindex to every page and omit the sitemap and llms.txt. Crawlers can still read the noindex instruction."
+      },
+      {
+        key: "allowStagingIndexing",
+        label: "Allow search engines to index the staging site",
+        type: "boolean",
+        helpText: "Off by default, so only the live site appears in search results. Preview builds are never indexed."
       },
       { key: "blockAiSearch", label: "Block AI search crawlers", type: "boolean", helpText: "Ask ChatGPT Search and Claude Search to skip this site in robots.txt. Other search engines keep their own settings." },
       { key: "blockAiTraining", label: "Block AI training crawlers", type: "boolean", helpText: "Disallow GPTBot, ClaudeBot and Google-Extended in robots.txt. Google-Extended also controls some Gemini uses." },

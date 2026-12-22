@@ -103,6 +103,7 @@ const siteSettingsValues: Record<string, CmsRecordValue> = {
   twitterHandle: "@threeacts",
   locale: "en_US",
   allowIndexing: true,
+  allowStagingIndexing: false,
   blockAiSearch: false,
   blockAiTraining: false,
   hideLlmsTxt: false,

@@ -72,6 +72,43 @@ test("acknowledging an enquiry writes only its unread flag and leaves legacy nul
   assert.equal(result?.values.unread, "");
 });
 
+test("site settings work before the staging indexing migration, and turning it on names the migration", async () => {
+  const settings = collectionRegistry.find((item) => item.id === "site-settings")!;
+  const writes: Record<string, unknown>[] = [];
+  let row: Record<string, unknown> = {
+    id: "settings-1", publish_status: "published", created_at: timestamp, updated_at: timestamp, site_name: "Example", published_data: { siteName: "Example" }
+  };
+  const client = createClient("https://cms-provider.invalid", "local-test-key", {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: async (_input, init) => {
+      const headers = { "content-type": "application/json" };
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      if (body) {
+        const written = Array.isArray(body) ? body[0] : body;
+        if ("allow_staging_indexing" in written && !("allow_staging_indexing" in row)) {
+          return new Response(JSON.stringify({ code: "PGRST204", message: "Could not find the 'allow_staging_indexing' column of 'site_settings' in the schema cache" }), { status: 400, headers });
+        }
+        writes.push(written);
+        row = { ...row, ...written };
+      }
+      const single = new Headers(init?.headers).get("accept")?.includes("object");
+      return new Response(JSON.stringify(single ? row : [row]), { headers });
+    } }
+  });
+  const store = new SupabaseDataStore(() => client);
+  const values = { siteName: "Example", allowIndexing: true, allowStagingIndexing: false };
+  await store.insertRecords(settings, [{ publishStatus: "published", values }]);
+  const record = (await store.getRecord(settings, "settings-1"))!;
+  assert.equal(record.values.allowStagingIndexing, false);
+  await store.updateRecord(settings, workingRecord(record, { siteName: "Renamed" }));
+  assert.equal(writes.length, 2);
+  assert.ok(writes.every((write) => !("allow_staging_indexing" in write)));
+  await assert.rejects(store.updateRecord(settings, workingRecord(record, { allowStagingIndexing: true })), { code: "unavailable", message: /staging indexing migration/ });
+  row = { ...row, allow_staging_indexing: true };
+  await store.updateRecord(settings, workingRecord(record, { allowStagingIndexing: false }));
+  assert.equal(row.allow_staging_indexing, false);
+});
+
 test("Supabase operational patches reach the snapshot without promoting editorial changes", async () => {
   const { store } = fixture();
   const original = await store.getRecord(collection, "article-1");

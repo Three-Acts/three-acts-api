@@ -222,6 +222,8 @@ describe("toSiteSettings", () => {
     assert.equal(restricted.hideLlmsTxt, true);
     const legacy = toSiteSettings({ ...record, values: { allowIndexing: true } });
     assert.equal(legacy.hideLlmsTxt, false);
+    assert.equal(legacy.allowStagingIndexing, false);
+    assert.equal(toSiteSettings(withValues(record, { allowStagingIndexing: true })).allowStagingIndexing, true);
   });
 
   it("returns an empty schemaMarkup array on blank or invalid JSON", () => {

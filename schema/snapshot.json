@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-18T09:28:01.697Z",
+  "generatedAt": "2026-12-22T08:50:12.314Z",
   "tables": {
     "articles": {
       "collectionId": "articles",
@@ -2110,6 +2110,12 @@
           "kind": "field",
           "fieldType": "boolean",
           "fieldKey": "allowIndexing"
+        },
+        "allow_staging_indexing": {
+          "type": "boolean",
+          "kind": "field",
+          "fieldType": "boolean",
+          "fieldKey": "allowStagingIndexing"
         },
         "block_ai_search": {
           "type": "boolean",

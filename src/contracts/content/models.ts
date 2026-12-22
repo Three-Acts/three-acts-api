@@ -107,6 +107,8 @@ export type SiteSettings = {
   /** Additional FAQ languages in switcher order. No entries disables the pilot. */
   faqLanguages?: string[];
   allowIndexing: boolean;
+  /** Applies to staging builds only. False for snapshots saved before the setting existed. */
+  allowStagingIndexing: boolean;
   blockAiSearch?: boolean;
   blockAiTraining?: boolean;
   hideLlmsTxt?: boolean;

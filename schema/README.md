@@ -131,6 +131,13 @@ Changes to built-in collections, operational records, media fields and
 storage adapters use the shared code and migration path. Sites
 can request those extensions through a reviewed platform change.
 
+## Staging indexing setting
+
+Apply `20261222085012_staging-indexing.sql` to each dedicated site database. It adds
+"Allow search engines to index the staging site" to site settings, off by default.
+Before the migration other settings keep saving, and turning this one on returns a
+message naming the migration. Shared sites need no migration.
+
 ## Published snapshots (Supabase)
 
 The Supabase adapter now uses the same working/live split as the memory and
@@ -197,6 +204,7 @@ website database. Deploy the matching API, Web and Source revisions together.
 | [103100](migrations/20261218103100_record_versions.sql) | Capture editable record history |
 | [104000](migrations/20261218104000_account_access_history.sql) | Record account access changes |
 | [105000](migrations/20261218105000_article_publication_time.sql) | Keep public article dates stable while editing drafts |
+| [20261222085012](migrations/20261222085012_staging-indexing.sql) | Add the staging indexing setting |
 
 Follow the [worker setup](../docs/cms/scheduled-publishing.md) to enable
 scheduling. Check the first heartbeat before offering scheduled publishing.
