@@ -742,13 +742,13 @@ export const collectionRegistry: CmsCollection[] = [
         key: "metaTitle",
         label: "Meta title",
         type: "text",
-        helpText: "Inserted into the site title template. Empty uses this route’s default title."
+        helpText: "Inserted into the site title template. Empty uses the search title, then this route’s default title."
       },
       {
         key: "metaDescription",
         label: "Meta description",
         type: "textarea",
-        helpText: "Empty uses this route’s default description."
+        helpText: "Empty uses the search description, then this route’s default description."
       },
       {
         key: "canonicalUrl",
@@ -770,23 +770,23 @@ export const collectionRegistry: CmsCollection[] = [
         bucket: "cms-assets",
         accept: "image/*",
         altText: false,
-        helpText: "Empty falls back to the site's default open graph image."
+        helpText: "Empty falls back to the search image, then the site's default open graph image."
       },
-      { key: "searchTitle", label: "Internal search title", type: "text", helpText: "For custom site search integrations only." },
+      { key: "searchTitle", label: "Search title", type: "text", helpText: "Used when the meta title is empty." },
       {
         key: "searchDescription",
-        label: "Internal search description",
+        label: "Search description",
         type: "textarea",
-        helpText: "For custom site search integrations only."
+        helpText: "Used when the meta description is empty."
       },
       {
         key: "searchImage",
-        label: "Internal search image",
+        label: "Search image",
         type: "image",
         bucket: "cms-assets",
         accept: "image/*",
         altText: false,
-        helpText: "For custom site search integrations only."
+        helpText: "Used when the open graph image is empty, before the site's default image."
       },
       {
         key: "schemaMarkup",
