@@ -18,6 +18,7 @@ test("only signed-in administrators close attempts and handle late payments, by 
     WORKSPACE_TENANT__SITE_SHOP_CMS_ADMINS: "admin@example.test", WORKSPACE_TENANT__SITE_SHOP_FINANCE_RECONCILE_TOKEN: service
   });
   process.env.CMS_WORKSPACES = process.env.CMS_WORKSPACES!.replace('"members":[]', '"members":["admin@example.test","editor@example.test"]');
+  website.account.mode = "live";
   website.payments.push({ attemptId: id, reference: "pay_1", status: "expired", amountMinor: 500, currency: "zar" });
   const row = {
     id, provider: "fixture", mode: "live", status: "pending", site_key: fakeSite, created_at: new Date(0).toISOString(),
@@ -39,7 +40,7 @@ test("only signed-in administrators close attempts and handle late payments, by 
     const name = url.pathname.split("/").at(-1);
     calls.push([name, p_actor]);
     if (name === "finance_close_checkout") {
-      assert.deepEqual(found, { p_reference: "pay_1", p_issue: null });
+      assert.deepEqual(found, { p_reference: "pay_1", p_issue: null, p_payable_until: null });
       row.status = "expired";
     }
     else if (!row.late_payment_at) return Response.json({ code: "PT409", message: "This checkout has no late payment." }, { status: 409 });

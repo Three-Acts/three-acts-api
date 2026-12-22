@@ -131,7 +131,7 @@ begin
     -- A second attempt that is closed by hand, paid with another amount, then correctly, and handled.
     ('finance_reserve_checkout',jsonb_build_object('p_id',closed,'p_site_key',site_key,'p_provider','stripe','p_key_hash',repeat('e',64),'p_request_hash',repeat('b',64),
       'p_principal','guest','p_amount_minor',5000,'p_currency','usd','p_order_number','A-3','p_checkout_payload',jsonb_set(plan,'{order,order_number}','"A-3"'),'p_products',lines,'p_discount_id',null)),
-    ('finance_close_checkout',jsonb_build_object('p_site_key',site_key,'p_id',closed,'p_actor','admin@example.test','p_reference',null,'p_issue',null)),
+    ('finance_close_checkout',jsonb_build_object('p_site_key',site_key,'p_id',closed,'p_actor','admin@example.test','p_reference',null,'p_issue',null,'p_payable_until',now()+interval '1 hour')),
     ('finance_flag_payment',jsonb_build_object('p_site_key',site_key,'p_id',closed,'p_reference','cs_late','p_issue','mismatch')),
     ('finance_settle_checkout',jsonb_build_object('p_site_key',site_key,'p_id',closed,'p_provider','stripe','p_reference','cs_late','p_amount_minor',5000,'p_currency','usd','p_status','paid')),
     ('finance_handle_late_payment',jsonb_build_object('p_site_key',site_key,'p_id',closed,'p_actor','admin@example.test')),

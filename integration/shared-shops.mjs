@@ -319,7 +319,7 @@ try {
       assert.ok(await verifyPaymentMessage(secret, { kind: "api", path: request.url, site: key, body: text }, signature), "each shop asks its own website");
       if (request.url === websitePaymentPaths.start) {
         const { attemptId, amountMinor, currency } = JSON.parse(text);
-        payment = { attemptId, amountMinor, currency, status: "pending", reference: "pay_" + slug, redirectUrl: "https://pay.example.test/" + slug };
+        payment = { attemptId, amountMinor, currency, status: "pending", reference: payment ? "pay_late" : "pay_" + slug, redirectUrl: "https://pay.example.test/" + slug };
       }
       const reply = JSON.stringify(request.url === websitePaymentPaths.describe
         ? { ...account, methods: ["card"], currencies: { usd: { min: 50, max: 99_999_999 } } } : { account, payment });
@@ -351,6 +351,17 @@ try {
       assert.equal(query(`select o.payment_status || '|' || t.provider_reference from ${shop}.orders o join ${shop}.finance_checkout_attempts t on t.id = o.payment_attempt_id;`), "paid|" + reference);
     }
     assert.equal((await recover()).checked, 0);
+
+    // Closed by hand while the customer's page is still open, then paid. This notice is lost too.
+    const { payment } = await call("POST", "/shop/checkout", { key: randomUUID(), body: { ...checkout(), paymentMethod: "card" }, status: 201 });
+    const decide = action => call("POST", "/finance/resolve", { token: admin, body: { attemptId: payment.attemptId, action } });
+    await decide("close_unpaid");
+    websites[0].pay();
+    const late = await recover();
+    assert.deepEqual([late.checked, late.paid, late.review], [1, 0, ["cedar-house/shop"]]);
+    assert.deepEqual(await paymentsToReview(), [{ id: payment.attemptId, status: "expired", issue: "late_payment", reference: "pay_late" }]);
+    assert.equal((await recover()).checked, 0);
+    await decide("late_payment_handled");
   } finally {
     for (const { server } of websites) server.close();
   }

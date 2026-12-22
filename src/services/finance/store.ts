@@ -54,6 +54,8 @@ export type CheckoutAttempt = {
   provider_reference: string | null;
   /** Set when money was reported after the attempt ended unpaid. */
   late_payment_at?: string | null;
+  /** Set when a person closed the attempt while its payment page could still take money. */
+  payable_until?: string | null;
   redirect_url: string | null;
   order_number: string;
   checkout_payload: CheckoutSnapshot | null;
@@ -69,6 +71,9 @@ export type NewAttempt = CheckoutPlan & {
   principal: string;
 };
 
+/** `payableUntil` is null once the provider has ruled out another payment. */
+export type ClosedPayment = { reference: string | null; issue: RefusedPayment | null; payableUntil: string | null };
+
 export interface AttemptStore {
   getByKey(siteKey: string, keyHash: string): Promise<CheckoutAttempt | null>;
   getById(siteKey: string, id: string): Promise<CheckoutAttempt | null>;
@@ -78,7 +83,7 @@ export interface AttemptStore {
   /** Expires an abandoned test attempt, with or without a payment. */
   releaseTest(attempt: CheckoutAttempt): Promise<CheckoutAttempt>;
   /** Ends an open attempt on a person's word, with what the website last said about its payment. */
-  close(attempt: CheckoutAttempt, actor: string, found: { reference: string | null; issue: RefusedPayment | null }): Promise<CheckoutAttempt>;
+  close(attempt: CheckoutAttempt, actor: string, found: ClosedPayment): Promise<CheckoutAttempt>;
   /** Lists a refused payment for a person when its attempt has ended. An open, paid or handled attempt stays as it is. */
   flag(session: HostedSession, issue: RefusedPayment): Promise<void>;
   handleLatePayment(siteKey: string, id: string, actor: string): Promise<CheckoutAttempt>;
@@ -189,8 +194,9 @@ export function paymentStore(): AttemptStore {
     }),
     releaseUncreated: (attempt) => expire(attempt, null),
     releaseTest: (attempt) => expire(attempt, attempt.provider_reference),
-    close: (attempt, actor, { reference, issue }) => rpc("finance_close_checkout", {
-      p_site_key: attempt.site_key, p_id: attempt.id, p_actor: actor, p_reference: reference, p_issue: issue
+    close: (attempt, actor, { reference, issue, payableUntil }) => rpc("finance_close_checkout", {
+      p_site_key: attempt.site_key, p_id: attempt.id, p_actor: actor,
+      p_reference: reference, p_issue: issue, p_payable_until: payableUntil
     }),
     async flag({ siteKey, attemptId, reference }, issue) {
       const { error } = await client.rpc("finance_flag_payment", {

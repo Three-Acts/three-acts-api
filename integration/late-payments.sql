@@ -13,8 +13,8 @@ $$;
 create function pg_temp.settle(payment uuid, reference text, outcome text) returns jsonb language sql as $$
   select public.finance_settle_checkout('fixture/late', payment, 'fixture', reference, 2500, 'zar', outcome);
 $$;
-create function pg_temp.close(payment uuid, actor text, reference text default null, issue text default null, site text default 'fixture/late') returns jsonb language sql as $$
-  select public.finance_close_checkout(site, payment, actor, reference, issue);
+create function pg_temp.close(payment uuid, actor text, reference text default null, issue text default null, site text default 'fixture/late', payable timestamptz default null) returns jsonb language sql as $$
+  select public.finance_close_checkout(site, payment, actor, reference, issue, payable);
 $$;
 create function pg_temp.refused(statement text, expected text) returns void language plpgsql as $$
 begin
@@ -38,6 +38,8 @@ declare
   paid uuid := gen_random_uuid();
   refused uuid := gen_random_uuid();
   wrong uuid := gen_random_uuid();
+  watched uuid;
+  outcome text;
   row jsonb;
   again jsonb;
 begin
@@ -125,6 +127,30 @@ begin
   then raise exception 'Closing it again changed something'; end if;
   if public.finance_handle_late_payment(site, wrong, 'admin@example.test')->>'recovery_issue' is not null then raise exception 'It could not be handled'; end if;
 
+  -- While the payment page may still be open, the scheduled check asks about a
+  -- closed attempt at once and again, until the provider's final answer or its time.
+  for outcome in select unnest(array['expired', 'failed', 'paid', 'mismatch']) loop
+    watched := gen_random_uuid();
+    perform pg_temp.reserve(watched, 'LATE-' || outcome, item);
+    if exists (select from public.finance_claim_recovery(site)) then raise exception 'A fresh open attempt was checked'; end if;
+    row := pg_temp.close(watched, 'admin@example.test', payable => now() + interval '40 minutes');
+    if row->>'payable_until' is null or row->>'recovery_issue' is not null then raise exception 'Closing forgot the open payment page'; end if;
+    if (select array_agg(attempt_id) from public.finance_claim_recovery(site)) is distinct from array[watched] then raise exception 'A payable attempt was not checked'; end if;
+    if exists (select from public.finance_claim_recovery(site)) then raise exception 'Two workers checked it at once'; end if;
+    perform public.finance_record_session(site, watched, 'fixture', 'late_' || outcome, 2500, 'zar', null);
+    if (select payable_until from public.finance_checkout_attempts where id = watched) is null then raise exception 'An open page ended the checks'; end if;
+    if outcome = 'mismatch' then perform public.finance_flag_payment(site, watched, 'late_mismatch', outcome);
+    else perform pg_temp.settle(watched, 'late_' || outcome, outcome); end if;
+    if not exists (select from public.finance_checkout_attempts where id = watched and status = 'expired' and payable_until is null
+      and recovery_issue is not distinct from case outcome when 'paid' then 'late_payment' when 'mismatch' then 'mismatch' end)
+    then raise exception 'The final answer % did not end the checks', outcome; end if;
+  end loop;
+  watched := gen_random_uuid();
+  perform pg_temp.reserve(watched, 'LATE-over', item);
+  perform pg_temp.close(watched, 'admin@example.test', payable => now());
+  if exists (select from public.finance_claim_recovery(site)) then raise exception 'A closed attempt was checked after its time'; end if;
+  if (select inventory from public.products where id = item) <> 9 then raise exception 'Closed attempts kept stock'; end if;
+
   -- A paid attempt is final: it can't be closed, and has no late payment.
   perform pg_temp.reserve(paid, 'LATE-3', item);
   perform pg_temp.settle(paid, 'late_3', 'paid');
@@ -142,7 +168,7 @@ declare
   role_name text;
 begin
   foreach role_name in array array['anon', 'authenticated', 'outside_client'] loop
-    if has_function_privilege(role_name, 'public.finance_close_checkout(text,uuid,text,text,text)', 'EXECUTE')
+    if has_function_privilege(role_name, 'public.finance_close_checkout(text,uuid,text,text,text,timestamptz)', 'EXECUTE')
       or has_function_privilege(role_name, 'public.finance_flag_payment(text,uuid,text,text)', 'EXECUTE')
       or has_function_privilege(role_name, 'public.finance_handle_late_payment(text,uuid,text)', 'EXECUTE')
     then raise exception 'Unexpected access to payment decisions for %', role_name; end if;

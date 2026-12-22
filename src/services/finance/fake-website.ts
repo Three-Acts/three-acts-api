@@ -150,13 +150,17 @@ export function memoryAttempts(createdAt = () => new Date().toISOString()) {
     if (!ended || handled || issue === next || (issue && next !== "late_payment")) return row;
     if (!issue) counts.late++;
     issue = next;
-    return (attempt = { ...row, provider_reference: row.provider_reference ?? reference, late_payment_at: row.late_payment_at ?? createdAt() });
+    return (attempt = { ...row, provider_reference: row.provider_reference ?? reference, late_payment_at: row.late_payment_at ?? createdAt(), payable_until: null });
   }
   function settle(status: "paid" | "failed" | "expired", reference: string | null): CheckoutAttempt {
     const row = current();
-    if (row.status === status) return row;
-    if (row.status === "paid") throw conflict();
-    if (row.status !== "reserved" && row.status !== "pending") return status === "paid" ? flag(reference, "late_payment") : row;
+    if (row.status === "paid") {
+      if (status !== "paid") throw conflict();
+      return row;
+    }
+    if (row.status !== "reserved" && row.status !== "pending") {
+      return status === "paid" ? flag(reference, "late_payment") : (attempt = { ...row, payable_until: null });
+    }
     counts[status === "paid" ? "settled" : "released"]++;
     return (attempt = { ...row, status, provider_reference: reference, redirect_url: null, checkout_payload: null });
   }
@@ -182,8 +186,9 @@ export function memoryAttempts(createdAt = () => new Date().toISOString()) {
     async releaseTest(row) { return settle("expired", row.provider_reference); },
     async close(row, actor, found) {
       closedBy.push(actor);
-      const closed = settle("expired", row.provider_reference ?? found.reference);
-      return found.issue ? flag(found.reference, found.issue) : closed;
+      settle("expired", row.provider_reference ?? found.reference);
+      attempt = { ...current(), payable_until: found.payableUntil };
+      return found.issue ? flag(found.reference, found.issue) : attempt;
     },
     async flag({ reference }, refused) { flag(reference, refused); },
     async handleLatePayment() {

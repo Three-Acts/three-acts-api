@@ -19,7 +19,12 @@ import {
 // Stripe requires at least 30 minutes when creating a new Session.
 const creationRetryMs = 10 * 60 * 1000;
 const checkoutLifetimeSeconds = 45 * 60;
-const discoveryDelayMs = 60 * 60 * 1000;
+/**
+ * How long after a checkout began money may still arrive for it. Nobody may pay
+ * after `expiresAt`, which is 45 minutes. The rest is time for the provider to
+ * report the last payment. Only after this does a missing payment prove anything.
+ */
+const paymentWindowMs = 60 * 60 * 1000;
 const providerClockMarginSecs = 60;
 const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -78,6 +83,11 @@ function concerns(attempt: CheckoutAttempt, payment: WebsitePayment): boolean {
 /** An attempt that still holds its stock. */
 function isOpen({ status }: CheckoutAttempt): boolean {
   return status === "reserved" || status === "pending";
+}
+
+/** Closed by hand, while the customer's payment page may still take money. */
+function isPayable({ payable_until }: CheckoutAttempt, now: number): boolean {
+  return Boolean(payable_until) && Date.parse(payable_until!) > now;
 }
 
 function unpaid({ id, status }: CheckoutAttempt): ResolvePaymentResponse {
@@ -331,7 +341,7 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
       const attempt = await store.getById(scope, attemptId);
       if (!attempt) missingAttempt();
       const createdAt = Date.parse(attempt.created_at);
-      if (isOpen(attempt) && attempt.mode === "demo" && now() - createdAt >= checkoutLifetimeSeconds * 1000 + discoveryDelayMs &&
+      if (isOpen(attempt) && attempt.mode === "demo" && now() - createdAt >= checkoutLifetimeSeconds * 1000 + paymentWindowMs &&
           (await provider.describe(true)).mode === "live") {
         // The website launched, so its test keys are gone and nobody can answer
         // for this payment. No money can be involved.
@@ -339,8 +349,13 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
       }
       const reference = attempt.provider_reference ?? providerReference;
       if (!reference) {
+        if (isPayable(attempt, now())) {
+          // The page may not exist yet, so a missing payment changes nothing.
+          const { account, payment } = await find(attempt);
+          return operatorStatus(payment ? await apply(attempt, { account, payment }) : attempt);
+        }
         if (attempt.status === "expired") return operatorStatus(attempt);
-        if (attempt.status !== "reserved" || !Number.isFinite(createdAt) || now() - createdAt < discoveryDelayMs) {
+        if (attempt.status !== "reserved" || !Number.isFinite(createdAt) || now() - createdAt < paymentWindowMs) {
           throw new ApiError(400, "payment_reference_required", "Supply the provider reference, or retry after the discovery window.");
         }
         const { account, payment } = await find(attempt);
@@ -359,7 +374,9 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
     /**
      * Ends an open attempt because a person decided so. The website is asked
      * first, and a payment it reports is settled instead. Money it reports that
-     * can't be accepted is left to a person. So is a payment that still arrives.
+     * can't be accepted is left to a person. So is a payment that still arrives,
+     * which the scheduled check looks for until the provider rules it out or the
+     * payment window is over.
      */
     async close(attemptId: string, actor: string): Promise<ResolvePaymentResponse> {
       const attempt = await store.getById(scope, attemptId);
@@ -370,13 +387,16 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
         if (error instanceof ApiError && error.code === "payment_unavailable") return undefined;
         throw error;
       });
+      const payableUntil = new Date(Date.parse(attempt.created_at) + paymentWindowMs).toISOString();
       if (!reply?.payment || !concerns(attempt, reply.payment)) {
-        return unpaid(await store.close(attempt, actor, { reference: null, issue: null }));
+        return unpaid(await store.close(attempt, actor, { reference: null, issue: null, payableUntil }));
       }
       const { account, payment } = reply;
-      const issue = payment.status === "paid" ? refusal(attempt, account, payment, reference) : null;
-      if (payment.status === "paid" && !issue) return unpaid(await apply(attempt, { account, payment }));
-      return unpaid(await store.close(attempt, actor, { reference: payment.reference, issue }));
+      const { reference: found, status } = payment;
+      const issue = status === "paid" ? refusal(attempt, account, payment, reference) : null;
+      if (status === "paid" && !issue) return unpaid(await apply(attempt, { account, payment }));
+      const final = status !== "pending" && isSameAccount(attempt, account);
+      return unpaid(await store.close(attempt, actor, { reference: found, issue, payableUntil: final ? null : payableUntil }));
     },
 
     async handleLatePayment(attemptId: string, actor: string): Promise<ResolvePaymentResponse> {

@@ -42,7 +42,8 @@ Send an alert when:
 - A payment with a provider reference is checked after five minutes, then every five minutes while it is pending.
 - A payment without a reference is checked after an hour. Its stock is released only when the provider has proved that no payment exists.
 - When the website or provider can't answer, the stock stays on hold and the wait grows to at most an hour. A changed account or a mismatch is tried again every hour.
-- A payment that has ended is not checked again. A late payment is found when the provider's message arrives.
+- A payment that an administrator closed is checked first, and again every two minutes, for as long as the customer could still pay. This stops when the provider says that the payment failed or expired, when money arrives, or one hour after the checkout began. A payment page closes after 45 minutes. Each check counts as `expired` in the result.
+- Any other ended payment is not checked again, because the provider or the elapsed time has ruled out a payment. If the provider still reports money for it, it goes on the review list.
 
 To check one site now, send `POST /api/finance/recovery` with `X-Workspace`, `X-Site` and an administrator's session or the site's `FINANCE_RECONCILE_TOKEN`. The answer has the same counts, and `review` is `true` or `false`.
 
@@ -80,8 +81,9 @@ Do this when a payment won't end by itself, for example because its provider acc
 - The API asks the website first. If the website reports the payment as paid, the API creates the order and answers `409 payment_paid`.
 - If the website reports a paid payment that doesn't match the checkout, for example with another amount, the API ends the checkout and releases the stock. It never creates an order from such a payment. The payment moves to the ended ones on the list, so you can refund it at the provider and mark it as handled.
 - Otherwise it ends the payment as expired, releases the stock and records who did it.
-- If the website can't answer, the payment is closed on your word. If money still arrives, it becomes a late payment.
-- A shopper who still has the payment page open can still pay. Cancel the payment at the provider too, when it allows that.
+- If the website can't answer, the payment is closed on your word.
+- A shopper who still has the payment page open can still pay. Cancel the payment at the provider too, when it allows that. The scheduled check keeps asking until nobody can pay any more, and lists money that still arrives as a late payment.
+- If the website stays unreachable for that whole hour, only the provider's own message can still report the payment. Check the provider's dashboard yourself.
 
 ### Late payments
 

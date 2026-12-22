@@ -6,6 +6,8 @@ begin;
 alter table public.finance_checkout_attempts
   add column if not exists closed_by text,
   add column if not exists closed_at timestamptz,
+  -- Set while the customer's payment page may still take money for a closed attempt.
+  add column if not exists payable_until timestamptz,
   add column if not exists late_payment_at timestamptz,
   add column if not exists late_payment_handled_by text,
   add column if not exists late_payment_handled_at timestamptz;
@@ -15,6 +17,10 @@ create index if not exists finance_review_idx
   on public.finance_checkout_attempts (site_key, late_payment_at)
   where status in ('failed', 'expired') and recovery_issue is not null;
 
+create index if not exists finance_payable_idx
+  on public.finance_checkout_attempts (site_key, payable_until)
+  where payable_until is not null;
+
 -- Money was reported for an attempt that ended unpaid. `late_payment` is a
 -- payment that matches it. The other issues are payments the API refused. The
 -- stock and the discount are already released and may be gone, so none of them
@@ -23,7 +29,7 @@ create or replace function public.finance_flag_payment(p_site_key text, p_id uui
 returns void language sql security definer set search_path = '' as $$
   update public.finance_checkout_attempts set
     provider_reference = coalesce(provider_reference, p_reference), late_payment_at = coalesce(late_payment_at, now()),
-    recovery_issue = p_issue, updated_at = now()
+    recovery_issue = p_issue, payable_until = null, updated_at = now()
   where id = p_id and site_key = p_site_key and status in ('failed', 'expired')
     and p_issue in ('credentials', 'mismatch', 'late_payment') and late_payment_handled_at is null
     and (recovery_issue is null or (p_issue = 'late_payment' and recovery_issue <> p_issue));
@@ -80,17 +86,20 @@ begin
   then
     raise sqlstate 'PT409' using message = 'The verified payment does not match the checkout attempt.';
   end if;
-  if attempt.status = p_status then
-    return to_jsonb(attempt);
-  end if;
   if attempt.status = 'paid' then
+    if p_status = 'paid' then
+      return to_jsonb(attempt);
+    end if;
     raise sqlstate 'PT409' using message = 'This payment already reached a different terminal state.';
   end if;
   if attempt.status in ('failed', 'expired') then
     if p_status = 'paid' then
       perform public.finance_flag_payment(p_site_key, p_id, p_reference, 'late_payment');
-      select * into attempt from public.finance_checkout_attempts where id = p_id;
+    else
+      -- The provider's own final answer. Nobody can pay any more.
+      update public.finance_checkout_attempts set payable_until = null where id = p_id and payable_until is not null;
     end if;
+    select * into attempt from public.finance_checkout_attempts where id = p_id;
     return to_jsonb(attempt);
   end if;
 
@@ -218,9 +227,10 @@ $$;
 
 -- Ends an open checkout through the same settlement, so its stock and discount
 -- are released once. The reference is what the website found, if it answered.
--- With an issue, the website reported money that can't be accepted for it.
+-- With an issue, the website reported money that can't be accepted for it. The
+-- scheduled check keeps asking about a page that may still take money.
 create or replace function public.finance_close_checkout(
-  p_site_key text, p_id uuid, p_actor text, p_reference text, p_issue text
+  p_site_key text, p_id uuid, p_actor text, p_reference text, p_issue text, p_payable_until timestamptz
 ) returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   attempt public.finance_checkout_attempts%rowtype;
@@ -237,7 +247,8 @@ begin
   end if;
   if attempt.status in ('reserved', 'pending') then
     update public.finance_checkout_attempts set
-      closed_by = btrim(p_actor), closed_at = now(), provider_reference = coalesce(provider_reference, p_reference)
+      closed_by = btrim(p_actor), closed_at = now(), provider_reference = coalesce(provider_reference, p_reference),
+      payable_until = p_payable_until, recovery_after = null
     where id = p_id returning * into attempt;
     perform public.finance_settle_checkout(
       p_site_key, p_id, attempt.provider, attempt.provider_reference, attempt.amount_minor, attempt.currency, 'expired'
@@ -276,12 +287,37 @@ begin
 end;
 $$;
 
+-- Unchanged except for closed attempts whose payment page may still be open.
+-- They come first, because their time runs out.
+create or replace function public.finance_claim_recovery(p_site_key text)
+returns table(attempt_id uuid, provider_name text, lease_id uuid)
+language sql security definer set search_path = '' as $$
+  with due as (
+    select id from public.finance_checkout_attempts
+    where site_key = p_site_key and (recovery_after is null or recovery_after <= now())
+      and (payable_until > now() or (status in ('reserved', 'pending')
+        and created_at <= now() - case when provider_reference is null
+          then interval '1 hour' else interval '5 minutes' end))
+    order by payable_until, coalesce(recovery_after, created_at), id
+    limit 3 for update skip locked
+  )
+  update public.finance_checkout_attempts a
+  set recovery_lease = gen_random_uuid(),
+      recovery_count = a.recovery_count + 1,
+      recovery_after = now() + interval '2 minutes'
+  from due
+  where a.id = due.id and a.site_key = p_site_key
+  returning a.id, a.provider, a.recovery_lease;
+$$;
+
+revoke all on function public.finance_claim_recovery(text) from public, anon, authenticated;
+grant execute on function public.finance_claim_recovery(text) to service_role;
 revoke all on function public.finance_flag_payment(text, uuid, text, text) from public, anon, authenticated;
 grant execute on function public.finance_flag_payment(text, uuid, text, text) to service_role;
 revoke all on function public.finance_settle_checkout(text, uuid, text, text, bigint, text, text) from public, anon, authenticated;
 grant execute on function public.finance_settle_checkout(text, uuid, text, text, bigint, text, text) to service_role;
-revoke all on function public.finance_close_checkout(text, uuid, text, text, text) from public, anon, authenticated;
-grant execute on function public.finance_close_checkout(text, uuid, text, text, text) to service_role;
+revoke all on function public.finance_close_checkout(text, uuid, text, text, text, timestamptz) from public, anon, authenticated;
+grant execute on function public.finance_close_checkout(text, uuid, text, text, text, timestamptz) to service_role;
 revoke all on function public.finance_handle_late_payment(text, uuid, text) from public, anon, authenticated;
 grant execute on function public.finance_handle_late_payment(text, uuid, text) to service_role;
 

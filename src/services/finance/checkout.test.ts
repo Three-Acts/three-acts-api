@@ -481,12 +481,65 @@ test("an unpaid, unreachable or unanswerable attempt can be closed, and a paymen
   }
 });
 
+test("a closed attempt is read again until the provider rules out a payment or its time is over", async (t) => {
+  for (const lost of [false, true]) {
+    for (const outcome of ["paid", "expired", "failed"] as const) {
+      await t.test(`${outcome}, ${lost ? "without" : "with"} a reference`, async (t) => {
+        const f = await fixture(t);
+        const action = lost ? "find" : "retrieve";
+        if (lost) await f.lostStart();
+        else await f.start();
+        // The website can't say anything yet, so the page may still take money.
+        f.website.refuse = { [action]: "provider_unavailable" };
+        await f.close();
+        assert.equal(f.current().payable_until, new Date(placed + minutes(60)).toISOString());
+        assert.equal(f.current().provider_reference, lost ? null : "pay_1");
+        await assert.rejects(f.reconcile(), { code: "payment_unavailable" });
+        f.website.refuse = {};
+        assert.equal((await f.reconcile()).payment.status, "expired");
+        assert.ok(f.current().payable_until, "an open page is no answer");
+        Object.assign(f.website.payments[0], { status: outcome, redirectUrl: undefined });
+        f.at(placed + minutes(59));
+        assert.equal((await f.reconcile()).payment.status, "expired");
+        assert.equal(f.current().payable_until, null);
+        assert.equal(f.issue(), outcome === "paid" ? "late_payment" : null);
+        assert.deepEqual([f.counts.settled, f.counts.released], [0, 1]);
+      });
+    }
+  }
+  await t.test("a payment page that was never found is asked about until its time is over", async (t) => {
+    const f = await fixture(t);
+    f.website.refuse = { start: "provider_unavailable" };
+    await assert.rejects(f.start());
+    await f.close();
+    assert.equal((await f.reconcile()).payment.status, "expired");
+    assert.ok(f.current().payable_until, "it may have been created a moment later");
+    f.at(placed + minutes(60));
+    await f.reconcile();
+    assert.equal(f.website.inputs("find").length, 2, "once by the close and once by the check");
+  });
+  await t.test("the provider has already ruled out a payment", async (t) => {
+    const f = await fixture(t);
+    await f.start();
+    Object.assign(f.website.payments[0], { status: "expired", redirectUrl: undefined });
+    await f.close();
+    assert.equal(f.current().payable_until, null);
+  });
+  await t.test("the reference found by the close is kept", async (t) => {
+    const f = await fixture(t);
+    await f.lostStart();
+    await f.close();
+    assert.equal(f.current().provider_reference, "pay_1");
+    assert.ok(f.current().payable_until);
+  });
+});
+
 test("a checkout closed while its payment page is being created sends nobody there", async (t) => {
   const f = await fixture(t);
   f.website.beforeReply = async () => {
     if (!f.website.payments.length || f.website.calls.at(-1)?.action !== "start") return;
     f.website.beforeReply = undefined;
-    await f.store.close(f.current(), "admin@example.test", { reference: null, issue: null });
+    await f.store.close(f.current(), "admin@example.test", { reference: null, issue: null, payableUntil: null });
   };
   assert.deepEqual((await f.start()).payment, { attemptId: f.current().id, status: "expired", testPayment: true });
 });
