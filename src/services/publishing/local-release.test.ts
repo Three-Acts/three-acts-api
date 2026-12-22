@@ -155,7 +155,7 @@ test("manual publication supersedes a timer without launching a second build", a
   t.mock.timers.tick(60_000);
   const release = (await request()).release;
   assert.equal(release?.status, "superseded");
-  assert.equal(release.publishedAt, "2027-01-01T06:59:00.000Z");
+  assert.equal(release.publishedAt, published.modifiedAt);
 });
 
 test("a new redirect requires fresh review, including when the API wakes after the launch time", async (t) => {

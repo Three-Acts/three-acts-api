@@ -21,7 +21,8 @@ export function domainSettings(): NonNullable<SitePublishing["domainSettings"]> 
   return {
     directory: currentAgency() ? "agency" : "environment",
     siteUrl: currentSite()?.siteUrl ?? null,
-    ...(verifyDeployments() ? { verificationOrigin: configuredOrigin("PUBLISH_VERIFY_ORIGIN") } : {}),
+    ...(verifyDeployments() && (workspaceEnv("PUBLISH_VERIFY_ORIGIN") !== undefined || !workspaceEnv("PUBLISH_CANONICAL_ORIGIN"))
+      ? { verificationOrigin: configuredOrigin("PUBLISH_VERIFY_ORIGIN") } : {}),
     ...(workspaceEnv("PAYMENT_RETURN_ORIGIN") ? { paymentReturnOrigin: configuredOrigin("PAYMENT_RETURN_ORIGIN") } : {}),
     ...(workspaceEnv("PUBLISH_CANONICAL_ORIGIN") !== undefined ? { canonicalOverride: configuredOrigin("PUBLISH_CANONICAL_ORIGIN") } : {})
   };

@@ -14,6 +14,7 @@ const routes = {
   "/api/meta": () => import("../routes/meta.js"),
   "/api/deploy": () => import("../routes/deploy.js"),
   "/api/deploy-status": () => import("../routes/deploy-status.js"),
+  "/api/cron/publish": () => import("../routes/cron/publish.js"),
   "/api/forms/definitions": () => import("../routes/forms/definitions.js"),
   "/api/cms/form-builder": () => import("../routes/cms/form-builder.js"),
   "/api/forms/submit": () => import("../routes/forms/submit.js"),
@@ -29,6 +30,7 @@ const routes = {
   "/api/auth/editor-recovery": () => import("../routes/auth/editor-recovery.js"),
   "/api/auth/editor-password": () => import("../routes/auth/editor-password.js"),
   "/api/cms/media/private": () => import("../routes/cms/media/private.js"),
+  "/api/cms/media/uses": () => import("../routes/cms/media/uses.js"),
   "/api/cms/media/private/[fileId]": () => import("../routes/cms/media/private/[fileId].js"),
   "/api/cms/workspaces": () => import("../routes/cms/workspaces.js"),
   "/api/cms/agency/[...path]": () => import("../routes/cms/agency/[...path].js"),
@@ -36,6 +38,10 @@ const routes = {
   "/api/cms/collections/[collectionId]/records": () => import("../routes/cms/collections/[collectionId]/records.js"),
   "/api/cms/collections/[collectionId]/records/[recordId]": () =>
     import("../routes/cms/collections/[collectionId]/records/[recordId].js"),
+  "/api/cms/collections/[collectionId]/records/[recordId]/redirect": () =>
+    import("../routes/cms/collections/[collectionId]/records/[recordId]/redirect.js"),
+  "/api/cms/collections/[collectionId]/records/[recordId]/history": () =>
+    import("../routes/cms/collections/[collectionId]/records/[recordId]/history.js"),
   "/api/cms/collections/[collectionId]/import": () => import("../routes/cms/collections/[collectionId]/import.js"),
   "/api/cms/collections/[collectionId]/assets/[fieldKey]": () =>
     import("../routes/cms/collections/[collectionId]/assets/[fieldKey].js"),
@@ -44,6 +50,7 @@ const routes = {
   "/api/cms/history": () => import("../routes/cms/history.js"),
   "/api/cms/publish": () => import("../routes/cms/publish.js"),
   "/api/cms/local-release": () => import("../routes/cms/local-release.js"),
+  "/api/cms/schedules": () => import("../routes/cms/schedules.js"),
   "/api/cms/publishing": () => import("../routes/cms/publishing.js"),
   "/api/cms/publishing/[...path]": () => import("../routes/cms/publishing/[...path].js"),
   "/api/cms/people": () => import("../routes/cms/people.js"),

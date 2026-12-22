@@ -310,16 +310,11 @@ export type CmsCollection = {
   singleton?: boolean;
   /** Rendered by a dedicated settings screen instead of the generic collection table; hidden from the Collections sidebar list. */
   settingsView?: "site" | "pages" | "redirects" | "media";
-  /**
-   * Field keys the editor's content preview reads (Write / Preview tabs).
-   * Omit for collections without a public detail view worth previewing.
-   * `body` must be a `format: "rich-text"` field; `image` may be an image or
-   * image-gallery field (its first image is shown).
-   */
-  preview?: { title: string; lede?: string; image?: string; body: string };
 };
 
 export type CmsCollectionSummary = CmsCollection & {
+  /** False when the current storage backend does not retain edits for this collection. */
+  versionHistory?: boolean;
   /** Only present on an authorised inbox. Managers can export, import and delete. */
   submissionAccess?: "read" | "manage";
   /** Shared queue, present only for a site with an enabled inbox pilot. */
@@ -424,7 +419,7 @@ export type CmsDataAdapter = {
    * collection) to `published`. The deploy/rebuild is step 2 and lives outside
    * the data adapter.
    */
-  publishQueued: (collectionId?: string, reviewed?: ReviewedRecord[], target?: PublishTarget) => Promise<{ published: number; revision?: string; journalRebuildFailures?: JournalRebuildFailure[] }>;
+  publishQueued: (collectionId?: string, reviewed?: ReviewedRecord[], target?: PublishTarget, version?: string, scope?: "selected") => Promise<{ published: number; revision?: string; journalRebuildFailures?: JournalRebuildFailure[] }>;
   /**
    * Bulk status override for the selection toolbar ("Update items"). Only
    * `queued_to_publish` and `not_published` are valid targets: `published` is
@@ -444,6 +439,8 @@ export type CmsStorageAdapter = {
  */
 export type SitePerson = {
   id: string;
+  /** Detail only. Newest first, limited to the last 50 editor access changes. */
+  accessHistory?: Array<{ changedAt: string; disabled: boolean }>;
   name: string;
   email: string;
   phone?: string;
@@ -537,6 +534,7 @@ export type SiteDeployTrigger = {
   revision?: string;
   triggered: boolean;
   state: SiteDeployState;
+  deploymentId?: string;
   jobId?: string;
   /** The production deployment live before the hook fired. */
   baselineDeploymentId?: string;
@@ -567,10 +565,21 @@ export type SiteDomain = {
   addedAt: string;
 };
 
-/** The staging address's latest production build. */
+/** The project’s latest production build. */
 export type SiteStagingStatus = "live" | "building" | "failed" | "none";
 
-/** Where the site is published: the Vercel project behind it. */
+export type PublishingEnvironment = {
+  managed?: true;
+  /** Vercel project domains, including its managed vercel.app address. */
+  domains: SiteDomain[];
+  repository: string | null;
+  branch: string | null;
+  /** Opaque guard against changing the reviewed project, branch or address. */
+  version: string;
+  issue?: string;
+};
+
+/** The top-level domain list remains production-only for older clients. */
 export type SitePublishing = {
   /** Operator-only origins for reviewing a domain change. Never include raw configuration. */
   domainSettings?: {
@@ -587,14 +596,16 @@ export type SitePublishing = {
   homepageSource?: "launch";
   prepareDeployment?: boolean;
   localSchedule?: true;
+  scheduling?: true;
+  environments?: Partial<Record<PublishTarget, PublishingEnvironment>>;
   /** Only confirmed, independently deployable destinations. Never accept an address from the client. */
   destinations?: Record<PublishTarget, string | null>;
   managesDomains?: boolean;
   /** False until a Vercel project is connected (token and project id). Domains need it. */
   connected: boolean;
-  /** False when no deploy hook is set: publishing saves content but can't rebuild the site. */
+  /** False when no build trigger is available: publishing saves content but can't rebuild the site. */
   rebuild: boolean;
-  /** The address Vercel gives the project (`https://<project>.vercel.app`). */
+  /** The currently usable address of the separate staging project. */
   stagingUrl: string | null;
   status: SiteStagingStatus;
   /** When the live build finished, and how many records and pages are published. */
@@ -607,18 +618,20 @@ export type SiteDomainAction = "primary" | "verify";
 /** The site's publishing setup, outside the collection registry. */
 export type CmsPublishingAdapter = {
   /** Read-only server time and expected build revision for a recoverable trigger. */
-  prepareDeploy?: (target: PublishTarget, revision?: string) => Promise<Pick<SiteDeployTrigger, "triggeredAt" | "revision">>;
+  prepareDeploy?: (target: PublishTarget, revision?: string, version?: string) => Promise<Pick<SiteDeployTrigger, "triggeredAt" | "revision">>;
   localRelease?: (command?: LocalReleaseAction) => Promise<LocalReleaseStatus>;
   get: () => Promise<SitePublishing>;
   /** Adds a custom domain to the project; it starts out pending until its DNS points to Vercel. */
-  addDomain: (name: string) => Promise<SitePublishing>;
+  addDomain: (name: string, target?: PublishTarget) => Promise<SitePublishing>;
   /** `primary` makes it the site's address (other domains redirect to it); `verify` checks its DNS again. */
-  domainAction: (name: string, action: SiteDomainAction) => Promise<SitePublishing>;
-  removeDomain: (name: string) => Promise<SitePublishing>;
+  domainAction: (name: string, action: SiteDomainAction, target?: PublishTarget) => Promise<SitePublishing>;
+  removeDomain: (name: string, target?: PublishTarget) => Promise<SitePublishing>;
   /** Reconcile a retired address after hosting succeeded and the directory write failed. */
   reconcileAddress?: (name: string) => Promise<SitePublishing>;
+  branches: (target: PublishTarget) => Promise<string[]>;
+  setBranch: (target: PublishTarget, branch: string, version: string) => Promise<SitePublishing>;
   /** Starts a rebuild of the site with the content already published. */
-  deploy: (revision?: string, target?: PublishTarget) => Promise<SiteDeployTrigger>;
+  deploy: (revision?: string, target?: PublishTarget, version?: string) => Promise<SiteDeployTrigger>;
   deployStatus: (query: SiteDeployStatusQuery) => Promise<SiteDeployStatus>;
 };
 

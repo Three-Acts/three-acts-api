@@ -1,5 +1,6 @@
 import type { InquiryBriefDownload } from "../../contracts/forms/models.js";
 import { effectiveInventory } from "../../contracts/commerce/presentation.js";
+import type { RecordVersion, VersionQuery } from "./versions.js";
 import { collectionRegistry, type CmsCollection, type CmsRecord, type CmsRecordValue, type ListRecordsOptions, type ListRecordsResult, type PublishStatus } from "../../domains/cms-schema/index.js";
 
 /**
@@ -33,12 +34,11 @@ export function publicSnapshot(collection: CmsCollection, record: CmsRecord): Cm
   return { id, createdAt, modifiedAt, publishStatus, values };
 }
 
-/** A stored file waiting to be deleted once a publish made after `requestedAt` is live. */
 /** A stored file to delete: when its asset was deleted, and when the first publish after that started. */
 export type QueuedFileDeletion = { url: string; requestedAt: string; publishedAt?: string };
 
 /** Which entries `listFileDeletions` returns: those published by a time (all when unset), at most `limit`. */
-export type FileDeletionQuery = { publishedBy?: string; limit?: number; url?: string };
+export type FileDeletionQuery = { publishedBy?: string; limit?: number; url?: string; urls?: string[] };
 
 /** Oldest first: by publish, then by request. */
 export function byPublishThenRequest(a: QueuedFileDeletion, b: QueuedFileDeletion): number {
@@ -47,7 +47,8 @@ export function byPublishThenRequest(a: QueuedFileDeletion, b: QueuedFileDeletio
 }
 
 /** `listFileDeletions` over entries held in memory or a file. */
-export function selectFileDeletions(entries: QueuedFileDeletion[], { limit, publishedBy, url }: FileDeletionQuery = {}): QueuedFileDeletion[] {
+export function selectFileDeletions(entries: QueuedFileDeletion[], { limit, publishedBy, url, urls }: FileDeletionQuery = {}): QueuedFileDeletion[] {
+  if (urls) entries = entries.filter(entry => urls.includes(entry.url));
   const by = publishedBy === undefined ? undefined : Date.parse(publishedBy);
   const selected = by === undefined ? entries : entries.filter(({ publishedAt }) => publishedAt !== undefined && Date.parse(publishedAt) <= by);
   return selected.filter((entry) => url === undefined || entry.url === url).sort(byPublishThenRequest).slice(0, limit);
@@ -64,6 +65,13 @@ export type NewRecordRow = { id?: string; publishStatus: PublishStatus; values: 
 
 /** Table names come from the site registry. Include empty queues to catch newly queued rows. */
 export type PublicationQueues = Record<string, { id: string; modifiedAt: string }[]>;
+
+/** Mirrors the migration backfill for older local files and seed fixtures. */
+export function articlePublicationTime(record: CmsRecord): string {
+  if (record.publishStatus === "published") return record.modifiedAt;
+  const date = record.liveValues?.publishedAt;
+  return typeof date === "string" && Number.isFinite(Date.parse(date)) ? date : record.createdAt;
+}
 
 export interface CmsDataStore {
   readonly name: string;
@@ -91,6 +99,9 @@ export interface CmsDataStore {
   /** Change only the shared acknowledgement, even if a form has been retired. */
   markSubmissionRead(collection: CmsCollection, recordId: string): Promise<CmsRecord | null>;
 
+  /** Kept atomically with successful edits. Scope every lookup to this collection and record. */
+  listVersions?(collection: CmsCollection, recordId: string, query: VersionQuery): Promise<RecordVersion[]>;
+
   /** The store owns ids and timestamps for new rows; a row may give its creation date (a restored submission). */
   insertRecords(collection: CmsCollection, rows: NewRecordRow[]): Promise<CmsRecord[]>;
 
@@ -112,10 +123,13 @@ export interface CmsDataStore {
   ): Promise<CmsRecord | "conflict" | null>;
 
   /** Returns whether a row was actually deleted. */
-  deleteRecord(collection: CmsCollection, recordId: string): Promise<boolean>;
+  deleteRecord(collection: CmsCollection, recordId: string, expectedModifiedAt?: string): Promise<boolean>;
 
   /** Persistent stores promote the exact preflight snapshots and advance one site revision atomically. */
-  publishReviewed?(queues: PublicationQueues): Promise<{ published: number; revision: string }>;
+  publishReviewed?(queues: PublicationQueues, liveRevision?: string): Promise<{ published: number; revision: string }>;
+
+  /** Promote only these saved versions. Refuse stale reviews without touching other queued rows. */
+  publishSelected?(collections: CmsCollection[], queues: PublicationQueues, liveRevision?: string): Promise<{ published: number; revision?: string }>;
 
   /** Flips every `queued_to_publish` record in this collection to `published`; returns the count changed. */
   publishQueued(collection: CmsCollection): Promise<number>;
@@ -168,6 +182,8 @@ export interface CmsBlobStore {
    * outside link, another site's file), which is never deleted.
    */
   locate(url: string): StoredBlob | null;
+  /** Check a site-owned file before restoring a historical reference to it. */
+  exists?(blob: StoredBlob): Promise<boolean>;
   /** Deletes a stored file. A file that's already gone counts as deleted. */
   delete(blob: StoredBlob): Promise<void>;
 }

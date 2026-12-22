@@ -6,12 +6,12 @@ import { journalCollections, journalDependents, selectedJournalSource } from "./
 const pending = new Map<string, Promise<boolean>>();
 
 async function productionRebuild() {
-  const { requireDestination } = await import("../publishing/service.js");
+  const { requireEnvironment } = await import("../publishing/service.js");
   const { deploymentRevision, verifyDeployments } = await import("../publishing/revision.js");
   const { triggerDeploy } = await import("../vercel.js");
-  await requireDestination("production");
-  if (verifyDeployments()) await deploymentRevision(undefined);
-  return (await triggerDeploy("production")).triggered;
+  const { git, address } = await requireEnvironment("production");
+  if (verifyDeployments()) await deploymentRevision(undefined, address);
+  return (await triggerDeploy("production", git)).triggered;
 }
 
 /** Share only requests awaiting dispatch. Later commits need a new build of the newer snapshot. */

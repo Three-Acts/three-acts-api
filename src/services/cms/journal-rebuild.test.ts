@@ -113,6 +113,7 @@ test("publish, update and every live withdrawal rebuild only the opted-in journa
   process.env[prefix + "VERCEL_TOKEN"] = "fixture";
   t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
     const url = String(input);
+    if (new URL(url).pathname === "/v9/projects/prj_example") return Response.json({ id: "prj_example", name: "journal" });
     if (url.includes("/v9/projects/prj_example/domains")) return Response.json({ domains: [{ name: "journal.example.test", verified: true }] });
     if (url.includes("/config?")) return Response.json({ misconfigured: false });
     if (url.includes("/v6/deployments?")) return Response.json({ deployments: [] });

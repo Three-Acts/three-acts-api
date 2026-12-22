@@ -16,7 +16,7 @@ describe("normalizeDomainName", () => {
     assert.throws(() => normalizeDomainName("localhost"), { message: new RegExp("isn’t a domain") });
     assert.throws(() => normalizeDomainName("-bad.example.com"), { message: new RegExp("isn’t a domain") });
     assert.throws(() => normalizeDomainName("example.c0m"), { message: new RegExp("isn’t a domain") });
-    assert.throws(() => normalizeDomainName("site.vercel.app"), { message: new RegExp("staging address") });
+    assert.throws(() => normalizeDomainName("site.vercel.app"), { message: new RegExp("Vercel provides") });
   });
 });
 
@@ -33,10 +33,17 @@ describe("domainStatus", () => {
 
 describe("dnsRecords", () => {
   it("asks for an A record on an apex and a CNAME on a subdomain", () => {
-    assert.deepEqual(dnsRecords({ name: "example.com", apexName: "example.com", verified: true, misconfigured: true }), [{ type: "A", name: "@", value: "76.76.21.21" }]);
+    assert.deepEqual(dnsRecords({ name: "example.com", apexName: "example.com", verified: true, misconfigured: true, recommendedIps: ["192.0.2.1", "192.0.2.2"] }), [
+      { type: "A", name: "@", value: "192.0.2.1" },
+      { type: "A", name: "@", value: "192.0.2.2" }
+    ]);
     assert.deepEqual(dnsRecords({ name: "shop.example.com", apexName: "example.com", verified: true, misconfigured: true, recommendedCname: "abc.vercel-dns-017.com." }), [
       { type: "CNAME", name: "shop", value: "abc.vercel-dns-017.com" }
     ]);
+  });
+
+  it("never guesses DNS values when Vercel has no recommendation", () => {
+    assert.deepEqual(dnsRecords({ name: "example.com", apexName: "example.com", verified: true, misconfigured: true }), []);
   });
 
   it("adds Vercel's ownership TXT records until verified, and nothing once valid", () => {

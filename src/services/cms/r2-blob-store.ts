@@ -1,4 +1,4 @@
-import { DeleteObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client, S3ServiceException } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { CmsError } from "../../domains/cms-schema/index.js";
 import { MAIN_SITE_SLUG, currentSite, currentWorkspace, siteKey } from "../workspaces.js";
@@ -121,12 +121,29 @@ export class R2BlobStore implements CmsBlobStore {
     return cmsBuckets().has(bucket) && rest.length && rest.every(Boolean) ? { bucket: this.bucket, path: key } : null;
   }
 
+  private objectClient(blob: StoredBlob) {
+    if (blob.bucket === this.bucket) {
+      const url = this.origin + "/" + blob.path.split("/").map(encodeURIComponent).join("/");
+      if (this.locate(url)?.path === blob.path) return this.client;
+    } else if (blob.bucket === siteBucket(siteKey())?.bucket && siteObject(blob.path)) {
+      return this.dedicated ??= siteClient();
+    }
+    throw new CmsError("validation", "Unknown website file.");
+  }
+
+  async exists(blob: StoredBlob): Promise<boolean> {
+    try {
+      await this.objectClient(blob).send(new HeadObjectCommand({ Bucket: blob.bucket, Key: blob.path }));
+      return true;
+    } catch (error) {
+      if (error instanceof S3ServiceException && error.$metadata.httpStatusCode === 404) return false;
+      throw error;
+    }
+  }
+
   async delete(blob: StoredBlob): Promise<void> {
     // S3 and R2 answer a delete of a missing key with success.
-    const client = blob.bucket === this.bucket ? this.client :
-      blob.bucket === siteBucket(siteKey())?.bucket && siteObject(blob.path) ? this.dedicated ??= siteClient() : undefined;
-    if (!client) throw new CmsError("validation", "Unknown website file.");
-    await client.send(new DeleteObjectCommand({ Bucket: blob.bucket, Key: blob.path }));
+    await this.objectClient(blob).send(new DeleteObjectCommand({ Bucket: blob.bucket, Key: blob.path }));
   }
 
   async upload(input: Parameters<CmsBlobStore["upload"]>[0]) {

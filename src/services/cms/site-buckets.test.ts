@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { S3Client, ListObjectsV2Command, PutBucketCorsCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, HeadObjectCommand, ListObjectsV2Command, PutBucketCorsCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { bucketAvailable, ensureSiteBucket, folders, siteFileKey, libraryKey, siteBucket, siteObject } from "./site-buckets.js";
 import { R2BlobStore } from "./r2-blob-store.js";
 import { siteKey } from "../workspaces.js";
@@ -49,7 +49,12 @@ test("bucket and origin isolation, concurrent setup, direct uploads and failed p
   });
   const markers: string[] = [];
   let cors = 0;
-  t.mock.method(S3Client.prototype, "send", async (command: unknown) => {
+  t.mock.method(S3Client.prototype, "send", async function(this: S3Client, command: unknown) {
+    if (command instanceof HeadObjectCommand) {
+      const access = await this.config.credentials();
+      assert.equal(access.accessKeyId, command.input.Bucket === storage.bucket ? process.env.R2_SITE_TOKEN_ID : "old");
+      return {};
+    }
     if (command instanceof ListObjectsV2Command) return { Contents: occupied ? [{ Key: "private" }] : [] };
     if (command instanceof PutObjectCommand) {
       assert.equal(command.input.IfNoneMatch, "*");
@@ -78,6 +83,11 @@ test("bucket and origin isolation, concurrent setup, direct uploads and failed p
   assert.equal(asset.url, storage.origin + "/" + siteFileKey(path, "image/webp"));
   assert.equal(imageKey(asset.url), "/" + siteFileKey(path, "image/webp"));
   assert.deepEqual(store.locate(asset.url), { bucket: storage.bucket, path: siteFileKey(path, "image/webp") });
+  assert.equal(await store.exists(store.locate(asset.url)!), true);
+  const legacy = store.locate("https://assets.example.org/default/cms-assets/" + path)!;
+  assert.equal(await store.exists(legacy), true);
+  await assert.rejects(store.exists({ bucket: "sibling", path: asset.path }), /Unknown website file/);
+  await assert.rejects(store.exists({ bucket: "legacy", path: "another/cms-assets/" + path }), /Unknown website file/);
   const other = siteBucket("another/website")!.origin + "/" + siteFileKey(path, "image/webp");
   assert.equal(store.locate(other), null);
   assert.equal(imageKey(other), undefined);

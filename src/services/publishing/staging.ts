@@ -52,22 +52,23 @@ function tooLarge(): never {
  * edit keeps its original live values. A new draft has no version to show.
  * This operation never advances the public marker, deletes files or dequeues.
  */
-export async function stageReviewed(reviewed: ReviewedRecord[]): Promise<{ published: number; revision: string }> {
+export async function stageReviewed(reviewed: ReviewedRecord[], scope?: "selected"): Promise<{ published: number; revision: string }> {
   if (!Array.isArray(reviewed)) throw new CmsError("validation", "Review the current queue before staging.");
   if (reviewed.length > maxRows) tooLarge();
   const db = getServiceClient();
   if ((!db && !sharedCms()) || !stagingConfigured()) unavailable();
   const liveRevision = await readRevision();
   if (!liveRevision) unavailable();
-  const { collections, queues, queued } = await validatedQueue(undefined, reviewed);
+  const { collections, queues, queued } = await validatedQueue(undefined, reviewed, scope);
   const snapshot = await assemble(collections, queued, randomUUID());
   if (sharedCms()) {
     await sharedStore().stage(snapshot);
   } else {
     if (!db) unavailable();
-    const { error } = await db.rpc("cms_stage_reviewed", {
+    const { error } = await db.rpc(scope === "selected" ? "cms_apply_selection" : "cms_stage_reviewed", {
       queues, live_revision: liveRevision, content: snapshot
     }).abortSignal(AbortSignal.timeout(8000));
+    if (error?.code === "PT423") throw new CmsError("conflict", "Cancel the schedule in Publish → Schedules before publishing these items now.");
     if (error?.code === "PT409") throw new CmsError("conflict", "The queue or published content changed. Review the current items again.");
     if (error) unavailable();
   }
@@ -100,7 +101,7 @@ async function assemble(collections: CmsCollection[], queued: Map<string, CmsRec
   }
   const rules = await listRecords("redirect-rules", { limit: remaining + 1 });
   if (rules.total > remaining) tooLarge();
-  snapshot.redirects = publicRedirects(rules.records);
+  snapshot.redirects = publicRedirects(rules.records, snapshot.collections);
   if (Buffer.byteLength(JSON.stringify(snapshot)) > maxBytes) tooLarge();
 
   return snapshot;

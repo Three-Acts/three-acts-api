@@ -60,28 +60,31 @@ import { requireOrderDeletionAllowed, requireOrderUpdateAllowed } from "../finan
 import { deleteLocalOrder, saveLocalOrder } from "../shop/simulated-store.js";
 import { normalizeAnswerSnapshot } from "../forms/answers.js";
 import { requirePageRoute } from "./page-routes.js";
-import { deployHookConfigured } from "../vercel.js";
+import { deployHookConfigured, vercelProject } from "../vercel.js";
 import { currentSite, sharedCms, workspaceEnv, workspacesEnabled } from "../workspaces.js";
 import { getBlobStore, getDataStore } from "./resolve-store.js";
 import { confirmAsset, createLibraryAsset, replacementReceipt, stageAsset } from "./staged-assets.js";
+import { assetUses, fileUrl, requireAvailableFiles, requireUnusedAsset } from "./asset-uses.js";
+import { validatePublicationProjection } from "./selected-publication.js";
 import { siteCollectionRegistry } from "./site-registry.js";
 import { journalCollections } from "./project-content.js";
 import { rebuildAfterWithdrawal, rebuildJournalReaders } from "./journal-rebuild.js";
 import { submissionRestore } from "./submission-restore.js";
 import { articleQuery } from "./article-page.js";
 import type { CmsBlobStore, CmsDataStore, NewRecordRow, PublicationQueues, StoredBlob } from "./store.js";
+import { isLinkedRedirect, linkedPaths } from "./redirect-policy.js";
 
 /** How long a CDN may serve a content API answer outside workspaces: s-maxage=60 plus stale-while-revalidate=300. */
 const CONTENT_CACHE_WINDOW_MS = 360_000;
 
-const analyticsSettingFields = ["analyticsProvider", "analyticsId", "analyticsConsent"] as const;
+const analyticsSettingFields = ["analyticsProvider", "analyticsId", "analyticsConsent", "analyticsPaused"] as const;
 const analyticsSettingKeys = new Set<string>(analyticsSettingFields);
 
 export function siteSettingsAnalyticsDisabled(collectionId: string): boolean {
   return collectionId === "site-settings" && hasSiteFeatureConfiguration() && !siteFeatures().includes("analytics");
 }
 
-function withoutAnalyticsSettings(values: CmsRecord["values"]): CmsRecord["values"] {
+export function withoutAnalyticsSettings(values: CmsRecord["values"]): CmsRecord["values"] {
   const visible = { ...values };
   for (const key of analyticsSettingFields) delete visible[key];
   return visible;
@@ -91,7 +94,7 @@ const MAX_IMPORT_ROWS = 1000;
 const MAX_STATUS_RECORD_IDS = 1000;
 const STATUS_TARGETS: ReadonlyArray<PublishStatus> = ["queued_to_publish", "draft", "not_published"];
 
-function getCollectionOrThrow(collectionId: string): CmsCollection {
+export function getCollectionOrThrow(collectionId: string): CmsCollection {
   const collection = siteCollectionRegistry().find((item) => item.id === collectionId);
   if (!collection) {
     throw new CmsError("not_found", `Unknown collection: ${collectionId}`);
@@ -165,6 +168,11 @@ async function buildRecordValues(
   const values: Record<string, CmsRecordValue> = {};
   const issues = createValidationCollector();
   const analyticsDisabled = siteSettingsAnalyticsDisabled(collection.id);
+
+  if (!allowReadOnlyInput && existingValues && isLinkedRedirect(collection.id, existingValues) &&
+    linkedPaths.some(key => input && Object.hasOwn(input, key) && input[key] !== existingValues[key])) {
+    throw new CmsError("validation", "The item’s slug controls these paths. Delete this rule and add a manual redirect to change them.");
+  }
 
   for (const field of collection.fields) {
     if ((isReadOnlyField(field) && !allowReadOnlyInput) || (analyticsDisabled && analyticsSettingKeys.has(field.key))) {
@@ -252,6 +260,7 @@ export async function listCollections(visible: (id: string) => boolean = () => t
   return Promise.all(
     siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id) && visible(id)).map(async (collection) => ({
       ...collection,
+      ...(sharedCms() && !hasPublishWorkflow(collection) && { versionHistory: false }),
       ...(collection.id === FORM_SUBMISSIONS && workspaceEnv("FORM_INBOX")
         ? { unreadSubmissions: await store.countRecords(collection, { unread: true }) }
         : {}),
@@ -296,7 +305,9 @@ export async function listPublishedRecords(
     records: live.records.map((record) => {
       // The public view is the published version, even if a draft is waiting.
       const published: CmsRecord = { ...record, publishStatus: "published" };
-      if (!analyticsDisabled) return published;
+      // Older site builds don't know the pause switch. Withhold the provider
+      // and its ID from them too, based only on this published snapshot.
+      if (!analyticsDisabled && !(collectionId === "site-settings" && published.values.analyticsPaused === true)) return published;
       return {
         ...published,
         values: withoutAnalyticsSettings(published.values),
@@ -387,6 +398,7 @@ export async function createRecord(collectionId: string, values?: Partial<Record
   const normalizedValues = await buildRecordValues(collection, { ...collection.createDefaults, ...values }, undefined);
   await assertUniqueValues(collection, [{ values: normalizedValues }]);
   if (collection.id === MEDIA_LIBRARY) return createLibraryAsset(collection, normalizedValues);
+  await requireAvailableFiles([normalizedValues]);
   const [record] = await insertRecords(collection, [{ publishStatus: "not_published", values: normalizedValues }]);
   return record;
 }
@@ -450,7 +462,7 @@ export async function updateSystemRecord(
   collectionId: string,
   recordId: string,
   patch: Partial<Record<string, CmsRecordValue>>,
-  options: { live?: boolean } = {}
+  options: { live?: boolean; expectedModifiedAt?: string } = {}
 ): Promise<CmsRecord> {
   const collection = getCollectionOrThrow(collectionId);
   const store = getDataStore();
@@ -470,13 +482,13 @@ export async function updateSystemRecord(
         : undefined;
     await assertUniqueValues(collection, [nextRecord]);
     return commitRows(store, collection, [nextRecord], () =>
-      store.updateRecord(collection, nextRecord, customer ? current.modifiedAt : undefined, liveValuesPatch ? { liveValuesPatch } : undefined));
+      store.updateRecord(collection, nextRecord, options.expectedModifiedAt ?? (customer ? current.modifiedAt : undefined), liveValuesPatch ? { liveValuesPatch } : undefined));
   }
 
   // Checkout and Profile can update the same customer concurrently. Retry
   // once against the latest row only if the submitted fields are unchanged.
   let result = await save(existing);
-  if (customer && result === "conflict") {
+  if (customer && options.expectedModifiedAt === undefined && result === "conflict") {
     const latest = await store.getRecord(collection, recordId);
     if (!latest) result = null;
     else if (Object.keys(patch).every((key) => latest.values[key] === existing.values[key])) result = await save(latest);
@@ -530,11 +542,20 @@ export async function saveRecord(
   await assertUniqueValues(collection, [nextRecord]);
   await assertReferencesKept(collection, existing.values, normalizedValues, async (referencing) => (await store.listRecords(referencing, {})).records);
   // Preserve concurrent inventory changes and the server-maintained file history even for older clients.
-  const guarded = collection.id === "products" || collection.id === MEDIA_LIBRARY;
+  const guarded = collection.id === "products" || collection.id === MEDIA_LIBRARY || isLinkedRedirect(collection.id, existing.values);
   const revision = expectedModifiedAt ?? (guarded ? record.modifiedAt || existing.modifiedAt : undefined);
   const receipt = collection.id === MEDIA_LIBRARY && normalizedValues.file !== existing.values.file
     ? await replacementReceipt(normalizedValues.file)
     : undefined;
+  // Managed replacements retain earlier file URLs for published snapshots.
+  // Reject an external replacement when a site still uses the original.
+  if (!receipt) {
+    if (collection.id === MEDIA_LIBRARY && normalizedValues.file !== existing.values.file &&
+        (typeof normalizedValues.file !== "string" || !optionalBlobStore()?.locate(fileUrl(normalizedValues.file)))) {
+      await requireUnusedAsset(existing);
+    }
+    await requireAvailableFiles([normalizedValues], existing.values);
+  }
   const result = collection.id === "orders" && store.name !== "supabase"
     ? await saveLocalOrder(store, nextRecord, revision)
     : await commitRows(store, collection, [nextRecord], () => store.updateRecord(collection, nextRecord, revision));
@@ -556,6 +577,7 @@ export async function deleteRecord(collectionId: string, recordId: string, repor
   const liveJournal = journalCollections.includes(collection.id) && (await store.getRecord(collection, recordId))?.liveValues;
   // An asset leaves the library at once; its stored file waits for the next live publish.
   const asset = collection.id === MEDIA_LIBRARY ? await store.getRecord(collection, recordId) : null;
+  if (asset) await requireUnusedAsset(asset);
   if (asset && (await referencedAssetUrls(assetFileUrls(asset.values), { skipLibrary: true })).size) {
     throw new CmsError("validation", "This asset or a previous file is still in use. Update the affected records and publish any live changes before deleting it.");
   }
@@ -570,7 +592,7 @@ export async function deleteRecord(collectionId: string, recordId: string, repor
     await assertTypedDeleteAllowed(registry, collectionId, recordId, async (source) => (await store.listRecords(source, {})).records);
     return collection.id === "orders" && store.name !== "supabase"
       ? deleteLocalOrder(store, recordId)
-      : store.deleteRecord(collection, recordId);
+      : store.deleteRecord(collection, recordId, asset?.modifiedAt);
   });
   if (!deleted) {
     throw new CmsError("not_found", `Unknown record: ${recordId}`);
@@ -590,9 +612,6 @@ function optionalBlobStore(): CmsBlobStore | null {
     return null;
   }
 }
-
-/** A stored file's URL without any query or fragment, so two spellings of one file queue and match as one. */
-const fileUrl = (url: string) => url.replace(/[?#].*$/, "");
 
 /** A stored file's place. Null for outside links. */
 function locateFile(blobs: CmsBlobStore, url: string): StoredBlob | null {
@@ -658,6 +677,10 @@ export async function collectDeletedFiles(liveSince: string): Promise<CollectedF
 
   const used = await libraryFileKeys(blobs);
   const referenced = await referencedAssetUrls(due.map(({ url }) => url), { skipLibrary: true });
+  for (const { assetUrl } of await assetUses(due.map(entry => entry.url))) {
+    const blob = locateFile(blobs, assetUrl);
+    if (blob) used.add(blobKey(blob));
+  }
   for (let start = 0; start < due.length; start += FILE_DELETE_CONCURRENCY) {
     const batch = due.slice(start, start + FILE_DELETE_CONCURRENCY);
     const failed: string[] = [];
@@ -815,6 +838,7 @@ export async function importRecords(
           values: { ...row.values, submissionId: restore?.positions[index].submissionId ?? `sub_${randomUUID()}` }
         }))
       : kept;
+    await requireAvailableFiles(rowsToInsert.map(row => row.values));
     return rowsToInsert.length ? await insertRecords(collection, rowsToInsert) : [];
   } catch (error) {
     // A racing insert or a connection lost after commit can have completed this batch.
@@ -1293,7 +1317,10 @@ function reviewedVersions(reviewed: ReviewedRecord[]): Set<string> {
 }
 
 /** Staging and production must approve the exact same collection, version and field checks. */
-export async function validatedQueue(collectionId?: string, reviewed?: ReviewedRecord[]) {
+export async function validatedQueue(collectionId?: string, reviewed?: ReviewedRecord[], scope?: "selected") {
+  if (scope === "selected" && (!Array.isArray(reviewed) || !reviewed.length)) {
+    throw new CmsError("validation", "Review at least one saved change before publishing.");
+  }
   const collections = (collectionId
     ? [getCollectionOrThrow(collectionId)]
     : siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id))).filter(c => hasPublishWorkflow(c) || (sharedCms() && c.id === MEDIA_LIBRARY));
@@ -1303,17 +1330,25 @@ export async function validatedQueue(collectionId?: string, reviewed?: ReviewedR
   const queued = new Map<string, CmsRecord[]>();
   const stale = () => new CmsError("conflict", "The queue changed. Review the current items before publishing.");
 
-  // Check both directions. A newly queued row, a changed row or a removed
-  // row invalidates the whole review, even when the count stays the same.
+  // Full reviews match in both directions, including newly queued rows.
+  // Selected reviews name exact versions and ignore every unrelated row.
+  const selection = scope === "selected" ? new Set(reviewed!.map(row => row.collectionId)) : undefined;
   for (const collection of collections) {
-    const { records } = await store.listRecords(collection, { publishStatus: "queued_to_publish" });
+    if (selection && !selection.has(collection.id)) continue;
+    const { records: rows } = await store.listRecords(collection, selection ? {} : { publishStatus: "queued_to_publish" });
+    const key = (row: CmsRecord) => JSON.stringify([collection.id, row.id, row.modifiedAt]);
+    const records = selection ? rows.filter(row => remaining!.has(key(row)) &&
+      (row.publishStatus === "draft" || row.publishStatus === "queued_to_publish")) : rows;
     queued.set(collection.id, records);
-    queues[collection.tableName] = records.map(({ id, modifiedAt }) => {
-      if (remaining && !remaining.delete(JSON.stringify([collection.id, id, modifiedAt]))) throw stale();
-      return { id, modifiedAt };
+    queues[collection.tableName] = records.map(row => {
+      if (remaining && !remaining.delete(key(row))) throw stale();
+      return { id: row.id, modifiedAt: row.modifiedAt };
     });
     await validatePublishRecords(collection, records, "published");
-    if (records.length) await assertUniqueValues(collection, records);
+    if (records.length) {
+      if (selection) validateUniqueFieldValues(collection, records, rows);
+      else await assertUniqueValues(collection, records);
+    }
   }
   if (remaining?.size) throw stale();
   const [live, rules] = await Promise.all([
@@ -1323,16 +1358,30 @@ export async function validatedQueue(collectionId?: string, reviewed?: ReviewedR
   const articles = new Map(live.records.map((row) => [row.id, row]));
   for (const row of queued.get("articles") ?? []) articles.set(row.id, row);
   validateReleaseRedirects([...articles.values()], rules.records);
+  await validatePublicationProjection(collections, queued, async id => {
+    const collection = getCollectionOrThrow(id);
+    // Operational product reviews point at live slugs but have no snapshots.
+    return hasPublishWorkflow(collection)
+      ? (await listPublishedRecords(id, {})).records
+      : (await store.listRecords(collection, {})).records;
+  });
   return { collections, queues, queued };
 }
 
-export async function publishQueued(collectionId?: string, reviewed?: ReviewedRecord[]): Promise<{ published: number; revision?: string; journalRebuildFailures?: JournalRebuildFailure[] }> {
+export async function publishQueued(collectionId?: string, reviewed?: ReviewedRecord[], scope?: "selected"): Promise<{ published: number; revision?: string; journalRebuildFailures?: JournalRebuildFailure[] }> {
   const store = getDataStore();
-  const { collections, queues, queued } = await validatedQueue(collectionId, reviewed);
+  // Pin the live data used for dependency and uniqueness checks. The SQL
+  // transaction compares this marker and all selected modification times.
+  const liveRevision = store.publishReviewed
+    ? await (await import("../publishing/revision.js")).readRevision() : undefined;
+  const { collections, queues, queued } = await validatedQueue(collectionId, reviewed, scope);
 
   let result: { published: number; revision?: string };
-  if (store.publishReviewed) {
-    result = await store.publishReviewed(queues);
+  if (scope === "selected") {
+    if (!store.publishSelected) throw new CmsError("unavailable", "This store cannot publish individual items.");
+    result = await store.publishSelected(collections.filter(c => queues[c.tableName]?.length), queues, liveRevision);
+  } else if (store.publishReviewed) {
+    result = await store.publishReviewed(queues, liveRevision);
   } else {
     // Single-process development stores have no cross-table transaction.
     let published = 0;
@@ -1350,7 +1399,7 @@ export async function publishQueued(collectionId?: string, reviewed?: ReviewedRe
   // Elsewhere a CDN may serve an answer read up to s-maxage + stale-while-
   // revalidate ago, so only deletes published that long before can. With a
   // site, /api/deploy-status collects them once the rebuild is live.
-  if (!deployHookConfigured()) {
+  if (!deployHookConfigured() && !vercelProject()) {
     const cacheWindow = workspacesEnabled() ? 0 : CONTENT_CACHE_WINDOW_MS;
     await collectDeletedFilesQuietly(new Date(Date.parse(publishedAt) - cacheWindow).toISOString());
   }

@@ -125,6 +125,11 @@ test("both client and services wait for reassignment and publication of live lin
     }
   };
   await blocked(false);
+  // A case study can only link to records already live or in the same review.
+  await setPublishStatus("clients", [client.id], "queued_to_publish");
+  await setPublishStatus("services", [service.id], "queued_to_publish");
+  await publishQueued("clients");
+  await publishQueued("services");
   const publish = async () => {
     await setPublishStatus("case-studies", [project.id], "queued_to_publish");
     await publishQueued("case-studies");

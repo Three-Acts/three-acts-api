@@ -46,7 +46,12 @@ begin
   exception when sqlstate 'PT409' then null;
   end;
   begin
-    perform public.cms_publish_reviewed(jsonb_set(queue, '{articles}', '[]'));
+    perform public.cms_publish_reviewed_at(queue, gen_random_uuid());
+    raise exception 'Stale dependency revision accepted';
+  exception when sqlstate 'PT409' then null;
+  end;
+  begin
+    perform public.cms_publish_reviewed_at(jsonb_set(queue, '{articles}', '[]'), initial);
     raise exception 'Newly queued article accepted';
   exception when sqlstate 'PT409' then null;
   end;
@@ -67,7 +72,7 @@ do $$
 declare
   queue jsonb := (select queues from reviewed_queue);
   initial uuid := (select revision from public.cms_publication);
-  result jsonb := public.cms_publish_reviewed(queue);
+  result jsonb := public.cms_publish_reviewed_at(queue, (select revision from public.cms_publication));
 begin
   if (result->>'published')::int <> 2 or (result->>'revision')::uuid = initial or
      (result->>'revision')::uuid is distinct from (select revision from public.cms_publication) or
@@ -125,3 +130,72 @@ end $$;
 rollback;
 \echo Verified withdrawal, deletion, empty rebuild and redirect revision changes.
 \echo Verified atomic reviewed publication, rollback, revision proof and permissions.
+
+-- Per-record publication uses the same database guard for production and staging.
+begin;
+do $$
+declare
+  caller text;
+begin
+  foreach caller in array array['anon', 'authenticated', 'outside_client'] loop
+    if has_function_privilege(caller, 'public.cms_publish_reviewed_at(jsonb, uuid)', 'execute') or
+       has_function_privilege(caller, 'public.cms_apply_selection(jsonb, uuid, jsonb, jsonb)', 'execute') then
+      raise exception 'Unexpected selected publication permissions for %', caller;
+    end if;
+  end loop;
+end $$;
+
+set local role service_role;
+insert into public.articles(title, slug, publish_status) values
+  ('Approved draft', 'selected-only', 'draft'),
+  ('Still queued', 'still-waiting', 'queued_to_publish');
+insert into public.cms_extra_courses(title,slug,summary,publish_status)
+  values ('Selected course','selected-course','Summary','queued_to_publish');
+do $$
+declare
+  items jsonb := jsonb_build_object(
+    'articles', (select jsonb_agg(jsonb_build_object('id',id,'modifiedAt',updated_at)) from public.articles where slug = 'selected-only'),
+    'cms_extra_courses', (select jsonb_agg(jsonb_build_object('id',id,'modifiedAt',updated_at)) from public.cms_extra_courses where slug = 'selected-course')
+  );
+  initial uuid := (select revision from public.cms_publication);
+  columns_by_table jsonb := '{"articles":{"title":"title","slug":"slug","seoTitle":"seo_title"},"cms_extra_courses":{"title":"title","slug":"slug","summary":"summary"}}';
+  stage jsonb := '{"site":"sample","revision":"stage","collections":{},"redirects":[]}';
+  result jsonb;
+begin
+  begin
+    perform public.cms_apply_selection(items, gen_random_uuid(), columns_by_table);
+    raise exception 'Stale live revision published';
+  exception when sqlstate 'PT409' then null;
+  end;
+  begin
+    perform public.cms_apply_selection(jsonb_set(items,'{articles,0,modifiedAt}','"2000-01-01T00:00:00Z"'), initial, content => stage);
+    raise exception 'Staged a stale selection';
+  exception when sqlstate 'PT409' then null;
+  end;
+  begin
+    perform public.cms_apply_selection(jsonb_set(items,'{articles}',(items->'articles') || (items->'articles')), initial, columns_by_table);
+    raise exception 'Published a duplicate selection';
+  exception when sqlstate 'PT409' then null;
+  end;
+  begin
+    perform public.cms_apply_selection(items, initial, columns_by_table - 'cms_extra_courses');
+    raise exception 'Missing fields should have aborted both writes';
+  exception when sqlstate 'PT400' then null;
+  end;
+  perform public.cms_apply_selection(items, initial, content => stage);
+  if (select revision from public.cms_publication) <> initial or
+     (select snapshot from public.cms_staging_content where id = 1) is distinct from stage or
+     (select published_data from public.articles where slug = 'selected-only') is not null then
+    raise exception 'Staging promoted a selection or failed to stage it';
+  end if;
+  result := public.cms_apply_selection(items, initial, columns_by_table);
+  if result->>'published' <> '2' or result->>'revision' = initial::text or
+     (select published_data->>'title' from public.articles where slug = 'selected-only') is distinct from 'Approved draft' or
+     (select published_data->>'summary' from public.cms_extra_courses where slug = 'selected-course') is distinct from 'Summary' or
+     (select publish_status from public.articles where slug = 'still-waiting') <> 'queued_to_publish' or
+     (select published_data from public.articles where slug = 'still-waiting') is not null then
+    raise exception 'Selected publication did not isolate reviewed rows';
+  end if;
+end $$;
+rollback;
+\echo Verified selected publication, stale snapshots, extension records and staging isolation.

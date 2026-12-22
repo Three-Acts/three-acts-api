@@ -20,7 +20,7 @@ export function requireUnboundContentSite(workspace: Workspace, site: Site) {
   if (!site.projectKey) return;
   const binding = projectBinding(workspace, site.projectKey);
   if (binding?.sourceSite === site.slug) {
-    throw new ApiError(409, "project_content_bound", "Move the shared collections and rebuild dependent websites before retiring the source.");
+    throw new ApiError(409, "project_content_bound", "Move the shared collections and rebuild dependent websites before moving or retiring the source.");
   }
   if (binding?.journalReaders.includes(site.slug)) {
     throw new ApiError(409, "project_content_bound", "Remove this website from the shared journal before retiring it.");
@@ -156,7 +156,10 @@ async function readerIsLive(sourceSite: string): Promise<boolean> {
   if (status.state !== "READY" || !status.id) return false;
   const marker = await publicationMarker();
   if (marker.sharedContent?.sourceSite !== sourceSite) return false;
-  return Boolean(await verifiedLiveSince(status.id, buildRevision(marker), async () => marker));
+  const { requireDestination } = await import("../publishing/service.js");
+  return Boolean(await verifiedLiveSince(status.id, buildRevision(marker), {
+    address: await requireDestination("production"), read: async () => marker
+  }));
 }
 
 /**

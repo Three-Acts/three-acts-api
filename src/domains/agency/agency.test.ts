@@ -4,10 +4,14 @@ import {
   acceptInvitation,
   agencyCapabilities,
   applyCommand,
+  assignSiteAccess,
+  canOpenSite,
   changeMemberRole,
   changeTeamRole,
+  createProject,
   createSite,
   createWorkspace,
+  deleteProject,
   deleteWorkspace,
   directoryView,
   invitationAccount,
@@ -17,11 +21,13 @@ import {
   markNotificationsRead,
   meView,
   membersView,
+  moveSite,
   notificationsView,
   readInvitation,
   removeMember,
   removeSite,
   removeTeammate,
+  renameProject,
   resendInvitation,
   revokeInvitation,
   setWorkspaceAccess,
@@ -363,6 +369,67 @@ test("sites: admins add and remove them, slugs are never reused, websites must b
   refused(doc, P.hannah.id, createSite, { key: "cedar-house", name: "Spring again", slug: "spring-launch" }, "address_taken");
   const local = applyCommand(doc, createSite, { ...context(P.hannah.id), allowLocalHttp: true }, { key: "cedar-house", name: "Local", slug: "local", siteUrl: "http://localhost:4321" });
   assert.equal(local.result.siteUrl, "http://localhost:4321");
+});
+
+test("moving a site updates inherited project access while keeping direct site grants", () => {
+  const key = "cedar-house";
+  const admin = P.hannah.id;
+  let doc = run(sample(), admin, createProject, { key, slug: "catalogue", name: "Catalogue" }).doc;
+  doc = run(doc, admin, assignSiteAccess, { key, personId: P.daniel.id, access: { projects: ["catalogue"], sites: [] } }).doc;
+  doc = run(doc, admin, assignSiteAccess, { key, personId: P.lena.id, access: { projects: [], sites: ["shop"] } }).doc;
+  const open = (personId: string) => canOpenSite(doc, personId, cedar(doc), "shop");
+  const move = { key, siteSlug: "shop", projectKey: "catalogue" };
+  refused(doc, P.daniel.id, moveSite, move, "forbidden");
+  assert.equal(open(P.daniel.id), false);
+  doc = run(doc, admin, moveSite, move).doc;
+  assert.equal(open(P.daniel.id), true);
+  assert.equal(open(P.lena.id), true);
+  doc = run(doc, admin, moveSite, { ...move, projectKey: null }).doc;
+  assert.equal(open(P.daniel.id), false);
+  assert.equal(open(P.lena.id), true);
+});
+
+test("deleting a project revokes its grants even when a detached site keeps the same key", () => {
+  const key = "cedar-house";
+  const admin = P.hannah.id;
+  const projectKey = "shop";
+  let doc = run(sample(), admin, renameProject, { key, projectKey, name: "Storefront" }).doc;
+  doc = run(doc, admin, assignSiteAccess, { key, personId: P.daniel.id, access: { projects: [projectKey], sites: [] } }).doc;
+  doc = run(doc, admin, assignSiteAccess, { key, personId: P.lena.id, access: { projects: [projectKey], sites: ["shop"] } }).doc;
+  refused(doc, P.daniel.id, deleteProject, { key, projectKey }, "forbidden");
+  assert.equal(canOpenSite(doc, P.daniel.id, cedar(doc), "shop"), true);
+  doc = run(doc, admin, deleteProject, { key, projectKey }).doc;
+  assert.equal(canOpenSite(doc, P.daniel.id, cedar(doc), "shop"), false);
+  assert.deepEqual(directoryView(doc, P.daniel.id)[0].sites, []);
+  assert.equal(canOpenSite(doc, P.lena.id, cedar(doc), "shop"), true);
+  assert.equal(canOpenSite(doc, P.tom.id, cedar(doc), "journal"), true);
+});
+
+test("recreating a project cannot revive grants from memberships or invitations", () => {
+  const key = "cedar-house";
+  const admin = P.hannah.id;
+  const projectKey = "catalogue";
+  const project = { key, slug: projectKey, name: "Catalogue" };
+  const access = { projects: [projectKey], sites: [] };
+  let doc = run(sample(), admin, createProject, project).doc;
+  doc = run(doc, admin, createProject, { key, slug: "news", name: "News" }).doc;
+  doc = run(doc, admin, assignSiteAccess, { key, personId: P.daniel.id, access }).doc;
+  const invited = run(doc, admin, inviteMember, {
+    key, email: "editor@cedarhouse.example", role: "editor", access: { projects: [projectKey, "news"], sites: ["main"] }
+  });
+  doc = run(invited.doc, P.ama.id, createProject, { ...project, key: "northline-goods" }).doc;
+  doc = run(doc, P.ama.id, assignSiteAccess, { key: "northline-goods", personId: P.tom.id, access }).doc;
+  const other = run(doc, P.ama.id, inviteMember, { key: "northline-goods", email: "client@northline.example", role: "editor", access });
+  doc = run(other.doc, admin, deleteProject, { key, projectKey }).doc;
+  assert.deepEqual(doc.invitations.find(i => i.id === other.result.id), other.result);
+  assert.deepEqual(doc.workspaces.find(w => w.key === "northline-goods")?.members[0].access, access);
+  doc = run(doc, admin, createProject, project).doc;
+  doc = run(doc, admin, moveSite, { key, siteSlug: "shop", projectKey }).doc;
+  const accepted = run(doc, "", acceptInvitation, { invitationId: invited.result.id, name: "Editor", passwordHash: "hash" });
+  const workspace = cedar(accepted.doc);
+  assert.equal(canOpenSite(accepted.doc, P.daniel.id, workspace, "shop"), false);
+  assert.equal(canOpenSite(accepted.doc, accepted.result.id, workspace, "shop"), false);
+  assert.deepEqual(workspace.members.find(m => m.personId === accepted.result.id)?.access, { projects: ["news"], sites: ["main"] });
 });
 
 test("ownership moves only from the owner to an admin", () => {

@@ -37,7 +37,16 @@ export function validateArticleRoutes(articles: readonly Row[], redirects: reado
       previousSlugs: previousArticleSlugs(values.previousSlugs),
       queued: publishStatus === "queued_to_publish"
     })).filter(({ slug }) => slug);
-    planRedirects(redirects.flatMap((record) => toRedirectRule(record) ?? []), routes, site);
+    // A generated rule is dormant while its source is still an article
+    // (or has been reclaimed). Manual rules must never hide that page.
+    const pages = new Set(routes.map(({ slug }) => "blog/" + slug));
+    const rules = redirects.flatMap((record) => {
+      const rule = toRedirectRule(record);
+      if (!rule) return [];
+      if (String(record.values.ruleId).startsWith("slug:articles:") && pages.has(rule.sourcePath)) return [];
+      return [rule];
+    });
+    planRedirects(rules, routes, site);
   } catch (error) {
     invalidRoute(error, field);
   }

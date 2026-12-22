@@ -2,7 +2,7 @@ import { normalizeDomainName, type PublishTarget, type SiteDomain } from "../../
 import { ApiError } from "../http.js";
 import { getLiveDeploymentCreatedAt, hookFor, projectIdFor } from "../vercel.js";
 import { currentAgency, managedHosting, isHosted, siteKey, workspaceEnv } from "../workspaces.js";
-import { readLiveMarker, verificationOrigin, verifyDeployments } from "./revision.js";
+import { readLiveMarker, verificationOrigin } from "./revision.js";
 import { stagingConfigured } from "./staging.js";
 
 /** Legacy API clients can only omit the target on a site without split publishing. */
@@ -43,16 +43,7 @@ export function projectHookReady(target: PublishTarget): boolean {
   }
 }
 
-type StagingDomain = { name: string; verified: boolean; redirect?: string | null };
-
-/** Never use the production project's automatic alias as a staging destination. */
-export function stagingDestination(domains: StagingDomain[]): string | null {
-  if (!projectHookReady("staging") || domains.length >= 100 || domains.some(({ name }) => !name.endsWith(".vercel.app"))) return null;
-  const address = domains.find(({ name, verified, redirect }) =>
-    (!managedHosting() || managedHosting()?.stagingUrl === "https://" + name) && verified && !redirect && /^[a-z0-9][a-z0-9-]*\.vercel\.app$/.test(name));
-  return address ? localAddress("staging") ?? "https://" + address.name : null;
-}
-
+/** Only a verified custom domain can change the agency directory and checkout return address. */
 export function primaryOrigin(domains: SiteDomain[]): string | null {
   const primary = domains.find((d) => d.primary && !d.redirectTo && d.status === "valid");
   if (!primary) return null;
@@ -64,14 +55,30 @@ export function primaryOrigin(domains: SiteDomain[]): string | null {
   }
 }
 
-export function productionDestination(domains: SiteDomain[]): string | null {
-  const url = primaryOrigin(domains);
-  if (!url || !projectHookReady("production")) return null;
+/** A verified, directly serving alias on the independently configured project. */
+export function publishingAddress(target: PublishTarget, domains: SiteDomain[], github: boolean): string | null {
+  const managed = managedHosting();
+  if (target === "staging" && (!stagingConfigured() || projectIdFor("staging") === projectIdFor())) return null;
+  if ((managed || !github) && !projectHookReady(target)) return null;
+  const primary = domains.find((d) => d.primary && !d.redirectTo && d.status === "valid");
+  if (!primary) return null;
   try {
-    const alternate = workspaceEnv("PUBLISH_CANONICAL_ORIGIN");
-    if (alternate !== undefined) verificationOrigin(alternate);
-    if (verifyDeployments() && verificationOrigin(workspaceEnv("PUBLISH_VERIFY_ORIGIN")).origin !== url) return null;
-    return localAddress("production") ?? url;
+    const alias = /^[a-z0-9][a-z0-9-]*\.vercel\.app$/.test(primary.name);
+    const origin = alias ? verificationOrigin("https://" + primary.name).origin : primaryOrigin(domains);
+    if (!origin) return null;
+    if (target === "production") {
+      if (managed && alias) return null;
+      const canonical = workspaceEnv("PUBLISH_CANONICAL_ORIGIN");
+      if (canonical !== undefined) verificationOrigin(canonical);
+      const configured = workspaceEnv("PUBLISH_VERIFY_ORIGIN");
+      // The Web release compares the canonical marker before reading content.
+      // Keep production gated until the API can issue that marker.
+      if (configured === undefined && isHosted() && canonical === undefined) return null;
+      if ((configured !== undefined || managed) && verificationOrigin(configured).origin !== origin) return null;
+    } else if (managed && (!alias || managed.stagingUrl !== origin || domains.some(d => !d.name.endsWith(".vercel.app")))) {
+      return null;
+    }
+    return localAddress(target) ?? origin;
   } catch {
     return null;
   }
