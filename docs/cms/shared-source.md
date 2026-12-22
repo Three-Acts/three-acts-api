@@ -47,6 +47,7 @@ Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolut
 ```
 
 3. Choose **Refresh collections** in the empty CMS or reload the editor. Title and slug are automatic for custom collections. Add optional fields and change labels in place. Use `delete_field` or `delete_collection` with the latest version and explicit confirmation. The API rejects referenced or populated collections and fields with draft or live data, including false and zero. Changing types or adding required fields still requires a migration. The API validates up to 16 custom collections with 24 custom fields each. The equivalent HTTP path is `GET` or `PATCH /api/cms/agency/workspaces/{key}/sites/{slug}/schema`.
+   Collection definitions belong to the agency. Only agency owners and administrators can read or change them, over HTTP or MCP. Client workspace administrators and agency editors receive HTTP 403. The workspace view reports this as `capabilities.manageCollections`. Everyone with access to the site still edits its items.
 4. Use `restrict_editor` with `workspace`, `personId`, `projects` and `sites` to restrict an existing editor. This tool cannot make someone an administrator.
 
 ## Consistency and history

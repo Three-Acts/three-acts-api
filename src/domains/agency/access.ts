@@ -19,6 +19,8 @@ export type WorkspaceCapabilities = {
   open: boolean;
   /** Add and remove sites. */
   manageSites: boolean;
+  /** Read and change custom collection definitions. Agency owners and admins only. */
+  manageCollections: boolean;
   /** See and change members' roles, remove members. */
   manageMembers: boolean;
   /** Supports restricting client editors at invitation and afterwards. */
@@ -32,7 +34,7 @@ export type WorkspaceCapabilities = {
 };
 
 const NO_WORKSPACE_ACCESS: WorkspaceCapabilities = {
-  open: false, manageSites: false, manageMembers: false, invite: false, editSettings: false, delete: false
+  open: false, manageSites: false, manageCollections: false, manageMembers: false, invite: false, editSettings: false, delete: false
 };
 
 export function findPerson(doc: AgencyDocument, personId: string): Person | undefined {
@@ -90,6 +92,7 @@ export function workspaceCapabilities(doc: AgencyDocument, personId: string, wor
   return {
     open: true,
     manageSites: admin,
+    manageCollections: isAgencyAdmin(doc, personId),
     manageMembers: admin,
     ...(admin && { editorAccess: true as const }),
     invite: admin && (onTeam || doc.settings.clientsCanInvite),

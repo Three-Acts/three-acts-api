@@ -999,7 +999,7 @@ test("restricted editors see and open only selected projects and sites, includin
   data(await call(collections, { ...scope, site: "main" }));
 });
 
-test("site schemas are site-scoped, versioned, additive and administrator managed", async t => {
+test("site schemas are site-scoped, versioned, additive and managed by the agency", async t => {
   await useAgency(t);
   setEnv(t, { SOURCE_SHARED_CMS: "1" });
   const path = "workspaces/cedar-house/sites/journal/schema";
@@ -1007,13 +1007,21 @@ test("site schemas are site-scoped, versioned, additive and administrator manage
   const update = { expectedVersion: 0, collections: [courses] };
   refused(await api("PATCH", path, daniel, update), 403);
   refused(await api("GET", path, daniel), 403);
-  refused(await api("PATCH", path, hannah, { ...update, collections: [{ ...courses, sql: "select 1" }] }), 422);
-  assert.deepEqual(data(await api("PATCH", path, hannah, update)), { version: 1, collections: [courses] });
-  refused(await api("PATCH", path, hannah, update), 409);
-  refused(await api("PATCH", path, hannah, { expectedVersion: 1, collections: [] }), 422);
-  refused(await api("PATCH", path, hannah, { expectedVersion: 1, collections: [{ ...courses, fields: [] }] }), 422);
-  assert.deepEqual(data(await api("GET", path.replace("journal", "main"), hannah)), { version: 0, collections: [] });
-  assert.deepEqual(data(await api("GET", path, hannah)), { version: 1, collections: [courses] });
+  // Hannah administers the client workspace. Collections belong to the agency.
+  for (const person of [hannah, tom]) {
+    refused(await api("GET", path, person), 403, "forbidden");
+    refused(await api("PATCH", path, person, update), 403, "forbidden");
+    refused(await api("POST", path + "/remove", person, { expectedVersion: 0, collectionId: courses.id, kind: "collection", confirm: true }), 403, "forbidden");
+  }
+  assert.equal(data(await api<WorkspaceView>("GET", "workspaces/cedar-house", hannah)).capabilities.manageCollections, false);
+  assert.equal(data(await api<WorkspaceView>("GET", "workspaces/cedar-house", ama)).capabilities.manageCollections, true);
+  refused(await api("PATCH", path, ama, { ...update, collections: [{ ...courses, sql: "select 1" }] }), 422);
+  assert.deepEqual(data(await api("PATCH", path, ama, update)), { version: 1, collections: [courses] });
+  refused(await api("PATCH", path, ama, update), 409);
+  refused(await api("PATCH", path, ama, { expectedVersion: 1, collections: [] }), 422);
+  refused(await api("PATCH", path, ama, { expectedVersion: 1, collections: [{ ...courses, fields: [] }] }), 422);
+  assert.deepEqual(data(await api("GET", path.replace("journal", "main"), ama)), { version: 0, collections: [] });
+  assert.deepEqual(data(await api("GET", path, ama)), { version: 1, collections: [courses] });
 });
 
 test("shared sites expose only their declared editorial schema and cannot select starter collections", async t => {
@@ -1042,7 +1050,7 @@ test("shared sites expose only their declared editorial schema and cannot select
 
   const path = root + "/sites/blank/schema";
   const change = (expectedVersion: number, definitions: unknown[]) =>
-    api("PATCH", path, hannah, { expectedVersion, collections: definitions });
+    api("PATCH", path, ama, { expectedVersion, collections: definitions });
   const courses = { id: "custom-courses", label: "Courses", fields: [] };
   for (const id of [...builtins, "orders", "page-settings"]) {
     refused(await change(0, [{ id }]), 422);

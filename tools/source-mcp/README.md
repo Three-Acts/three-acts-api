@@ -21,7 +21,7 @@ Keep session tokens out of chat, arguments, source control and tool inputs. Rene
 
 ## Workflows
 
-Use immutable workspace keys and site slugs. Use `list_collections` to find writable field keys, settings views and queue counts. A new website has no custom collections. Follow the [schema example](../../docs/cms/shared-source.md) to define them.
+Use immutable workspace keys and site slugs. Use `list_collections` to find writable field keys, settings views and queue counts. A new website has no custom collections. Follow the [schema example](../../docs/cms/shared-source.md) to define them. The schema tools need an agency owner or administrator. Client workspace administrators are refused.
 
 1. Read an item using `get_item`. For a partial edit send `update_item` with only changed fields and the exact previous `modifiedAt` under `expectedModifiedAt`. A conflict requires re-reading the item and reviewing the new values. Editorial edits preserve the previous live copy. Data collections, including media and redirects, take effect immediately.
 2. Import arrays of field maps. With `match`, updates use a unique field and commit one at a time. Check results before retrying a failed batch. Export pages use `nextOffset`. Exclude computed and read-only fields before reimporting. Prefer individual timestamp-checked edits when other people are editing.

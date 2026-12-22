@@ -35,7 +35,9 @@ function validateChange(previous: unknown[], next: unknown): asserts next is unk
 export const siteSchema: Command<Target & { update?: { expectedVersion: unknown; collections: unknown } }, Schema> =
   (doc, context, { key, siteSlug, update }) => {
     const workspace = doc.workspaces.find(w => w.key === key);
-    if (!workspace || !workspaceCapabilities(doc, context.actorId, workspace).manageSites) throw forbidden();
+    if (!workspace || !workspaceCapabilities(doc, context.actorId, workspace).manageCollections) {
+      throw forbidden("An agency administrator manages this site’s collections.");
+    }
     const site = workspace.sites.find(s => s.slug === siteSlug);
     if (!site) throw notFound("Site not found.");
     const version = site.schemaVersion ?? 0;
