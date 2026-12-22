@@ -80,14 +80,17 @@ const overdueMs = 2 * 60 * 60 * 1000;
 
 const hasEnded = ({ status }: Pick<RecoveryAttempt, "status">) => status === "failed" || status === "expired";
 
-/** Open attempts, and ended ones a person has to look at. An ended attempt keeps an issue only until then. */
+/**
+ * Ended attempts a person has to look at, then open ones, oldest first. An
+ * ended attempt keeps an issue only until then, and only it has late money.
+ */
 export async function recoveryQueue(): Promise<RecoveryQueueResponse> {
   const client = getServiceClient();
   if (!client) return { available: false };
   const { data, error } = await client.from("finance_checkout_attempts")
     .select("id,provider,provider_reference,status,created_at,recovery_count,recovery_after,recovery_issue")
     .eq("site_key", siteKey()).or("status.eq.reserved,status.eq.pending,recovery_issue.not.is.null")
-    .order("created_at").order("id").limit(pageSize + 1).abortSignal(AbortSignal.timeout(5000));
+    .order("late_payment_at", { nullsFirst: false }).order("created_at").order("id").limit(pageSize + 1).abortSignal(AbortSignal.timeout(5000));
   if (missingTable(error?.code)) return { available: false };
   if (error || !data) unavailable();
   const now = Date.now();

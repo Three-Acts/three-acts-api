@@ -30,6 +30,7 @@ test("only signed-in administrators close attempts and handle late payments, by 
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.pathname === "/rest/v1/finance_checkout_attempts") {
       if (url.searchParams.has("id")) return Response.json([row]);
+      assert.equal(url.searchParams.get("order"), "late_payment_at.asc.nullslast,created_at.asc,id.asc", "what needs a person comes first");
       assert.equal(url.searchParams.get("or"), "(status.eq.reserved,status.eq.pending,recovery_issue.not.is.null)");
       return Response.json([row]);
     }

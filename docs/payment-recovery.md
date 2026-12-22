@@ -48,7 +48,7 @@ To check one site now, send `POST /api/finance/recovery` with `X-Workspace`, `X-
 
 ## Review payments
 
-In Source, open **Ecommerce → Orders → Review payments**. Workspace administrators can use it, also while the shop is off. It lists up to 25 payments: open ones, and ended ones that need a person.
+In Source, open **Ecommerce → Orders → Review payments**. Workspace administrators can use it, also while the shop is off. It lists up to 25 payments: first the ended ones that need a person, then the open ones, oldest first.
 
 An ended payment (`failed` or `expired`) is on the list for one reason: the website reported money for it after it ended. Someone has to look at it, whatever its issue is. See [late payments](#late-payments).
 

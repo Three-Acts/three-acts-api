@@ -292,6 +292,13 @@ try {
   await inShop("finance_settle_checkout", { p_reference: "cs_fixture", p_status: "paid" });
   const paymentsToReview = async () => (await call("GET", "/finance/recovery", { token: admin })).attempts.map(({ id, status, issue, reference }) => ({ id, status, issue, reference }));
   assert.deepEqual(await paymentsToReview(), [{ id: attempt, status: "expired", issue: "late_payment", reference: "cs_fixture" }]);
+  // A full page of older open payments can't hide it.
+  query(`insert into ${a}.finance_checkout_attempts (id,site_key,provider,key_hash,request_hash,principal,amount_minor,currency,status,provider_reference,order_number,created_at,recovery_after,checkout_payload,products)
+    select gen_random_uuid(),'cedar-house/shop','stripe','busy-'||n,'busy','guest',300,'usd','pending','cs_busy_'||n,'busy-'||n,now()-interval '1 hour',now()+interval '1 day','{}','[]' from generate_series(1,30) n;`);
+  const busy = await call("GET", "/finance/recovery", { token: admin });
+  assert.deepEqual([busy.attempts.length, busy.more, busy.attempts[0].id], [25, true, attempt]);
+  assert.equal((await call("POST", "/finance/recovery", { token: admin })).review, true);
+  query(`delete from ${a}.finance_checkout_attempts where request_hash='busy';`);
   await resolvePayment("late_payment_handled");
   assert.deepEqual(await paymentsToReview(), []);
   assert.equal(query(`select closed_by || '|' || late_payment_handled_by from ${a}.finance_checkout_attempts where id='${attempt}';`),
