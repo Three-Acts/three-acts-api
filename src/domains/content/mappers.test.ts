@@ -241,6 +241,9 @@ describe("toPageSettings", () => {
     assert.equal(page.pagePath, record.values.pagePath);
     assert.equal(page.metaTitle, record.values.metaTitle);
     assert.ok(Array.isArray(page.schemaMarkup));
+    assert.equal(toPageSettings(withValues(record, { noindex: true }))!.noindex, true);
+    const { noindex: _missing, ...older } = record.values;
+    assert.equal(toPageSettings({ ...record, values: older })!.noindex, false);
   });
 });
 

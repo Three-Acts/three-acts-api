@@ -132,6 +132,8 @@ export type PageSettings = {
   metaTitle: string;
   metaDescription: string;
   canonicalUrl: string;
+  /** False for snapshots saved before the field existed. */
+  noindex: boolean;
   ogTitle: string;
   ogDescription: string;
   ogImage?: ImageRef;

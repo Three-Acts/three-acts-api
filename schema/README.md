@@ -131,12 +131,17 @@ Changes to built-in collections, operational records, media fields and
 storage adapters use the shared code and migration path. Sites
 can request those extensions through a reviewed platform change.
 
-## Staging indexing setting
+## Search indexing settings
 
-Apply `20261222085012_staging-indexing.sql` to each dedicated site database. It adds
-"Allow search engines to index the staging site" to site settings, off by default.
-Before the migration other settings keep saving, and turning this one on returns a
-message naming the migration. Shared sites need no migration.
+Apply both migrations to each dedicated site database. Shared sites need neither.
+
+- `20261222085012_staging-indexing.sql` adds "Allow search engines to index the
+  staging site" to site settings, off by default.
+- `20261222085702_page-noindex.sql` adds "Hide this page from search engines" to
+  page settings, off by default.
+
+Before a migration is applied, the other settings keep saving. Turning the new one on
+returns a message naming the migration.
 
 ## Published snapshots (Supabase)
 
@@ -205,6 +210,7 @@ website database. Deploy the matching API, Web and Source revisions together.
 | [104000](migrations/20261218104000_account_access_history.sql) | Record account access changes |
 | [105000](migrations/20261218105000_article_publication_time.sql) | Keep public article dates stable while editing drafts |
 | [20261222085012](migrations/20261222085012_staging-indexing.sql) | Add the staging indexing setting |
+| [20261222085702](migrations/20261222085702_page-noindex.sql) | Add the page setting that hides a page from search engines |
 
 Follow the [worker setup](../docs/cms/scheduled-publishing.md) to enable
 scheduling. Check the first heartbeat before offering scheduled publishing.
