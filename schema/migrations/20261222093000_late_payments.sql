@@ -216,10 +216,12 @@ begin
 end;
 $$;
 
--- Ends an open checkout as unpaid through the same settlement, so its stock and
--- discount are released once. A payment that still arrives is a late payment.
-create or replace function public.finance_close_checkout(p_site_key text, p_id uuid, p_actor text)
-returns jsonb language plpgsql security definer set search_path = '' as $$
+-- Ends an open checkout through the same settlement, so its stock and discount
+-- are released once. The reference is what the website found, if it answered.
+-- With an issue, the website reported money that can't be accepted for it.
+create or replace function public.finance_close_checkout(
+  p_site_key text, p_id uuid, p_actor text, p_reference text, p_issue text
+) returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   attempt public.finance_checkout_attempts%rowtype;
 begin
@@ -233,13 +235,19 @@ begin
   if attempt.status = 'paid' then
     raise sqlstate 'PT409' using message = 'This payment already reached a different terminal state.';
   end if;
-  if attempt.status in ('failed', 'expired') then
-    return to_jsonb(attempt);
+  if attempt.status in ('reserved', 'pending') then
+    update public.finance_checkout_attempts set
+      closed_by = btrim(p_actor), closed_at = now(), provider_reference = coalesce(provider_reference, p_reference)
+    where id = p_id returning * into attempt;
+    perform public.finance_settle_checkout(
+      p_site_key, p_id, attempt.provider, attempt.provider_reference, attempt.amount_minor, attempt.currency, 'expired'
+    );
   end if;
-  update public.finance_checkout_attempts set closed_by = btrim(p_actor), closed_at = now() where id = p_id;
-  return public.finance_settle_checkout(
-    p_site_key, p_id, attempt.provider, attempt.provider_reference, attempt.amount_minor, attempt.currency, 'expired'
-  );
+  if p_issue is not null then
+    perform public.finance_flag_payment(p_site_key, p_id, p_reference, p_issue);
+  end if;
+  select * into attempt from public.finance_checkout_attempts where id = p_id;
+  return to_jsonb(attempt);
 end;
 $$;
 
@@ -272,8 +280,8 @@ revoke all on function public.finance_flag_payment(text, uuid, text, text) from 
 grant execute on function public.finance_flag_payment(text, uuid, text, text) to service_role;
 revoke all on function public.finance_settle_checkout(text, uuid, text, text, bigint, text, text) from public, anon, authenticated;
 grant execute on function public.finance_settle_checkout(text, uuid, text, text, bigint, text, text) to service_role;
-revoke all on function public.finance_close_checkout(text, uuid, text) from public, anon, authenticated;
-grant execute on function public.finance_close_checkout(text, uuid, text) to service_role;
+revoke all on function public.finance_close_checkout(text, uuid, text, text, text) from public, anon, authenticated;
+grant execute on function public.finance_close_checkout(text, uuid, text, text, text) to service_role;
 revoke all on function public.finance_handle_late_payment(text, uuid, text) from public, anon, authenticated;
 grant execute on function public.finance_handle_late_payment(text, uuid, text) to service_role;
 

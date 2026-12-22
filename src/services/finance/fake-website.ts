@@ -180,9 +180,10 @@ export function memoryAttempts(createdAt = () => new Date().toISOString()) {
     },
     async releaseUncreated() { return settle("expired", null); },
     async releaseTest(row) { return settle("expired", row.provider_reference); },
-    async close(row, actor) {
+    async close(row, actor, found) {
       closedBy.push(actor);
-      return settle("expired", row.provider_reference);
+      const closed = settle("expired", row.provider_reference ?? found.reference);
+      return found.issue ? flag(found.reference, found.issue) : closed;
     },
     async flag({ reference }, refused) { flag(reference, refused); },
     async handleLatePayment() {

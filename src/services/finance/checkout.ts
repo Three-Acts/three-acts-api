@@ -357,9 +357,9 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
     },
 
     /**
-     * Ends an open attempt as unpaid because a person decided so. The website
-     * is asked first, and a payment it reports is settled instead. When it can't
-     * answer, a payment that still arrives becomes a late payment.
+     * Ends an open attempt because a person decided so. The website is asked
+     * first, and a payment it reports is settled instead. Money it reports that
+     * can't be accepted is left to a person. So is a payment that still arrives.
      */
     async close(attemptId: string, actor: string): Promise<ResolvePaymentResponse> {
       const attempt = await store.getById(scope, attemptId);
@@ -370,11 +370,13 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
         if (error instanceof ApiError && error.code === "payment_unavailable") return undefined;
         throw error;
       });
-      // Another account's answer says nothing about this payment.
-      if (reply?.payment?.status === "paid" && isSameAccount(attempt, reply.account)) {
-        return unpaid(await apply(attempt, { ...reply, payment: reply.payment }));
+      if (!reply?.payment || !concerns(attempt, reply.payment)) {
+        return unpaid(await store.close(attempt, actor, { reference: null, issue: null }));
       }
-      return unpaid(await store.close(attempt, actor));
+      const { account, payment } = reply;
+      const issue = payment.status === "paid" ? refusal(attempt, account, payment, reference) : null;
+      if (payment.status === "paid" && !issue) return unpaid(await apply(attempt, { account, payment }));
+      return unpaid(await store.close(attempt, actor, { reference: payment.reference, issue }));
     },
 
     async handleLatePayment(attemptId: string, actor: string): Promise<ResolvePaymentResponse> {

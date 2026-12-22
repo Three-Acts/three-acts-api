@@ -422,11 +422,31 @@ test("closing by hand asks the website first and never closes a paid attempt", a
       assert.equal(f.website.inputs(lost ? "find" : "retrieve").length, 1);
     });
   }
-  const wrong = await fixture(t);
-  await wrong.start();
-  Object.assign(wrong.website.payments[0], { status: "paid", redirectUrl: undefined, amountMinor: 1 });
-  await assert.rejects(wrong.close(), { code: "payment_mismatch" }, "money arrived, so a person has to look at it");
-  assert.equal(wrong.current().status, "pending");
+});
+
+test("closing an attempt whose paid payment can't be accepted releases its stock and leaves the money to a person", async (t) => {
+  for (const lost of [false, true]) {
+    await t.test(lost ? "without a reference" : "with a reference", async (t) => {
+      const f = await fixture(t);
+      if (lost) await f.lostStart();
+      else await f.start();
+      Object.assign(f.website.payments[0], { status: "paid", redirectUrl: undefined, amountMinor: 1 });
+      const closed = { attemptId: f.current().id, status: "expired" };
+      assert.deepEqual(await f.close(), closed);
+      assert.deepEqual(await f.close(), closed);
+      assert.deepEqual([f.issue(), f.current().provider_reference], ["mismatch", "pay_1"]);
+      assert.deepEqual(f.counts, { reserved: 1, settled: 0, released: 1, late: 1, refunds: 0 });
+      assert.deepEqual(await f.handle(), closed);
+      assert.equal(f.issue(), null);
+    });
+  }
+  // Another attempt's payment is no answer about this one.
+  const f = await fixture(t);
+  await f.lostStart();
+  Object.assign(f.website.payments[0], { status: "paid", redirectUrl: undefined, attemptId: otherKey });
+  f.website.payments.find = () => f.website.payments[0];
+  assert.equal((await f.close()).status, "expired");
+  assert.deepEqual([f.issue(), f.current().provider_reference], [null, null]);
 });
 
 test("an unpaid, unreachable or unanswerable attempt can be closed, and a payment after that is a late payment", async (t) => {
@@ -456,6 +476,7 @@ test("an unpaid, unreachable or unanswerable attempt can be closed, and a paymen
       await f.notice({ attemptId: id, reference: "pay_1" });
       assert.equal(f.current().status, "expired");
       assert.equal(f.counts.late, 1);
+      assert.equal(f.issue(), "late_payment");
     });
   }
 });
@@ -465,7 +486,7 @@ test("a checkout closed while its payment page is being created sends nobody the
   f.website.beforeReply = async () => {
     if (!f.website.payments.length || f.website.calls.at(-1)?.action !== "start") return;
     f.website.beforeReply = undefined;
-    await f.store.close(f.current(), "admin@example.test");
+    await f.store.close(f.current(), "admin@example.test", { reference: null, issue: null });
   };
   assert.deepEqual((await f.start()).payment, { attemptId: f.current().id, status: "expired", testPayment: true });
 });

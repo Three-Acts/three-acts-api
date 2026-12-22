@@ -13,6 +13,9 @@ $$;
 create function pg_temp.settle(payment uuid, reference text, outcome text) returns jsonb language sql as $$
   select public.finance_settle_checkout('fixture/late', payment, 'fixture', reference, 2500, 'zar', outcome);
 $$;
+create function pg_temp.close(payment uuid, actor text, reference text default null, issue text default null, site text default 'fixture/late') returns jsonb language sql as $$
+  select public.finance_close_checkout(site, payment, actor, reference, issue);
+$$;
 create function pg_temp.refused(statement text, expected text) returns void language plpgsql as $$
 begin
   begin
@@ -34,6 +37,7 @@ declare
   closed uuid := gen_random_uuid();
   paid uuid := gen_random_uuid();
   refused uuid := gen_random_uuid();
+  wrong uuid := gen_random_uuid();
   row jsonb;
   again jsonb;
 begin
@@ -93,14 +97,14 @@ begin
   if (select inventory from public.products where id = item) <> 8 or (select times_used from public.discount_codes where id = promo) <> 1
   then raise exception 'The fixture did not hold stock and a discount'; end if;
   perform pg_temp.refused(format('select pg_temp.settle(%L, null, ''expired'')', closed), 'PT409');
-  perform pg_temp.refused(format('select public.finance_close_checkout(%L, %L, null)', site, closed), 'PT400');
-  perform pg_temp.refused(format('select public.finance_close_checkout(''fixture/other'', %L, ''admin@example.test'')', closed), 'PT404');
-  row := public.finance_close_checkout(site, closed, 'admin@example.test');
+  perform pg_temp.refused(format('select pg_temp.close(%L, null)', closed), 'PT400');
+  perform pg_temp.refused(format('select pg_temp.close(%L, ''admin@example.test'', site => ''fixture/other'')', closed), 'PT404');
+  row := pg_temp.close(closed, 'admin@example.test');
   if row->>'status' <> 'expired' or row->>'closed_by' <> 'admin@example.test' or row->>'closed_at' is null
     or row->'checkout_payload' <> '{}'::jsonb or (select inventory from public.products where id = item) <> 9
     or (select times_used from public.discount_codes where id = promo) <> 0
   then raise exception 'Closing did not release the stock and discount'; end if;
-  if public.finance_close_checkout(site, closed, 'second@example.test') <> row or (select inventory from public.products where id = item) <> 9
+  if pg_temp.close(closed, 'second@example.test') <> row or (select inventory from public.products where id = item) <> 9
   then raise exception 'Closing twice released stock twice or changed who did it'; end if;
   -- The payment page was still open. Its session and payment arrive afterwards.
   row := public.finance_record_session(site, closed, 'fixture', 'late_2', 2500, 'zar', 'https://pay.example.test');
@@ -110,10 +114,21 @@ begin
     or row->>'closed_by' <> 'admin@example.test' or exists (select from public.orders where payment_attempt_id = closed)
   then raise exception 'A payment after closing was lost or became an order'; end if;
 
+  -- The website reports money that can't be accepted: the attempt ends, and a person has to look.
+  perform pg_temp.reserve(wrong, 'LATE-5', item, promo);
+  row := pg_temp.close(wrong, 'admin@example.test', 'late_5', 'mismatch');
+  if row->>'status' <> 'expired' or row->>'closed_by' <> 'admin@example.test' or row->>'recovery_issue' <> 'mismatch'
+    or row->>'provider_reference' <> 'late_5' or row->>'late_payment_at' is null or exists (select from public.orders where payment_attempt_id = wrong)
+    or (select inventory from public.products where id = item) <> 9 or (select times_used from public.discount_codes where id = promo) <> 0
+  then raise exception 'A payment that can''t be accepted kept its stock or was not listed'; end if;
+  if pg_temp.close(wrong, 'second@example.test', 'late_5', 'mismatch') <> row or (select inventory from public.products where id = item) <> 9
+  then raise exception 'Closing it again changed something'; end if;
+  if public.finance_handle_late_payment(site, wrong, 'admin@example.test')->>'recovery_issue' is not null then raise exception 'It could not be handled'; end if;
+
   -- A paid attempt is final: it can't be closed, and has no late payment.
   perform pg_temp.reserve(paid, 'LATE-3', item);
   perform pg_temp.settle(paid, 'late_3', 'paid');
-  perform pg_temp.refused(format('select public.finance_close_checkout(%L, %L, ''admin@example.test'')', site, paid), 'PT409');
+  perform pg_temp.refused(format('select pg_temp.close(%L, ''admin@example.test'')', paid), 'PT409');
   perform pg_temp.refused(format('select public.finance_handle_late_payment(%L, %L, ''admin@example.test'')', site, paid), 'PT409');
   perform pg_temp.refused(format('select pg_temp.settle(%L, ''late_3'', ''expired'')', paid), 'PT409');
   if pg_temp.settle(paid, 'late_3', 'paid')->>'late_payment_at' is not null or (select inventory from public.products where id = item) <> 8
@@ -127,7 +142,7 @@ declare
   role_name text;
 begin
   foreach role_name in array array['anon', 'authenticated', 'outside_client'] loop
-    if has_function_privilege(role_name, 'public.finance_close_checkout(text,uuid,text)', 'EXECUTE')
+    if has_function_privilege(role_name, 'public.finance_close_checkout(text,uuid,text,text,text)', 'EXECUTE')
       or has_function_privilege(role_name, 'public.finance_flag_payment(text,uuid,text,text)', 'EXECUTE')
       or has_function_privilege(role_name, 'public.finance_handle_late_payment(text,uuid,text)', 'EXECUTE')
     then raise exception 'Unexpected access to payment decisions for %', role_name; end if;

@@ -34,11 +34,14 @@ test("only signed-in administrators close attempts and handle late payments, by 
       assert.equal(url.searchParams.get("or"), "(status.eq.reserved,status.eq.pending,recovery_issue.not.is.null)");
       return Response.json([row]);
     }
-    const { p_site_key, p_id, p_actor } = JSON.parse(String(init?.body));
+    const { p_site_key, p_id, p_actor, ...found } = JSON.parse(String(init?.body));
     assert.deepEqual([p_site_key, p_id], [fakeSite, id]);
     const name = url.pathname.split("/").at(-1);
     calls.push([name, p_actor]);
-    if (name === "finance_close_checkout") row.status = "expired";
+    if (name === "finance_close_checkout") {
+      assert.deepEqual(found, { p_reference: "pay_1", p_issue: null });
+      row.status = "expired";
+    }
     else if (!row.late_payment_at) return Response.json({ code: "PT409", message: "This checkout has no late payment." }, { status: 409 });
     return Response.json(row);
   });

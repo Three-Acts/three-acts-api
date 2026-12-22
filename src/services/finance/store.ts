@@ -77,8 +77,8 @@ export interface AttemptStore {
   releaseUncreated(attempt: CheckoutAttempt): Promise<CheckoutAttempt>;
   /** Expires an abandoned test attempt, with or without a payment. */
   releaseTest(attempt: CheckoutAttempt): Promise<CheckoutAttempt>;
-  /** Ends an open attempt as unpaid on a person's word. */
-  close(attempt: CheckoutAttempt, actor: string): Promise<CheckoutAttempt>;
+  /** Ends an open attempt on a person's word, with what the website last said about its payment. */
+  close(attempt: CheckoutAttempt, actor: string, found: { reference: string | null; issue: RefusedPayment | null }): Promise<CheckoutAttempt>;
   /** Lists a refused payment for a person when its attempt has ended. An open, paid or handled attempt stays as it is. */
   flag(session: HostedSession, issue: RefusedPayment): Promise<void>;
   handleLatePayment(siteKey: string, id: string, actor: string): Promise<CheckoutAttempt>;
@@ -189,7 +189,9 @@ export function paymentStore(): AttemptStore {
     }),
     releaseUncreated: (attempt) => expire(attempt, null),
     releaseTest: (attempt) => expire(attempt, attempt.provider_reference),
-    close: (attempt, actor) => rpc("finance_close_checkout", { p_site_key: attempt.site_key, p_id: attempt.id, p_actor: actor }),
+    close: (attempt, actor, { reference, issue }) => rpc("finance_close_checkout", {
+      p_site_key: attempt.site_key, p_id: attempt.id, p_actor: actor, p_reference: reference, p_issue: issue
+    }),
     async flag({ siteKey, attemptId, reference }, issue) {
       const { error } = await client.rpc("finance_flag_payment", {
         p_site_key: siteKey, p_id: attemptId, p_reference: reference, p_issue: issue

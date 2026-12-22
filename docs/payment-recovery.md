@@ -77,7 +77,8 @@ Do this when a payment won't end by itself, for example because its provider acc
 
 `POST /api/finance/resolve` with `{ "attemptId": "…", "action": "close_unpaid" }`
 
-- The API asks the website first. If the website reports the payment as paid, the API creates the order and answers `409 payment_paid`. If the reported payment doesn't match the checkout, it answers `409 payment_mismatch` and changes nothing.
+- The API asks the website first. If the website reports the payment as paid, the API creates the order and answers `409 payment_paid`.
+- If the website reports a paid payment that doesn't match the checkout, for example with another amount, the API ends the checkout and releases the stock. It never creates an order from such a payment. The payment moves to the ended ones on the list, so you can refund it at the provider and mark it as handled.
 - Otherwise it ends the payment as expired, releases the stock and records who did it.
 - If the website can't answer, the payment is closed on your word. If money still arrives, it becomes a late payment.
 - A shopper who still has the payment page open can still pay. Cancel the payment at the provider too, when it allows that.
@@ -100,7 +101,6 @@ Both actions need a signed-in workspace administrator. `FINANCE_RECONCILE_TOKEN`
 | `401`, `403` | Sign in as a workspace administrator of this site. |
 | `404 checkout_not_found` | This site has no such payment. |
 | `409 payment_paid` | It was paid. Its order is under Orders. |
-| `409 payment_mismatch` | The website reports a paid payment that doesn't match this checkout. |
 | `409 no_late_payment` | There is no late payment here. Refresh the list. |
 | `503 payment_store_unavailable` | The database didn't answer. Try again. |
 
