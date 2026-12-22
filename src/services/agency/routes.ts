@@ -1,6 +1,7 @@
 import { availability, hostingView, provision } from "./provisioning.js";
 import { managedSites } from "./providers.js";
 import { removeSchemaEntry, siteSchema } from "./site-schema.js";
+import { readSiteForms, readSiteUsage, saveSiteForms } from "./site-forms.js";
 import { randomBytes } from "node:crypto";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import {
@@ -342,6 +343,12 @@ route("PATCH", "workspaces/:key/sites/:siteSlug/features", async (context) => {
   });
   return result;
 });
+route("GET", "workspaces/:key/sites/:siteSlug/forms", async ({ doc, person, params }) =>
+  readSiteForms(doc, person, { key: params.key, siteSlug: params.siteSlug }));
+route("PATCH", "workspaces/:key/sites/:siteSlug/forms", async ({ doc, person, params, body }) =>
+  saveSiteForms(doc, person, { key: params.key, siteSlug: params.siteSlug }, body));
+route("GET", "workspaces/:key/sites/:siteSlug/usage", async ({ doc, person, params }) =>
+  readSiteUsage(doc, person, { key: params.key, siteSlug: params.siteSlug }));
 route("DELETE", "workspaces/:key/sites/:siteSlug", async (context) => {
   const { doc } = await run(context, removeSite, {
     key: context.params.key,
