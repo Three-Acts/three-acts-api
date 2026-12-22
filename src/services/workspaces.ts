@@ -2,10 +2,10 @@ import { createHmac } from "node:crypto";
 import type { SiteFeature } from "../contracts/site-contract.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { VercelRequest } from "@vercel/node";
-import { projectKeyForSite, type AgencyDocument, type ProjectView } from "../domains/agency/index.js";
+import { projectKeyForSite, type AgencyDocument, type ProjectView, type SiteForms } from "../domains/agency/index.js";
 import { ApiError } from "./http.js";
 
-export type Site = { collections?: unknown[]; slug: string; name: string; siteUrl?: string; previewImageUrl?: string; features?: SiteFeature[] };
+export type Site = { collections?: unknown[]; slug: string; name: string; siteUrl?: string; previewImageUrl?: string; features?: SiteFeature[]; forms?: SiteForms };
 /**
  * `key` is the workspace's immutable identity: environment prefixes, storage
  * paths, the `X-Workspace` header and shop sessions all use it. `slug` is

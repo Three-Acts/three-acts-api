@@ -1,4 +1,4 @@
-import type { CustomFormId, CustomFormSubmission, FormDefinition, FormSubmission } from "./models.js";
+import type { CustomFormId, CustomFormSubmission, FormDefinition, FormSubmission, OpenFormSubmission } from "./models.js";
 
 export const formsApiPaths = {
   submit: (): `/${string}` => "/forms/submit",
@@ -7,7 +7,7 @@ export const formsApiPaths = {
   definition: (id: CustomFormId): `/${string}` => `/forms/definitions?form=${encodeURIComponent(id)}`
 };
 
-export type SubmitFormRequest = FormSubmission | CustomFormSubmission;
+export type SubmitFormRequest = FormSubmission | CustomFormSubmission | OpenFormSubmission;
 
 export type ChoiceQuestion = { label: string; choices: string[]; required: boolean };
 export type FormPublicationRequest = {
