@@ -17,7 +17,7 @@ export function parseShopPricing(input: unknown): ShopPricing | undefined {
       typeof pricesIncludeVat !== "boolean" || !isCountry(domesticCountry) ||
       (defaultCountry != null && !isCountry(defaultCountry)) ||
       (delivery !== undefined && typeof delivery !== "boolean") ||
-      ![domestic, international, freeOverInclVat].every(validMoney) ||
+      ![domestic, international, freeOverInclVat ?? 0].every(validMoney) || freeOverInclVat === undefined ||
       (collection !== undefined && collection !== 0)) return;
   return { currency, vatRate, pricesIncludeVat, shipping: {
     domesticCountry, defaultCountry, delivery, domestic, international, freeOverInclVat, collection: 0
