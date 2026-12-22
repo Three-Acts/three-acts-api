@@ -535,12 +535,20 @@ export const deleteProject: Command<{
   if (!project) throw notFound("This project no longer exists.");
   const remaining = projects.filter(item => item !== project);
   const members = workspace.sites.filter(site => site.projectKey === project.key);
+  const archived = (workspace.archivedSites ?? []).map(({ site }) => site).filter(site => site.projectKey === project.key);
   // Check all bindings against the original membership before detaching any site.
   for (const site of members) {
     checkSiteKey(site, remaining);
     input.validateMove?.(workspace, site);
   }
-  for (const site of members) delete site.projectKey;
+  // An archived site can't be moved, so say how to get out of the same conflict.
+  for (const site of archived) {
+    if (remaining.some(({ key }) => key === site.slug)) {
+      throw conflict("address_taken", `Restore ${site.name} and move it to another project first. Its site key is already used by a project.`, "projectKey");
+    }
+    input.validateMove?.(workspace, site);
+  }
+  for (const site of [...members, ...archived]) delete site.projectKey;
   workspace.projects = remaining;
   // A detached site or a future project may use the same key. Keep even an
   // empty access scope because removing it would grant the whole workspace.
@@ -578,6 +586,25 @@ export const createSite: Command<CreateSiteInput, Site> = (doc, context, input) 
   const site: Site = { slug, name, features: [], ...(siteUrl ? { siteUrl } : {}), ...(project ? { projectKey: project.key } : {}), createdAt: context.now };
   workspace.sites.push(site);
   recordActivity(doc, context, { kind: "site_added", workspaceKey: workspace.key, siteSlug: slug });
+  return site;
+};
+
+export type UpdateSiteInput = { key: unknown; siteSlug: unknown; name?: unknown; siteUrl?: unknown };
+
+/** The slug never changes: storage, content and hosting all depend on it. */
+export const updateSite: Command<UpdateSiteInput, Site> = (doc, context, input) => {
+  const workspace = workspaceFor(doc, context, input.key);
+  if (!workspaceCapabilities(doc, context.actorId, workspace).manageSites) throw forbidden();
+  const site = requireSite(workspace, input.siteSlug);
+  if (input.name !== undefined) site.name = requireName("name", input.name, "name for the site");
+  if (input.siteUrl !== undefined) {
+    if (doc.hosting?.[`${workspace.key}/${site.slug}`]) {
+      throw invalid("siteUrl", "Source manages this address. Connect a domain in the site’s publishing settings instead.", "address_managed");
+    }
+    const siteUrl = requireWebsiteOrigin("siteUrl", input.siteUrl, Boolean(context.allowLocalHttp));
+    if (siteUrl) site.siteUrl = siteUrl;
+    else delete site.siteUrl;
+  }
   return site;
 };
 
@@ -656,22 +683,51 @@ export const setSiteFeatures: Command<UpdateSiteFeatureTarget, SiteFeatureSettin
   return settings;
 };
 
-/** Removes the site from the CMS for everyone. Its database and media stay where they are. */
-export const removeSite: Command<{ key: unknown; siteSlug: unknown; validateRemoval?: (workspace: Workspace, site: Site) => void }, Site> = (doc, context, input) => {
+type SiteTarget = { key: unknown; siteSlug: unknown };
+
+/**
+ * Takes the site out of the CMS for everyone. Its settings, content, access
+ * and hosting binding are kept for `restoreSite`, and its slug stays reserved.
+ */
+export const archiveSite: Command<SiteTarget & { validateRemoval?: (workspace: Workspace, site: Site) => void }, Site> = (doc, context, input) => {
   const workspace = workspaceFor(doc, context, input.key);
   if (!workspaceCapabilities(doc, context.actorId, workspace).manageSites) throw forbidden();
-  const site = workspace.sites.find(({ slug }) => slug === input.siteSlug);
-  if (!site) throw notFound("This site no longer exists.");
+  const site = requireSite(workspace, input.siteSlug);
   input.validateRemoval?.(workspace, site);
   workspace.sites = workspace.sites.filter((candidate) => candidate !== site);
   workspace.retiredSiteSlugs.push(site.slug);
+  (workspace.archivedSites ??= []).push({ site, archivedAt: context.now, archivedBy: context.actorId });
+  return site;
+};
+
+/** Brings an archived site back. Its project may have changed or gone in the meantime. */
+export const restoreSite: Command<SiteTarget, Site> = (doc, context, input) => {
+  const workspace = workspaceFor(doc, context, input.key);
+  if (!workspaceCapabilities(doc, context.actorId, workspace).manageSites) throw forbidden();
+  const site = workspace.archivedSites?.find((entry) => entry.site.slug === input.siteSlug)?.site;
+  if (!site) throw notFound("This site isn’t archived in this workspace.");
+  if (workspace.sites.some(({ slug }) => slug === site.slug)) {
+    throw conflict("address_taken", "Another site in this workspace already uses this address.", "slug");
+  }
+  if (site.projectKey !== undefined && !workspace.projects?.some(({ key }) => key === site.projectKey)) delete site.projectKey;
+  if (site.projectKey === undefined && workspace.projects?.some(({ key }) => key === site.slug)) {
+    throw conflict("address_taken", `A project already uses ${site.slug}, so ${site.name} can’t be restored outside a project. Delete that project first.`, "projectKey");
+  }
+  workspace.archivedSites = workspace.archivedSites?.filter((entry) => entry.site !== site);
+  workspace.retiredSiteSlugs = workspace.retiredSiteSlugs.filter((slug) => slug !== site.slug);
+  workspace.sites.push(site);
   return site;
 };
 
 // ---------------------------------------------------------------------------
 // Workspace members
 
-function siteAccess(workspace: Workspace, role: WorkspaceRole, value: unknown): SiteAccess | undefined {
+/**
+ * The selection replaces the previous one. Someone who already holds access to
+ * an archived site may keep it for when the site returns, only while the
+ * selection still lists it. Nobody can be newly granted an archived site.
+ */
+function siteAccess(workspace: Workspace, role: WorkspaceRole, value: unknown, held?: SiteAccess): SiteAccess | undefined {
   if (value === undefined || value === null) return undefined;
   if (role !== "editor" || !value || typeof value !== "object" ||
       Object.keys(value).some((key) => key !== "projects" && key !== "sites")) {
@@ -679,7 +735,8 @@ function siteAccess(workspace: Workspace, role: WorkspaceRole, value: unknown): 
   }
   const { sites, projects } = value as SiteAccess;
   if (!Array.isArray(sites) || !Array.isArray(projects) ||
-      !sites.every((slug) => workspace.sites.some((site) => site.slug === slug)) ||
+      !sites.every((slug) => workspace.sites.some((site) => site.slug === slug) ||
+        (held?.sites.includes(slug) && workspace.archivedSites?.some(({ site }) => site.slug === slug))) ||
       !projects.every((key) => workspace.projects?.some((project) => project.key === key))) {
     throw invalid("access", "Choose projects and sites within this workspace.");
   }
@@ -691,7 +748,7 @@ export const assignSiteAccess: Command<{ key: unknown; personId: unknown; access
   if (input.access === undefined || membership.role !== "editor" || isAgencyAdmin(doc, membership.personId)) {
     throw invalid("access", "Choose an editor and supply a scope or explicitly grant the whole workspace.");
   }
-  const access = siteAccess(workspace, membership.role, input.access);
+  const access = siteAccess(workspace, membership.role, input.access, membership.access);
   if (access) membership.access = access;
   else delete membership.access;
   return access ?? null;

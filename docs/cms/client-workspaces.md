@@ -42,7 +42,7 @@ With the agency store on, the CMS manages people and workspaces itself. Agency o
 | Agency **Owner** (one) | Everything an admin can, plus transfer ownership to an admin. |
 | Agency **Admin** | Create, rename and delete workspaces. Invite teammates, change their roles and workspace access, remove them. Edit agency settings. Acts as an admin in every workspace. |
 | Agency **Editor** | Opens only the workspaces ticked for them on Team. Sees Team and Settings read-only. |
-| Workspace **Admin** | Adds and removes sites, edits the workspace name, address and logo, changes members' roles and removes members. Invites people when they're on the team, or when **Clients can invite people** is on. |
+| Workspace **Admin** | Adds, renames, archives and restores sites, edits the workspace name, address and logo, changes members' roles and removes members. Invites people when they're on the team, or when **Clients can invite people** is on. |
 | Workspace **Editor** | Edits and publishes the workspace's sites. Sees its members. |
 
 There is no viewer role. Every workspace that has admin members keeps at least one; nobody can remove or demote the last one. Only agency owners and admins delete workspaces. The API checks every rule against the stored document, never the role in a session token.
@@ -83,7 +83,9 @@ A workspace's **key** is fixed when it's created: environment prefixes (`WORKSPA
 
 A logo uploads as soon as it's chosen, apart from **Save**: `POST /api/cms/agency/workspaces/<key>/logo` with `{ contentType, data }` (base64). It must be a square PNG or SVG at least 128 px wide and under 1 MB; SVGs with scripts, event handlers or `foreignObject` are refused (`logo_rejected`). Logos are stored outside any site, at `_agency/logos/<key>-<random>.<ext>` in R2 or local file storage; Supabase storage can't hold them yet (`logo_storage_unavailable`). Replaced logo files stay in storage. Mock mode keeps the logo in the tab.
 
-Deleting a workspace removes it from the CMS and from everyone's access. Its websites stop receiving content, form submissions and orders through this API. Their databases, media and deployments stay with the hosting provider. Removing a site works the same way for one site.
+Deleting a workspace removes it from the CMS and from everyone's access. Its websites stop receiving content, form submissions and orders through this API. Their databases, media and deployments stay with the hosting provider.
+
+Archiving a site stops the same things for one site, but keeps its content, settings, access and hosting binding. A workspace admin can restore it later. Its address stays reserved. Members keep a grant for an archived site only while it stays selected in their access; clearing it is permanent. If its project was deleted in the meantime, the site returns on its own. Sites removed before archiving existed can't be restored, and their addresses stay reserved. Remove a site's payment configuration before archiving it.
 
 ### Invitations
 

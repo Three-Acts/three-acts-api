@@ -70,6 +70,9 @@ export type Site = {
   createdAt: string;
 };
 
+/** A site taken out of the CMS that can be restored with its content, settings and access. */
+export type ArchivedSite = { site: Site; archivedAt: string; archivedBy: string };
+
 export type Workspace = {
   /**
    * Immutable identity: the environment prefix (`WORKSPACE_<KEY>_…`), storage
@@ -86,8 +89,13 @@ export type Workspace = {
   /** Absent in documents created before projects were registered. */
   projects?: Project[];
   members: WorkspaceMembership[];
-  /** Site slugs that were removed. They can't be reused, so a new site never inherits old data. */
+  /**
+   * Site slugs that were removed. They can't be reused, so a new site never
+   * inherits old data. An archived site's slug stays here until it's restored.
+   */
   retiredSiteSlugs: string[];
+  /** Absent until the first site is archived. Older removals left only a retired slug. */
+  archivedSites?: ArchivedSite[];
 };
 
 export type InvitationTarget =
