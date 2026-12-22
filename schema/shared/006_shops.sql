@@ -202,6 +202,7 @@ begin
   if operation='call' then
     if input->>'name' not in ('register_shop_customer','shopper_orders','platform_site_ready',
         'finance_reserve_checkout','finance_record_session','finance_settle_checkout','finance_record_refund',
+        'finance_close_checkout','finance_handle_late_payment',
         'finance_claim_recovery','finance_defer_recovery','commit_simulated_checkout') then
       raise sqlstate 'PT403' using message='Operation denied';
     end if;

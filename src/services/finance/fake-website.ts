@@ -134,7 +134,8 @@ export async function fakeWebsite(t: TestContext, env: Record<string, string> = 
 /** One checkout attempt, with the rules the database functions keep. */
 export function memoryAttempts(createdAt = () => new Date().toISOString()) {
   let attempt: CheckoutAttempt | null = null;
-  const counts = { reserved: 0, settled: 0, released: 0, refunds: 0 };
+  const counts = { reserved: 0, settled: 0, released: 0, late: 0, refunds: 0 };
+  const closedBy: string[] = [];
   const conflict = () => new ApiError(409, "payment_conflict", "Payment could not be applied to this checkout.");
   function current(): CheckoutAttempt {
     if (!attempt) throw new Error("No attempt was reserved.");
@@ -143,7 +144,12 @@ export function memoryAttempts(createdAt = () => new Date().toISOString()) {
   function settle(status: "paid" | "failed" | "expired", reference: string | null): CheckoutAttempt {
     const row = current();
     if (row.status === status) return row;
-    if (row.status !== "reserved" && row.status !== "pending") throw conflict();
+    if (row.status === "paid") throw conflict();
+    if (row.status !== "reserved" && row.status !== "pending") {
+      if (status !== "paid" || row.late_payment_at) return row;
+      counts.late++;
+      return (attempt = { ...row, provider_reference: reference, late_payment_at: createdAt() });
+    }
     counts[status === "paid" ? "settled" : "released"]++;
     return (attempt = { ...row, status, provider_reference: reference, redirect_url: null, checkout_payload: null });
   }
@@ -167,11 +173,16 @@ export function memoryAttempts(createdAt = () => new Date().toISOString()) {
     },
     async releaseUncreated() { return settle("expired", null); },
     async releaseTest(row) { return settle("expired", row.provider_reference); },
+    async close(row, actor) {
+      closedBy.push(actor);
+      return settle("expired", row.provider_reference);
+    },
+    async handleLatePayment() { return current(); },
     async settle(session) { return settle(session.status, session.reference); },
     async recordRefund(_session, _provider, refund) {
       counts.refunds++;
       return (attempt = { ...current(), refunded_minor: refund.amountMinor });
     }
   };
-  return { store, counts, current };
+  return { store, counts, closedBy, current };
 }

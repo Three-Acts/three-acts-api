@@ -5,7 +5,7 @@ import { siteKey } from "../workspaces.js";
 import { hostedCheckout } from "./checkout.js";
 
 type Lease = { attempt_id: string; lease_id: string };
-type Issue = NonNullable<RecoveryAttempt["issue"]>;
+type Issue = Exclude<RecoveryAttempt["issue"], "late_payment" | null>;
 type Outcome = "paid" | "expired" | "failed" | "pending";
 type RecoveryWork = {
   claim: () => Promise<Lease[]>;
@@ -77,14 +77,14 @@ export async function recoveryQueue(): Promise<RecoveryQueueResponse> {
   const client = getServiceClient();
   if (!client) return { available: false };
   const { data, error } = await client.from("finance_checkout_attempts")
-    .select("id,provider,status,created_at,recovery_count,recovery_after,recovery_issue")
-    .eq("site_key", siteKey()).in("status", ["reserved", "pending"])
+    .select("id,provider,provider_reference,status,created_at,recovery_count,recovery_after,recovery_issue")
+    .eq("site_key", siteKey()).or("status.eq.reserved,status.eq.pending,recovery_issue.eq.late_payment")
     .order("created_at").order("id").limit(pageSize + 1).abortSignal(AbortSignal.timeout(5000));
   if (error || !data) unavailable();
   const now = Date.now();
   const attempts = data.slice(0, pageSize).map((row) => ({
-    id: row.id, provider: row.provider, status: row.status, createdAt: row.created_at,
-    overdue: now - Date.parse(row.created_at) >= overdueMs,
+    id: row.id, provider: row.provider, reference: row.provider_reference, status: row.status, createdAt: row.created_at,
+    overdue: row.recovery_issue !== "late_payment" && now - Date.parse(row.created_at) >= overdueMs,
     checks: row.recovery_count, nextCheck: row.recovery_after, issue: row.recovery_issue
   }));
   return { available: true, attempts, more: data.length > pageSize };

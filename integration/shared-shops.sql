@@ -100,7 +100,7 @@ do $$
 declare
   other text := shop_test.schema_of('two','main'); before text := shop_test.contents(shop_test.schema_of('two','main'));
   rel text; result jsonb; site_key text;
-  attempt uuid := 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  attempt uuid := 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; closed uuid := 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
   lines jsonb := '[{"id":"11111111-1111-4111-8111-111111111111","slug":"same","unitAmountMinor":2500,"currency":"usd","quantity":2,"preorder":false}]';
   plan jsonb := '{"lowStockThreshold":5,"customer":{"updateProfile":false,"marketingOptIn":false},"order":{"order_number":"A-1","shop_customer_id":"44444444-4444-4444-8444-444444444444",
     "customer_email":"same@example.test","customer_name":"Shop A","payment_method":"card","currency":"USD","total":50,"subtotal":50,"discount_total":0,"item_count":2,"items":"[]"}}';
@@ -128,6 +128,12 @@ begin
     ('finance_record_session',jsonb_build_object('p_site_key',site_key,'p_id',attempt,'p_provider','stripe','p_reference','cs_a','p_amount_minor',5000,'p_currency','usd','p_redirect_url','https://pay.example.test/a')),
     ('finance_settle_checkout',jsonb_build_object('p_site_key',site_key,'p_id',attempt,'p_provider','stripe','p_reference','cs_a','p_amount_minor',5000,'p_currency','usd','p_status','paid')),
     ('finance_record_refund',jsonb_build_object('p_site_key',site_key,'p_id',attempt,'p_provider','stripe','p_reference','cs_a','p_amount_minor',5000,'p_currency','usd','p_refund_reference','re_a','p_refund_minor',1000,'p_refund_status','succeeded')),
+    -- A second attempt that is closed by hand, paid late and handled.
+    ('finance_reserve_checkout',jsonb_build_object('p_id',closed,'p_site_key',site_key,'p_provider','stripe','p_key_hash',repeat('e',64),'p_request_hash',repeat('b',64),
+      'p_principal','guest','p_amount_minor',5000,'p_currency','usd','p_order_number','A-3','p_checkout_payload',jsonb_set(plan,'{order,order_number}','"A-3"'),'p_products',lines,'p_discount_id',null)),
+    ('finance_close_checkout',jsonb_build_object('p_site_key',site_key,'p_id',closed,'p_actor','admin@example.test')),
+    ('finance_settle_checkout',jsonb_build_object('p_site_key',site_key,'p_id',closed,'p_provider','stripe','p_reference','cs_late','p_amount_minor',5000,'p_currency','usd','p_status','paid')),
+    ('finance_handle_late_payment',jsonb_build_object('p_site_key',site_key,'p_id',closed,'p_actor','admin@example.test')),
     ('commit_simulated_checkout',jsonb_build_object('p_site_key',site_key,'p_key_hash',repeat('c',64),'p_request_hash',repeat('d',64),
       'p_order','{"id":"88888888-8888-4888-8888-888888888888","order_number":"A-2","customer_name":"Shop A","customer_email":"same@example.test","status":"pending","payment_status":"awaiting","payment_method":"eft","shop_ownership_required":true,"currency":"USD","total":25,"items":"[]"}'::jsonb,
       'p_receipt','{"orderNumber":"A-2"}'::jsonb,'p_products','[{"id":"11111111-1111-4111-8111-111111111111","slug":"same","price":25,"currency":"USD","quantity":1,"preorder":false}]'::jsonb,

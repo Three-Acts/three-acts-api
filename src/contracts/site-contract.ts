@@ -20,17 +20,30 @@ export type UpdateSiteFeaturesRequest = { features: SiteFeature[] | null };
 export type RecoveryAttempt = {
   id: string;
   provider: string;
-  status: "reserved" | "pending";
+  /** The payment's reference at the provider, once it is known. */
+  reference: string | null;
+  /** An attempt that ended is listed only while its late payment is not handled. */
+  status: "reserved" | "pending" | "failed" | "expired";
   createdAt: string;
   overdue: boolean;
   checks: number;
   nextCheck: string | null;
-  issue: "credentials" | "mismatch" | "unavailable" | null;
+  /** `late_payment`: paid after the checkout ended. There is no order for it. */
+  issue: "credentials" | "mismatch" | "unavailable" | "late_payment" | null;
 };
 export type RecoveryQueueResponse = { available: false } | { available: true; attempts: RecoveryAttempt[]; more: boolean };
 
+/**
+ * `close_unpaid` ends an open attempt and releases its stock. It is refused
+ * when the website reports the payment as paid. `late_payment_handled` takes
+ * a late payment off the list. Both record who did it.
+ */
+export type ResolvePaymentRequest = { attemptId: string; action: "close_unpaid" | "late_payment_handled" };
+export type ResolvePaymentResponse = { attemptId: string; status: "failed" | "expired" };
+
 export const siteApiPaths = {
   recovery: () => "/finance/recovery" as const,
+  resolvePayment: () => "/finance/resolve" as const,
   features: () => "/site/features" as const,
   agencyFeatures: (workspaceKey: string, siteSlug: string) =>
     `/cms/agency/workspaces/${encodeURIComponent(workspaceKey)}/sites/${encodeURIComponent(siteSlug)}/features` as const

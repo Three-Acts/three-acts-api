@@ -33,6 +33,13 @@ export default withApi(["POST"], async (request, response) => {
       !await verifyPaymentMessage(secret, { kind: "website", path: paymentNoticePath, site: siteKey(), body }, signature)) {
     throw new ApiError(401, "invalid_signature", "The payment notice was not signed by this website.");
   }
-  await hostedCheckout().notice(readNotice(body));
+  const notice = readNotice(body);
+  try {
+    await hostedCheckout().notice(notice);
+  } catch (error) {
+    // Nobody reads the provider's copy of this answer, so leave a trace here.
+    if (error instanceof ApiError) console.warn(`[payments] ${siteKey()} notice for ${notice.attemptId}: ${error.code}`);
+    throw error;
+  }
   ok(response, { received: true });
 }, "required");

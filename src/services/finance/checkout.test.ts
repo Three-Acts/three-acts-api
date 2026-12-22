@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { CheckoutRequest } from "../../contracts/commerce/api-contract.js";
-import type { FindPaymentRequest, StartPaymentRequest } from "../../contracts/commerce/website-payments.js";
+import type { FindPaymentRequest, PaymentNotice, StartPaymentRequest } from "../../contracts/commerce/website-payments.js";
 import type { AuthUser } from "../../domains/auth/index.js";
 import { createHostedCheckout, getHostedStatus } from "./checkout.js";
 import { fakeSite as scope, fakeWebsite, memoryAttempts } from "./fake-website.js";
@@ -50,6 +50,8 @@ async function fixture(t: TestContext) {
     at: (value: number) => { time = value; },
     start: (input = request, user: AuthUser | null = null, idempotencyKey: unknown = key, prepare = plan) =>
       website.onSite(() => engine.start(input, user, idempotencyKey, prepare)),
+    notice: (notice: PaymentNotice) => website.onSite(() => engine.notice(notice)),
+    close: () => website.onSite(() => engine.close(attempts.current().id, "admin@example.test")),
     reconcile: (id = attempts.current().id, reference?: string) => website.onSite(() => engine.reconcile(id, reference)),
     status: (user: AuthUser | null = null, idempotencyKey: unknown = key, receipt = false, site = scope) =>
       getHostedStatus(attempts.store, site, attempts.current().id, user, idempotencyKey, receipt),
@@ -324,6 +326,106 @@ test("an open test payment is released once its website takes live payments and 
   live.website.refuse = { retrieve: "provider_unavailable" };
   await assert.rejects(live.reconcile(), { code: "payment_unavailable" });
   assert.equal(live.counts.released, 0, "a live payment is never given up without an answer");
+});
+
+test("a payment that arrives after its checkout ended is kept, and never becomes an order", async (t) => {
+  for (const [ended, lost] of [["expired", false], ["failed", false], ["expired", true]] as const) {
+    await t.test(lost ? "released without a reference" : ended, async (t) => {
+      const f = await fixture(t);
+      if (lost) {
+        f.website.refuse = { start: "provider_unavailable" };
+        await assert.rejects(f.start());
+        f.website.refuse = {};
+        f.at(placed + minutes(60));
+        await f.reconcile();
+        f.website.payments.push({ attemptId: f.current().id, reference: "pay_1", status: "pending", amountMinor: 1200, currency: "zar" });
+      } else {
+        await f.start();
+        Object.assign(f.website.payments[0], { status: ended, redirectUrl: undefined });
+        await f.reconcile();
+      }
+      assert.equal(f.current().status, ended);
+      f.website.payments[0].status = "paid";
+      const notice = { attemptId: f.current().id, reference: "pay_1" };
+      await f.notice(notice);
+      await f.notice(notice);
+      assert.equal(f.current().status, ended);
+      assert.equal(f.current().provider_reference, "pay_1");
+      assert.ok(f.current().late_payment_at);
+      assert.deepEqual(f.counts, { reserved: 1, settled: 0, released: 1, late: 1, refunds: 0 });
+      assert.equal((await f.status()).payment.orderNumber, undefined);
+      // The administrator refunds it at the provider. There is no order to refund here.
+      f.website.refunds.push({ reference: "re_1", amountMinor: 1200, status: "succeeded" });
+      await f.notice({ ...notice, refundReference: "re_1" });
+      assert.equal(f.counts.refunds, 0);
+      // The checks for a late payment are the same as for any other.
+      f.website.payments[0].amountMinor = 1;
+      await assert.rejects(f.notice(notice), { code: "payment_mismatch" });
+      await assert.rejects(f.notice({ ...notice, reference: "pay_2" }), { code: "payment_mismatch" });
+    });
+  }
+});
+
+test("closing by hand asks the website first and never closes a paid attempt", async (t) => {
+  for (const lost of [false, true]) {
+    await t.test(lost ? "without a reference" : "with a reference", async (t) => {
+      const f = await fixture(t);
+      if (lost) await f.lostStart();
+      else await f.start();
+      Object.assign(f.website.payments[0], { status: "paid", redirectUrl: undefined });
+      await assert.rejects(f.close(), { status: 409, code: "payment_paid" });
+      assert.equal(f.current().status, "paid");
+      assert.deepEqual({ settled: f.counts.settled, released: f.counts.released }, { settled: 1, released: 0 });
+      await assert.rejects(f.close(), { code: "payment_paid" });
+      assert.equal(f.website.inputs(lost ? "find" : "retrieve").length, 1);
+    });
+  }
+  const wrong = await fixture(t);
+  await wrong.start();
+  Object.assign(wrong.website.payments[0], { status: "paid", redirectUrl: undefined, amountMinor: 1 });
+  await assert.rejects(wrong.close(), { code: "payment_mismatch" }, "money arrived, so a person has to look at it");
+  assert.equal(wrong.current().status, "pending");
+});
+
+test("an unpaid, unreachable or unanswerable attempt can be closed, and a payment after that is a late payment", async (t) => {
+  const cases: Record<string, (website: Awaited<ReturnType<typeof fixture>>["website"]) => void> = {
+    "still open": () => undefined,
+    "failed": ({ payments }) => { Object.assign(payments[0], { status: "failed", redirectUrl: undefined }); },
+    "unreachable": ({ lose }) => { lose.add("retrieve"); },
+    "payments off": (website) => { website.refuse = { retrieve: "payments_off" }; },
+    "answered by the live account": (website) => {
+      website.account.mode = "live";
+      Object.assign(website.payments[0], { status: "paid", redirectUrl: undefined });
+    }
+  };
+  for (const [name, arrange] of Object.entries(cases)) {
+    await t.test(name, async (t) => {
+      const f = await fixture(t);
+      await f.start();
+      const { id } = f.current();
+      arrange(f.website);
+      assert.deepEqual(await f.close(), { attemptId: id, status: "expired" });
+      assert.deepEqual(await f.close(), { attemptId: id, status: "expired" });
+      assert.deepEqual({ released: f.counts.released, closedBy: f.closedBy }, { released: 1, closedBy: ["admin@example.test"] });
+      f.website.lose.clear();
+      f.website.refuse = {};
+      f.website.account.mode = "test";
+      Object.assign(f.website.payments[0], { status: "paid", redirectUrl: undefined });
+      await f.notice({ attemptId: id, reference: "pay_1" });
+      assert.equal(f.current().status, "expired");
+      assert.equal(f.counts.late, 1);
+    });
+  }
+});
+
+test("a checkout closed while its payment page is being created sends nobody there", async (t) => {
+  const f = await fixture(t);
+  f.website.beforeReply = async () => {
+    if (!f.website.payments.length || f.website.calls.at(-1)?.action !== "start") return;
+    f.website.beforeReply = undefined;
+    await f.store.close(f.current(), "admin@example.test");
+  };
+  assert.deepEqual((await f.start()).payment, { attemptId: f.current().id, status: "expired", testPayment: true });
 });
 
 test("guest status shows paid order lines and refunds only to the original guest", async (t) => {

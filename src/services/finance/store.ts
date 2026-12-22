@@ -49,6 +49,8 @@ export type CheckoutAttempt = {
   currency: string;
   status: "reserved" | HostedSession["status"];
   provider_reference: string | null;
+  /** Set when a payment arrived after the attempt ended unpaid. */
+  late_payment_at?: string | null;
   redirect_url: string | null;
   order_number: string;
   checkout_payload: CheckoutSnapshot | null;
@@ -72,6 +74,9 @@ export interface AttemptStore {
   releaseUncreated(attempt: CheckoutAttempt): Promise<CheckoutAttempt>;
   /** Expires an abandoned test attempt, with or without a payment. */
   releaseTest(attempt: CheckoutAttempt): Promise<CheckoutAttempt>;
+  /** Ends an open attempt as unpaid on a person's word. */
+  close(attempt: CheckoutAttempt, actor: string): Promise<CheckoutAttempt>;
+  handleLatePayment(siteKey: string, id: string, actor: string): Promise<CheckoutAttempt>;
   settle(session: HostedSession & { status: "paid" | "failed" | "expired" }, provider: string): Promise<CheckoutAttempt>;
   recordRefund(session: HostedSession, provider: string, refund: WebsiteRefund): Promise<CheckoutAttempt>;
   receipt?(attempt: CheckoutAttempt): Promise<ReceiptRow | null>;
@@ -88,6 +93,10 @@ const reservationCartErrors = new Set([
   "The selected product changed. Review your cart and choose again."
 ]);
 
+export function alreadyPaid(): ApiError {
+  return new ApiError(409, "payment_paid", "This payment was paid, so it can’t be closed as unpaid. Its order is under Orders.");
+}
+
 function paymentStoreError(error?: { code?: string; message?: string }, rpc?: string): never {
   if (error?.code === "PT400") throw new ApiError(400, "invalid_checkout_attempt", "The checkout attempt could not be validated.");
   if (error?.code === "PT404") throw new ApiError(404, "checkout_not_found", "Payment attempt not found.");
@@ -95,6 +104,10 @@ function paymentStoreError(error?: { code?: string; message?: string }, rpc?: st
     throw new ApiError(429, "checkout_attempt_limit", "Resume or reconcile an existing payment attempt before starting another.");
   }
   if (error?.code === "PT409") {
+    if (rpc === "finance_close_checkout") throw alreadyPaid();
+    if (rpc === "finance_handle_late_payment") {
+      throw new ApiError(409, "no_late_payment", "This attempt has no late payment. Refresh the list.");
+    }
     if (rpc === "finance_reserve_checkout" && reservationCartErrors.has(error.message ?? "")) {
       throw new ApiError(409, "cart_changed", "Your cart changed before payment. Review the updated cart.");
     }
@@ -171,6 +184,8 @@ export function paymentStore(): AttemptStore {
     }),
     releaseUncreated: (attempt) => expire(attempt, null),
     releaseTest: (attempt) => expire(attempt, attempt.provider_reference),
+    close: (attempt, actor) => rpc("finance_close_checkout", { p_site_key: attempt.site_key, p_id: attempt.id, p_actor: actor }),
+    handleLatePayment: (siteKey, id, actor) => rpc("finance_handle_late_payment", { p_site_key: siteKey, p_id: id, p_actor: actor }),
     settle: (session, provider) => rpc("finance_settle_checkout", {
       ...verifiedArguments(session, provider),
       p_status: session.status

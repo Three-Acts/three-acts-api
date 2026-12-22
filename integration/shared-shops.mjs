@@ -280,7 +280,21 @@ try {
   assert.ok(Date.now() - started < 1000, "an outdated shop must fail without retries");
   query("update source_private.shops set position=position+1 where workspace='cedar-house' and site='shop';");
   await inShop("finance_record_session", { p_reference: "cs_fixture", p_redirect_url: "https://pay.example.test/x" });
-  await inShop("finance_settle_checkout", { p_reference: "cs_fixture", p_status: "expired" });
+
+  // The website can't answer, so an administrator closes the payment. It is paid after all.
+  const resolvePayment = (action, options) => call("POST", "/finance/resolve", { token: admin, body: { attemptId: attempt, action }, ...options });
+  await resolvePayment("close_unpaid", { token: editor, status: 403 });
+  await resolvePayment("close_unpaid", { site: "journal", status: 404 });
+  assert.deepEqual(await resolvePayment("close_unpaid"), { attemptId: attempt, status: "expired" });
+  assert.equal((await unsettledPayments("cedar-house", "shop")).total, 0);
+  assert.equal((await resolvePayment("late_payment_handled", { status: 409 })).code, "no_late_payment");
+  await inShop("finance_settle_checkout", { p_reference: "cs_fixture", p_status: "paid" });
+  const paymentsToReview = async () => (await call("GET", "/finance/recovery", { token: admin })).attempts.map(({ id, status, issue, reference }) => ({ id, status, issue, reference }));
+  assert.deepEqual(await paymentsToReview(), [{ id: attempt, status: "expired", issue: "late_payment", reference: "cs_fixture" }]);
+  await resolvePayment("late_payment_handled");
+  assert.deepEqual(await paymentsToReview(), []);
+  assert.equal(query(`select closed_by || '|' || late_payment_handled_by from ${a}.finance_checkout_attempts where id='${attempt}';`),
+    `${SAMPLE_PEOPLE.hannah.email}|${SAMPLE_PEOPLE.hannah.email}`);
 
   // Copy, archive and restore ---------------------------------------------------
   await call("POST", site("shop") + "/duplicate", { token: owner, body: { name: "Second shop", slug: "second" } });

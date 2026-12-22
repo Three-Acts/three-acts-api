@@ -97,7 +97,7 @@ test("recovery works while the shop is switched off, redacts the queue and settl
   await website.onSite(async () => {
     assert.deepEqual(await recoveryQueue(), {
       available: true, more: false,
-      attempts: [{ id, provider: "fixture", status: "pending", createdAt, overdue: true, checks: 0, nextCheck: null, issue: null }]
+      attempts: [{ id, provider: "fixture", reference: "pay_original", status: "pending", createdAt, overdue: true, checks: 0, nextCheck: null, issue: null }]
     });
     assert.equal((await recoverPayments()).paid, 1);
     assert.equal((await recoverPayments()).checked, 0);

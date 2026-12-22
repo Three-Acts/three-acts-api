@@ -74,6 +74,7 @@ const routes = {
   "/api/site/features": () => import("../routes/site/features.js"),
   "/api/shop/checkout/status": () => import("../routes/shop/checkout/status.js"),
   [paymentNoticePath]: () => import("../routes/finance/payments/notice.js"),
+  "/api/finance/resolve": () => import("../routes/finance/resolve.js"),
   "/api/finance/reconcile": () => import("../routes/finance/reconcile.js"),
   "/api/shop/checkout": () => import("../routes/shop/checkout.js"),
   "/api/shop/orders": () => import("../routes/shop/orders.js"),

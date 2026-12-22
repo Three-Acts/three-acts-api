@@ -2,11 +2,12 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { formatMoney } from "../../contracts/commerce/presentation.js";
 import type { CheckoutRequest, HostedCheckoutResponse, QuoteResponse } from "../../contracts/commerce/api-contract.js";
 import type { PaymentAccount, PaymentDescription, PaymentNotice, PaymentReply } from "../../contracts/commerce/website-payments.js";
+import type { ResolvePaymentResponse } from "../../contracts/site-contract.js";
 import type { AuthUser } from "../../domains/auth/index.js";
 import { getPaymentProvider } from "../shop/payments.js";
 import { ApiError } from "../http.js";
 import { isHosted, siteKey, workspaceEnv } from "../workspaces.js";
-import { paymentStore, type AttemptStore, type CheckoutAttempt, type CheckoutPlan } from "./store.js";
+import { alreadyPaid, paymentStore, type AttemptStore, type CheckoutAttempt, type CheckoutPlan } from "./store.js";
 import { guestReceipt } from "./receipt.js";
 import {
   accountChanged, isPaymentReference, paymentUnavailable, websiteOrigin, websiteProvider, type HostedPaymentProvider
@@ -49,9 +50,23 @@ function mismatch(): ApiError {
 /** Test payments are called `demo` in the database. */
 const storedModes = { live: "live", test: "demo" } as const;
 
-/** The website now takes payments with another provider, or has changed between test and live. */
-function requireSameAccount(attempt: CheckoutAttempt, { provider, mode }: PaymentAccount): void {
-  if (attempt.provider !== provider || attempt.mode !== storedModes[mode]) throw accountChanged(attempt.id);
+/** False once the website takes payments with another provider, or has changed between test and live. */
+function isSameAccount(attempt: CheckoutAttempt, { provider, mode }: PaymentAccount): boolean {
+  return attempt.provider === provider && attempt.mode === storedModes[mode];
+}
+
+function requireSameAccount(attempt: CheckoutAttempt, account: PaymentAccount): void {
+  if (!isSameAccount(attempt, account)) throw accountChanged(attempt.id);
+}
+
+/** An attempt that still holds its stock. */
+function isOpen({ status }: CheckoutAttempt): boolean {
+  return status === "reserved" || status === "pending";
+}
+
+function unpaid({ id, status }: CheckoutAttempt): ResolvePaymentResponse {
+  if (status !== "failed" && status !== "expired") throw alreadyPaid();
+  return { attemptId: id, status };
 }
 
 function publicStatus(attempt: CheckoutAttempt): HostedCheckoutResponse {
@@ -184,6 +199,16 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
     return store.settle({ ...session, status }, attempt.provider);
   }
 
+  /** Asks for the attempt's payment without knowing its reference. */
+  function find({ id, created_at }: CheckoutAttempt) {
+    const createdAt = Math.floor(Date.parse(created_at) / 1000);
+    return provider.find({
+      attemptId: id,
+      createdAfter: createdAt - providerClockMarginSecs,
+      createdBefore: createdAt + checkoutLifetimeSeconds + providerClockMarginSecs
+    });
+  }
+
   function operatorStatus(attempt: CheckoutAttempt): HostedCheckoutResponse {
     const result = publicStatus(attempt);
     delete result.payment.redirectUrl;
@@ -265,7 +290,8 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
       if (attempt.provider_reference && attempt.provider_reference !== reference) throw mismatch();
       const reply = await provider.retrieve({ attemptId, reference, ...(refundReference === undefined ? {} : { refundReference }) });
       const settled = await apply(attempt, reply, reference);
-      if (refundReference === undefined) return;
+      // A late payment has no order to refund. An administrator handles it.
+      if (refundReference === undefined || settled.late_payment_at) return;
       const { payment, refund } = reply;
       if (!refund) {
         throw new ApiError(409, "refund_not_final", "The payment provider has not finished this refund yet.");
@@ -281,8 +307,7 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
       const attempt = await store.getById(scope, attemptId);
       if (!attempt) missingAttempt();
       const createdAt = Date.parse(attempt.created_at);
-      const open = attempt.status === "reserved" || attempt.status === "pending";
-      if (open && attempt.mode === "demo" && now() - createdAt >= checkoutLifetimeSeconds * 1000 + discoveryDelayMs &&
+      if (isOpen(attempt) && attempt.mode === "demo" && now() - createdAt >= checkoutLifetimeSeconds * 1000 + discoveryDelayMs &&
           (await provider.describe(true)).mode === "live") {
         // The website launched, so its test keys are gone and nobody can answer
         // for this payment. No money can be involved.
@@ -294,12 +319,7 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
         if (attempt.status !== "reserved" || !Number.isFinite(createdAt) || now() - createdAt < discoveryDelayMs) {
           throw new ApiError(400, "payment_reference_required", "Supply the provider reference, or retry after the discovery window.");
         }
-        const createdAtSeconds = Math.floor(createdAt / 1000);
-        const { account, payment } = await provider.find({
-          attemptId,
-          createdAfter: createdAtSeconds - providerClockMarginSecs,
-          createdBefore: createdAtSeconds + checkoutLifetimeSeconds + providerClockMarginSecs
-        });
+        const { account, payment } = await find(attempt);
         if (payment) return operatorStatus(await apply(attempt, { account, payment }));
         // Only the account that would hold the payment can prove there is none.
         requireSameAccount(attempt, account);
@@ -310,6 +330,31 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
         throw new ApiError(409, "payment_mismatch", "The supplied reference did not match this checkout.");
       }
       return operatorStatus(await apply(attempt, await provider.retrieve({ attemptId, reference }), reference));
+    },
+
+    /**
+     * Ends an open attempt as unpaid because a person decided so. The website
+     * is asked first, and a payment it reports is settled instead. When it can't
+     * answer, a payment that still arrives becomes a late payment.
+     */
+    async close(attemptId: string, actor: string): Promise<ResolvePaymentResponse> {
+      const attempt = await store.getById(scope, attemptId);
+      if (!attempt) missingAttempt();
+      if (!isOpen(attempt)) return unpaid(attempt);
+      const { provider_reference: reference } = attempt;
+      const reply = await (reference ? provider.retrieve({ attemptId, reference }) : find(attempt)).catch((error: unknown) => {
+        if (error instanceof ApiError && error.code === "payment_unavailable") return undefined;
+        throw error;
+      });
+      // Another account's answer says nothing about this payment.
+      if (reply?.payment?.status === "paid" && isSameAccount(attempt, reply.account)) {
+        return unpaid(await apply(attempt, { ...reply, payment: reply.payment }));
+      }
+      return unpaid(await store.close(attempt, actor));
+    },
+
+    async handleLatePayment(attemptId: string, actor: string): Promise<ResolvePaymentResponse> {
+      return unpaid(await store.handleLatePayment(scope, attemptId, actor));
     }
   };
 }
