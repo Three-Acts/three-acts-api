@@ -31,6 +31,16 @@ export function answerLabel(key: string): string {
   return words ? words[0].toUpperCase() + words.slice(1) : key;
 }
 
+const isContactEmail = (email: string) => !containsControlCharacters(email) && validateSubmission({ form: "newsletter", email }).ok;
+const isContactName = (name: string) => name.length <= MAX_NAME_LENGTH && !containsControlCharacters(name) && isAnswerValue(name);
+
+/** Many forms send the person's email and name among the answers. They stay there too, and an unusable one is only an answer. */
+function contactAnswer(fields: SubmissionAnswer[], key: "email" | "name", usable: (value: string) => boolean): string {
+  const value = fields.find((field) => field.key.toLowerCase() === key)?.value;
+  const text = typeof value === "string" ? value.trim() : "";
+  return usable(text) ? text : "";
+}
+
 /** Keep the answers as sent. Only their size, number and JSON types are restricted. */
 export function openSubmission(body: Record<string, unknown>) {
   if (Buffer.byteLength(JSON.stringify(body)) > openFormLimits.bytes) {
@@ -46,10 +56,10 @@ export function openSubmission(body: Record<string, unknown>) {
   };
   const email = contact("email");
   const name = contact("name");
-  if (email && (containsControlCharacters(email) || !validateSubmission({ form: "newsletter", email }).ok)) {
+  if (email && !isContactEmail(email)) {
     errors.email = "email must be a valid email address.";
   }
-  if (name.length > MAX_NAME_LENGTH || containsControlCharacters(name) || !isAnswerValue(name)) {
+  if (!isContactName(name)) {
     errors.name = `name must be one line of up to ${MAX_NAME_LENGTH} characters.`;
   }
 
@@ -81,7 +91,11 @@ export function openSubmission(body: Record<string, unknown>) {
 
   const id = String(body.form);
   const snapshot: AnswerSnapshot = { formLabel: answerLabel(id.slice("custom-".length)), fields };
-  return { id, revision: "", email, name, snapshot: JSON.stringify(snapshot), open: true as const };
+  return {
+    id, revision: "", snapshot: JSON.stringify(snapshot), open: true as const,
+    email: email || contactAnswer(fields, "email", isContactEmail),
+    name: name || contactAnswer(fields, "name", isContactName)
+  };
 }
 
 /** Nothing describes these forms, so they get a smaller allowance than defined ones. */
