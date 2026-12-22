@@ -146,14 +146,8 @@ test("a reply about another attempt or another payment settles nothing", async (
   const f = await fixture(t);
   await f.start();
   const [payment] = f.website.payments;
-  const swap = (change: object) => {
-    f.website.tamper = undefined;
-    f.website.payments[0] = { ...payment, status: "paid", redirectUrl: undefined };
-    const { find } = Array.prototype;
-    f.website.payments.find = function (this: typeof f.website.payments, ...args: Parameters<typeof find>) {
-      const found = find.apply(this, args);
-      return found && { ...found, ...change };
-    } as typeof f.website.payments.find;
+  const swap = (change: Partial<typeof payment>) => {
+    f.website.payments.find = () => ({ ...payment, status: "paid" as const, redirectUrl: undefined, ...change });
   };
   swap({ attemptId: "8f1b6f0e-2f52-4c57-9a0c-1c9c40c6b7aa" });
   await assert.rejects(f.reconcile(), { code: "payment_mismatch" });

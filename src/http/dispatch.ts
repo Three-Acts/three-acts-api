@@ -1,5 +1,6 @@
 import { type IncomingMessage, ServerResponse } from "node:http";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
+import { maxPaymentMessageBytes, paymentNoticePath } from "../contracts/commerce/website-payments.js";
 import legacyHealth from "../services/enquiry/legacy-health.js";
 import { error as sendError } from "./response.js";
 
@@ -72,6 +73,7 @@ const routes = {
   "/api/finance/recovery": () => import("../routes/finance/recovery.js"),
   "/api/site/features": () => import("../routes/site/features.js"),
   "/api/shop/checkout/status": () => import("../routes/shop/checkout/status.js"),
+  [paymentNoticePath]: () => import("../routes/finance/payments/notice.js"),
   "/api/finance/reconcile": () => import("../routes/finance/reconcile.js"),
   "/api/shop/checkout": () => import("../routes/shop/checkout.js"),
   "/api/shop/orders": () => import("../routes/shop/orders.js"),
@@ -250,9 +252,13 @@ export async function dispatch(incoming: IncomingMessage, outgoing: ServerRespon
 
     let body: unknown;
     if (incoming.method !== "GET" && incoming.method !== "HEAD" && incoming.method !== "OPTIONS") {
-      const raw = await readRawBody(incoming, /^\/api\/cms\/preview\/?$/.test(url.pathname) ? 4096 : requestBodyLimit);
-      if (url.pathname === "/api/enquiries" || url.pathname === "/api/enquiries/") {
+      const path = url.pathname.replace(/\/$/, "");
+      const limit = path === "/api/cms/preview" ? 4096 : path === paymentNoticePath ? maxPaymentMessageBytes : requestBodyLimit;
+      const raw = await readRawBody(incoming, limit);
+      if (path === "/api/enquiries") {
         body = raw.toString("utf8");
+      } else if (path === paymentNoticePath) {
+        body = raw;
       } else {
         body = decodeBody(raw, incoming.headers["content-type"]);
       }

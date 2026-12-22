@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { formatMoney } from "../../contracts/commerce/presentation.js";
 import type { CheckoutRequest, HostedCheckoutResponse, QuoteResponse } from "../../contracts/commerce/api-contract.js";
-import type { PaymentAccount, PaymentDescription, PaymentReply } from "../../contracts/commerce/website-payments.js";
+import type { PaymentAccount, PaymentDescription, PaymentNotice, PaymentReply } from "../../contracts/commerce/website-payments.js";
 import type { AuthUser } from "../../domains/auth/index.js";
 import { getPaymentProvider } from "../shop/payments.js";
 import { ApiError } from "../http.js";
@@ -40,6 +40,10 @@ function checkoutKey(key: unknown): string {
 
 function missingAttempt(): never {
   throw new ApiError(404, "checkout_not_found", "Payment attempt not found.");
+}
+
+function mismatch(): ApiError {
+  return new ApiError(409, "payment_mismatch", "The verified payment did not match this checkout.");
 }
 
 /** Test payments are called `demo` in the database. */
@@ -172,16 +176,12 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
     requireSameAccount(attempt, account);
     if (payment.attemptId !== attempt.id || payment.amountMinor !== attempt.amount_minor || payment.currency !== attempt.currency ||
         (reference && payment.reference !== reference)) {
-      throw new ApiError(409, "payment_mismatch", "The verified payment did not match this checkout.");
+      throw mismatch();
     }
     const { status } = payment;
     const session = { ...payment, siteKey: scope };
     if (status === "pending") return store.recordSession(session, attempt.provider);
     return store.settle({ ...session, status }, attempt.provider);
-  }
-
-  function retrieve(attempt: CheckoutAttempt, reference: string): Promise<PaymentReply> {
-    return provider.retrieve({ attemptId: attempt.id, reference });
   }
 
   function operatorStatus(attempt: CheckoutAttempt): HostedCheckoutResponse {
@@ -230,7 +230,7 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
       const expiresAt = Math.floor(createdAt / 1000) + checkoutLifetimeSeconds;
       if (attempt.status === "pending" && attempt.provider_reference &&
           (!attempt.redirect_url || now() >= expiresAt * 1000)) {
-        return publicStatus(await apply(attempt, await retrieve(attempt, attempt.provider_reference)));
+        return publicStatus(await apply(attempt, await provider.retrieve({ attemptId: attempt.id, reference: attempt.provider_reference })));
       }
       if (attempt.status !== "reserved") return publicStatus(attempt);
 
@@ -256,6 +256,22 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
         email: details.email, successUrl: details.successUrl, cancelUrl: details.cancelUrl,
         expiresAt, account
       })));
+    },
+
+    /** Looks at a payment the website named. What happened to it comes only from the website's signed answer. */
+    async notice({ attemptId, reference, refundReference }: PaymentNotice): Promise<void> {
+      const attempt = await store.getById(scope, attemptId);
+      if (!attempt) missingAttempt();
+      if (attempt.provider_reference && attempt.provider_reference !== reference) throw mismatch();
+      const reply = await provider.retrieve({ attemptId, reference, ...(refundReference === undefined ? {} : { refundReference }) });
+      const settled = await apply(attempt, reply, reference);
+      if (refundReference === undefined) return;
+      const { payment, refund } = reply;
+      if (!refund) {
+        throw new ApiError(409, "refund_not_final", "The payment provider has not finished this refund yet.");
+      }
+      if (refund.reference !== refundReference || settled.status !== "paid" || refund.amountMinor > settled.amount_minor) throw mismatch();
+      await store.recordRefund({ ...payment, siteKey: scope }, attempt.provider, refund);
     },
 
     async reconcile(attemptId: string, providerReference?: string): Promise<HostedCheckoutResponse> {
@@ -293,7 +309,7 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
       if (providerReference && reference !== providerReference) {
         throw new ApiError(409, "payment_mismatch", "The supplied reference did not match this checkout.");
       }
-      return operatorStatus(await apply(attempt, await retrieve(attempt, reference), reference));
+      return operatorStatus(await apply(attempt, await provider.retrieve({ attemptId, reference }), reference));
     }
   };
 }

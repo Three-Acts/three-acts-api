@@ -2,8 +2,8 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { TestContext } from "node:test";
 import {
-  paymentSignatureHeader, signPaymentMessage, verifyPaymentMessage, websitePaymentPaths,
-  type FindPaymentRequest, type PaymentAccount, type PaymentDescription, type RetrievePaymentRequest,
+  paymentNoticePath, paymentSignatureHeader, signPaymentMessage, verifyPaymentMessage, websitePaymentPaths,
+  type FindPaymentRequest, type PaymentAccount, type PaymentDescription, type PaymentNotice, type RetrievePaymentRequest,
   type StartPaymentRequest, type WebsitePayment, type WebsitePaymentError, type WebsiteRefund
 } from "../../contracts/commerce/website-payments.js";
 import { ApiError } from "../http.js";
@@ -118,6 +118,12 @@ export async function fakeWebsite(t: TestContext, env: Record<string, string> = 
   return Object.assign(website, {
     origin, prefix,
     inputs: <T>(action: Action) => website.calls.filter((call) => call.action === action).map(({ input }) => input as T),
+    /** A notice as the website signs it. */
+    async notice(notice: PaymentNotice, message: { site?: string; path?: string; kind?: "api" } = {}, signedWith = website.secret, now = Date.now()) {
+      const body = JSON.stringify(notice);
+      const signed = { kind: "website" as const, path: paymentNoticePath, site: website.site, body, ...message };
+      return { body, signature: await signPaymentMessage(signedWith, signed, now) };
+    },
     logged: () => logs.mock.calls.map(({ arguments: [line] }) => String(line)),
     /** Runs as a request for the website's site. */
     onSite: async <T>(work: () => T | Promise<T>): Promise<T> =>

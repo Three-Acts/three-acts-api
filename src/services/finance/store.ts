@@ -73,7 +73,7 @@ export interface AttemptStore {
   /** Expires an abandoned test attempt, with or without a payment. */
   releaseTest(attempt: CheckoutAttempt): Promise<CheckoutAttempt>;
   settle(session: HostedSession & { status: "paid" | "failed" | "expired" }, provider: string): Promise<CheckoutAttempt>;
-  recordRefund?(session: HostedSession, provider: string, refund: WebsiteRefund): Promise<CheckoutAttempt>;
+  recordRefund(session: HostedSession, provider: string, refund: WebsiteRefund): Promise<CheckoutAttempt>;
   receipt?(attempt: CheckoutAttempt): Promise<ReceiptRow | null>;
 }
 
