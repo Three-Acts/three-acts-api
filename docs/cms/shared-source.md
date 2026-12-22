@@ -73,7 +73,7 @@ Set the following on the API production deployment. GitHub must be able to read 
 | SOURCE_GITHUB_TOKEN, SOURCE_VERCEL_TOKEN | Sensitive production secrets. Rotate before provider expiry and redeploy the API. |
 | SOURCE_STAGING_KEY | Sensitive random master key of at least 32 characters. Rotating it requires updating each derived staging credential. |
 
-Source reserves the site before generating any resources. The admin receives an empty CMS, a repository and two Git-linked projects. Preview builds read public content. Only the staging project's production environment gets its own build credential. Keep Vercel system variables enabled. A staging build sends its deployment ID so Source can verify the project, Git link and requested revision. The staging URL is shareable. The live CMS publish action requires a verified primary custom domain.
+Source reserves the site before generating any resources. The admin receives an empty CMS, a repository and two Git-linked projects. Preview builds read public content. Only the staging project's production environment gets its own build credential. Keep Vercel system variables enabled. A staging build sends its deployment ID so Source can verify the project, Git link and requested revision. The staging URL is shareable. Until a custom domain is valid, production publishes to the Vercel address recorded during setup. No other Vercel alias is accepted. Once a custom domain is valid, confirm it with **Check DNS and update address**. Production publishing pauses until then, so a build never carries the old canonical address on the new domain.
 
 If setup stops, agency administrators see which provider stopped it and what to do. Fix the cause and choose Retry setup. Provider response text is never stored or shown.
 
