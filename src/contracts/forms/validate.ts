@@ -157,10 +157,14 @@ export function validateSubmission(input: unknown): { ok: true; value: FormSubmi
   return { ok: true, value };
 }
 
+type AnswerScalar = string | number | boolean;
+/** Numbers and lists only come from forms with no stored definition. */
+export type SubmissionAnswerValue = AnswerScalar | AnswerScalar[];
+
 export type SubmissionAnswer = {
   key: string;
   label: string;
-  value: string | boolean;
+  value: SubmissionAnswerValue;
   optionLabel?: string;
 };
 
@@ -170,7 +174,8 @@ const maxTextAnswerLength = 200;
 const submissionKeys = new Set(["form", "revision", "name", "email", "fields", "website"]);
 
 export function lengthOfAnswer(answer: SubmissionAnswer): number {
-  return typeof answer.value === "string" ? answer.value.length : 0;
+  const values = Array.isArray(answer.value) ? answer.value : [answer.value];
+  return values.reduce<number>((length, value) => length + (typeof value === "string" ? value.length : 0), 0);
 }
 
 export function containsControlCharacters(value: string, multiline = false): boolean {

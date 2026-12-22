@@ -20,5 +20,8 @@ run_query -f schema/shared/001_source.sql
 run_query -f schema/shared/002_directory_writes.sql
 run_query -f schema/shared/003_history_and_schema.sql
 run_query -f schema/shared/004_staging.sql
+run_query -f schema/shared/005_forms.sql
+run_query -f integration/shared-forms.sql
 run_query -f integration/shared-source.sql
 node --import tsx integration/shared-editor.mjs "$base"
+node --import tsx integration/shared-forms.mjs "$base"

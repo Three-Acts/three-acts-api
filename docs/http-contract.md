@@ -39,6 +39,16 @@ The supported capability keys are `auth`, `commerce`, `forms`, `order-history`, 
 
 `GET /api/cms/agency/workspaces/:key/sites/:siteSlug/features` gives an authorized workspace user `{ features, override }`. The same path accepts `PATCH { features }` from users who can manage sites in the workspace. An explicit array replaces the site override. An empty array turns off optional features, and `null` restores the site-prefixed `PLATFORM_FEATURES` environment setting or the legacy default. The legacy set is `auth,commerce,forms,order-history`. The API rejects unsupported values and enforces the saved settings on the related routes.
 
+A shared installation accepts only `forms` and `analytics`.
+
+The next three routes need permission to manage sites in the workspace.
+
+| Request | Contract |
+| --- | --- |
+| `GET /api/cms/agency/workspaces/:key/sites/:siteSlug/forms` | Returns `{ version, definitions, recipients: { default, forms }, seen: [{ id, count, lastAt }] }`. Definitions from `PLATFORM_FORMS` appear until stored ones replace them. `FORM_INBOX` addresses are never returned. `seen` lists every form name with stored submissions. |
+| `PATCH /api/cms/agency/workspaces/:key/sites/:siteSlug/forms` | Takes `{ expectedVersion, definitions?, recipients? }` and returns the same shape. A part left out is unchanged. An outdated version returns `409 forms_changed`. |
+| `GET /api/cms/agency/workspaces/:key/sites/:siteSlug/usage` | Returns `{ records, maxRecords, bytes, maxBytes, submissions, maxSubmissions }` on shared installations. Dedicated sites return 404. |
+
 The public feature response is served without CDN caching. Hosted API instances may retain their agency snapshot for up to five seconds. Rebuild the static website after changes to publish matching routes and components.
 
 ## Website runtime
@@ -46,7 +56,7 @@ The public feature response is served without CDN caching. Hosted API instances 
 | Request | Contract |
 | --- | --- |
 | `GET /api/forms/definitions?form=:id` | Reads the approved public field definition for a custom form on the selected website. |
-| `POST /api/forms/submit` | Validates and saves a contact, newsletter, inquiry, or site-configured form. The receipt confirms storage only. Legacy built-in inputs remain supported. |
+| `POST /api/forms/submit` | Validates and saves a contact, newsletter, inquiry, or site-configured form. The receipt confirms storage only. Legacy built-in inputs remain supported. Shared sites also accept [custom forms with no definition](cms/shared-source.md#forms). |
 | `GET /api/cms/collections/form-submissions/records` | Inbox readers receive private submissions. Pass `purpose=export` for downloads. Only submission managers can export, import or delete. |
 | `POST /api/cms/collections/form-submissions/records/:recordId` | An inbox reader can send `{"action":"mark-read"}` to acknowledge a shared unread item. Returns the submission. |
 | `GET /api/forms/brief/:recordId` | Downloads a [private enquiry PDF](cms/inquiry-briefs.md) for an authorised inbox reader with a signed editor session. |

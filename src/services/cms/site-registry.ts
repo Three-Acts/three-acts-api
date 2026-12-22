@@ -9,6 +9,7 @@ import {
 } from "../../domains/cms-schema/index.js";
 import { ApiError } from "../http.js";
 import { currentSite, sharedCms, workspaceEnv } from "../workspaces.js";
+import { OTHER_FORMS_ID } from "../../contracts/forms/index.js";
 import { formOptionsForSource } from "../forms/definitions.js";
 
 const scalarTypes = ["text", "textarea", "number", "boolean", "datetime"] as const;
@@ -164,17 +165,32 @@ function withFormOptions(registry: CmsCollection[]): CmsCollection[] {
   } : collection);
 }
 
+// Shared websites keep submissions in a separate table that has no asset
+// column and accepts a form without an email field. The features check hides
+// this collection where forms are off.
+const sharedSubmissions = collectionRegistry.filter(({ id }) => id === "form-submissions").map((collection): CmsCollection => ({
+  ...collection,
+  fields: collection.fields.filter(({ key }) => key !== "attachment").flatMap((field): CmsField[] => {
+    if (field.key === "email") return [{ ...field, required: false }];
+    if (field.key !== "form" || field.type !== "select") return [field];
+    return [
+      { ...field, options: [...field.options, { label: "Other forms", value: OTHER_FORMS_ID }] },
+      { key: "originalForm", label: "Original form ID", type: "readonly" }
+    ];
+  })
+}));
+
 export function siteCollectionRegistry(): CmsCollection[] {
   const shared = sharedCms();
   const input = shared ? JSON.stringify(currentSite()?.collections ?? []) : workspaceEnv("CMS_EDITORIAL_COLLECTIONS");
   if (input === undefined) return withFormOptions(collectionRegistry);
-  if (cached?.input === input && cached.shared === shared) return shared ? cached.registry : withFormOptions(cached.registry);
+  if (cached?.input === input && cached.shared === shared) return withFormOptions(cached.registry);
   try {
     const registry = shared
-      ? [...systemCollections, ...parseSharedCollections(input)]
+      ? [...systemCollections, ...sharedSubmissions, ...parseSharedCollections(input)]
       : [...collectionRegistry, ...parseEditorialCollections(input)];
     cached = { input, shared, registry };
-    return shared ? registry : withFormOptions(registry);
+    return withFormOptions(registry);
   } catch {
     throw new ApiError(503, "collections_unconfigured", "Check the website's editorial collection configuration.");
   }

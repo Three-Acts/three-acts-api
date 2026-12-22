@@ -53,6 +53,15 @@ export type Project = {
   createdAt: string;
 };
 
+export type FormRecipients = {
+  default: string[];
+  /** A listed form uses only its own addresses, even when the list is empty. */
+  forms: Record<string, string[]>;
+};
+
+/** Validated form definitions and notification addresses. Returned only by the site's own forms route. */
+export type SiteForms = { version: number; definitions?: unknown[]; recipients?: FormRecipients };
+
 export type Site = {
   /** Validated, operator-managed editorial definitions, never raw SQL. */
   collections?: unknown[];
@@ -67,6 +76,8 @@ export type Site = {
   projectKey?: string;
   /** An absent override inherits the operator configuration. */
   features?: SiteFeature[];
+  /** Overrides the site's PLATFORM_FORMS and FORM_INBOX settings, each part on its own. */
+  forms?: SiteForms;
   createdAt: string;
 };
 

@@ -319,6 +319,8 @@ export type CmsCollectionSummary = CmsCollection & {
   submissionAccess?: "read" | "manage";
   /** Shared queue, present only for a site with an enabled inbox pilot. */
   unreadSubmissions?: number;
+  /** Why this collection can't be read yet, when the rest of the website still can. Its counts are then 0. */
+  unavailable?: string;
   /** The one configured form this site's manager can revise, when the pilot is enabled. */
   formBuilder?: string;
   count: number;

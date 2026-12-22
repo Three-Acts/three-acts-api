@@ -1,11 +1,11 @@
 # One Supabase project for editorial sites
 
-Use this mode for agency-managed editorial websites. A new site starts empty and can also use analytics. Keep sites with accounts, transactions, forms or scheduled operations on the dedicated backend. This switch applies to an entire API deployment. Do not enable it on a mixed deployment. R2 storage, private file access, website builds and domain configuration remain separate.
+Use this mode for agency-managed editorial websites. A new site starts empty and can also use forms and analytics. Keep sites with accounts, transactions or scheduled operations on the dedicated backend. This switch applies to an entire API deployment. Do not enable it on a mixed deployment. R2 storage, private file access, website builds and domain configuration remain separate.
 
 ## Install once
 
 1. In a fresh Supabase project install `schema/agency/agency-documents.sql` and `schema/migrations/20261212091000_request_limits.sql`. Grant the API role `select, insert, update` on `public.agency_documents`. Existing agency stores keep their directory and version.
-2. Apply `schema/shared/001_source.sql` once for a new database. For an existing installation of the original shared schema, apply `schema/shared/002_directory_writes.sql` to update the directory trigger for hosted PostgREST. It creates a private schema and projects the existing agency directory into relational tables. On all shared installations apply `schema/shared/003_history_and_schema.sql` once to enable administrator history and safe schema removal. It preserves existing content. Apply `schema/shared/004_staging.sql` once to store reviewed staging snapshots. Do not install dedicated website migrations here.
+2. Apply `schema/shared/001_source.sql` once for a new database. For an existing installation of the original shared schema, apply `schema/shared/002_directory_writes.sql` to update the directory trigger for hosted PostgREST. It creates a private schema and projects the existing agency directory into relational tables. On all shared installations apply `schema/shared/003_history_and_schema.sql` once to enable administrator history and safe schema removal. It preserves existing content. Apply `schema/shared/004_staging.sql` once to store reviewed staging snapshots. Apply `schema/shared/005_forms.sql` once to receive form submissions. Without it the rest of the CMS keeps working, and form requests return `503 forms_not_installed`. Do not install dedicated website migrations here.
 3. Back up the current directory and every existing website. Freeze changes before copying. This migration provisions empty sites. It does **not** import records from separate site databases. For populated sites, convert working and live values, preserve IDs, references, media paths and publication state, and reconcile counts and revisions before switching. Keep the old deployment available until verification.
 4. Set `SOURCE_SHARED_CMS=1`, `AGENCY_SUPABASE_URL` and `AGENCY_SUPABASE_SERVICE_ROLE_KEY` on the API. Use a server-only Supabase secret. Keep the usual authentication, owner, origins and R2 settings. A first-ever owner still needs the [agency bootstrap](client-workspaces.md). Never put these secrets in Vite or client code.
 5. Sign in, create a site in Source, open it and test a private draft. Check `GET /api/site/readiness` with the site's immutable `X-Workspace` and `X-Site` values. Verify public reads separately. For rollback after writes, reconcile changes before restoring a previous deployment. Switching the flag alone does not copy data back.
@@ -49,6 +49,25 @@ Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolut
 3. Choose **Refresh collections** in the empty CMS or reload the editor. Title and slug are automatic for custom collections. Add optional fields and change labels in place. Use `delete_field` or `delete_collection` with the latest version and explicit confirmation. The API rejects referenced or populated collections and fields with draft or live data, including false and zero. Changing types or adding required fields still requires a migration. The API validates up to 16 custom collections with 24 custom fields each. The equivalent HTTP path is `GET` or `PATCH /api/cms/agency/workspaces/{key}/sites/{slug}/schema`.
 4. Use `restrict_editor` with `workspace`, `personId`, `projects` and `sites` to restrict an existing editor. This tool cannot make someone an administrator.
 
+## Forms
+
+Turn on the `forms` capability for the site. No Supabase keys or environment settings are needed per site. Submissions live in their own table, separate from the content snapshot. Visitors can only add a submission. Reading, exporting and deleting need a signed-in person whose access the database checks again.
+
+A website can post a custom form before anyone defines it in Source. Send `{"form":"custom-visit","email":"…","name":"…","fields":{…}}` without `revision`. Email and name are optional. Fields hold text, numbers, `true`, `false`, `null` or lists of those. Answers are kept as sent, except that `null` is stored as empty text. Labels come from the field names. Once a definition exists for the ID, its rules apply without a rebuild.
+
+| Limit | Value |
+| --- | --- |
+| Fields in a form with no definition | 40, with up to 5,000 characters each |
+| Request size for a form with no definition | 16 KiB |
+| Submissions to forms with no definition | 10 per address and 100 per site in 10 minutes |
+| Form names with no definition | 32 per site. Later names are grouped as Other forms (`custom-other-forms`), and the name sent is kept in `originalForm`. |
+| Submissions that send email | 20 per site in 10 minutes. The rest are stored unread without an email. |
+| Stored submissions | 10,000 per site. Intake then returns `503 submissions_full`. Nothing is deleted automatically. |
+
+Site administrators set up to five default addresses and up to five per form. A form with its own list uses only that list, and an empty list sends nothing. Each address is checked when the email is sent. Someone who can read submissions at that moment gets the answers and a link. Any other address gets a notice without answers. A site with no stored addresses still uses `FORM_INBOX`, which sends a link only.
+
+The [HTTP contract](../http-contract.md) lists the `/forms` and `/usage` routes.
+
 ## Consistency and history
 
 Each CMS record has a workspace, site, collection, ID and JSONB payload. A request reads one bounded snapshot for collection queries and cross-collection validation. A commit writes only changed rows if the site generation still matches. Refresh and retry HTTP 409 after a concurrent edit. The initial adapter supports up to 3,000 records and 8 MiB of combined JSON payload and file queue per site. Plan database-side pagination before onboarding larger sites.
@@ -57,7 +76,7 @@ Editors can review and restore [previous changes to individual records](record-h
 
 A reviewed publication can promote the entire queue or only individually reviewed saved drafts and queued changes. The API checks the current site revision and record modification times before committing. A reviewed publication saves a private checkpoint of live values, redirects and custom collection definitions atomically with the new site revision. These are text and structured content snapshots. They exclude binary assets, deployments, credentials, drafts and transaction data. Monitor storage because each publication retains a snapshot. Administrators can use `list_versions`, `get_version` and `restore_item_version` through MCP or `GET` and `POST /api/cms/history`. Restore validates one editorial item and leaves the live copy untouched. Recreating a deleted item issues a new ID. Review references before publishing. Whole-site undo and automatic checkpoint deletion are unavailable. Maintain separate database and asset backups.
 
-Run `bash integration/shared-source.sh` against a disposable local PostgreSQL installation and `npm --prefix tools/source-mcp test` for the stdio contract. The main API test suite covers scope changes, invitations and collection validation.
+Run `bash integration/shared-source.sh` against a disposable local PostgreSQL installation and `npm --prefix tools/source-mcp test` for the stdio contract. The first command also covers form intake, isolation between sites, retries, limits, notifications and a database without `005_forms.sql`. The main API test suite covers scope changes, invitations and collection validation.
 
 ## Managed hosting
 
