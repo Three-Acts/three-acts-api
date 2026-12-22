@@ -54,8 +54,8 @@ async function fixture(t: TestContext) {
     close: () => website.onSite(() => engine.close(attempts.current().id, "admin@example.test")),
     handle: () => website.onSite(() => engine.handleLatePayment(attempts.current().id, "admin@example.test")),
     reconcile: (id = attempts.current().id, reference?: string) => website.onSite(() => engine.reconcile(id, reference)),
-    status: (user: AuthUser | null = null, idempotencyKey: unknown = key, receipt = false, site = scope) =>
-      getHostedStatus(attempts.store, site, attempts.current().id, user, idempotencyKey, receipt),
+    status: (user: AuthUser | null = null, idempotencyKey: unknown = key, site = scope) =>
+      getHostedStatus(attempts.store, site, attempts.current().id, user, idempotencyKey),
     /** A start whose reply never arrived, although the website created the payment. */
     async lostStart(input = request, user: AuthUser | null = null) {
       website.lose.add("start");
@@ -141,7 +141,7 @@ test("a payment settles once, only for the right amount and currency, and status
   assert.equal(f.counts.settled, 1);
   await assert.rejects(f.status(null), { code: "checkout_not_found" });
   await assert.rejects(f.status(shopper, otherKey), { code: "checkout_not_found" });
-  await assert.rejects(f.status(shopper, key, false, "other/shop"), { code: "checkout_not_found" });
+  await assert.rejects(f.status(shopper, key, "other/shop"), { code: "checkout_not_found" });
   assert.deepEqual(await f.status(shopper), paid);
 });
 
@@ -559,24 +559,23 @@ test("guest status shows paid order lines and refunds only to the original guest
       })))
     };
   };
-  assert.equal((await f.status(null, key, true)).payment.receipt, undefined);
+  assert.equal((await f.status()).payment.receipt, undefined);
   Object.assign(f.website.payments[0], { status: "paid", redirectUrl: undefined });
   await f.reconcile();
-  assert.equal((await f.status(null, key, false)).payment.receipt, undefined);
-  await assert.rejects(f.status(shopper, key, true), { code: "checkout_not_found" });
-  await assert.rejects(f.status(null, otherKey, true), { code: "checkout_not_found" });
-  await assert.rejects(f.status(null, key, true, "another/site"), { code: "checkout_not_found" });
+  await assert.rejects(f.status(shopper), { code: "checkout_not_found" });
+  await assert.rejects(f.status(null, otherKey), { code: "checkout_not_found" });
+  await assert.rejects(f.status(null, key, "another/site"), { code: "checkout_not_found" });
   assert.equal(reads, 0);
-  const before = (await f.status(null, key, true)).payment;
+  const before = (await f.status()).payment;
   assert.deepEqual(before.receipt, {
     items, currency: "ZAR", total: 12, subtotal: 14, discountTotal: 2, shippingTotal: 0, taxTotal: 0
   });
   assert.equal(before.refund, undefined);
   f.current().refunded_minor = 300;
-  assert.deepEqual((await f.status(null, key, true)).payment, { ...before, refund: { currency: "ZAR", total: 12, refundedTotal: 3 } });
+  assert.deepEqual((await f.status()).payment, { ...before, refund: { currency: "ZAR", total: 12, refundedTotal: 3 } });
   f.store.receipt = async () => { throw new Error("Receipt lookup unavailable"); };
-  assert.equal((await f.status(null, key, true)).payment.orderNumber, before.orderNumber);
-  assert.equal((await f.status(null, key, true)).payment.receipt, null);
+  assert.equal((await f.status()).payment.orderNumber, before.orderNumber);
+  assert.equal((await f.status()).payment.receipt, null);
 });
 
 test("a failed payment and a paid member never get the guest receipt", async (t) => {
@@ -587,7 +586,7 @@ test("a failed payment and a paid member never get the guest receipt", async (t)
     await f.reconcile();
     let reads = 0;
     f.store.receipt = async () => { reads++; return null; };
-    const { payment } = await f.status(user, key, true);
+    const { payment } = await f.status(user);
     assert.equal(payment.receipt, undefined);
     assert.equal(reads, 0);
     if (!user) assert.equal(payment.orderNumber, undefined);

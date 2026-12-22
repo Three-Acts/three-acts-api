@@ -416,14 +416,13 @@ export async function hostedCheckoutStatus(attemptId: string, user: AuthUser | n
 }
 
 export async function getHostedStatus(
-  store: AttemptStore, scope: string, attemptId: string, user: AuthUser | null, idempotencyKey: unknown,
-  includeGuestReceipt = workspaceEnv("PAYMENT_GUEST_RECEIPT") === "true"
+  store: AttemptStore, scope: string, attemptId: string, user: AuthUser | null, idempotencyKey: unknown
 ) {
   const digest = hash(checkoutKey(idempotencyKey));
   const attempt = await store.getById(scope, attemptId);
   if (!attempt || attempt.key_hash !== digest || attempt.principal !== principalFor(user)) missingAttempt();
   const result = publicStatus(attempt);
-  if (includeGuestReceipt && attempt.principal === "guest" && attempt.status === "paid" && store.receipt) {
+  if (attempt.principal === "guest" && attempt.status === "paid" && store.receipt) {
     const row = await store.receipt(attempt).catch(() => null);
     result.payment.receipt = row ? guestReceipt(attempt, row) ?? null : null;
   }

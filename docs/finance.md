@@ -29,7 +29,6 @@ Use the workspace and site prefix, for example `WORKSPACE_CEDAR_HOUSE__SITE_SHOP
 | --- | --- |
 | `PAYMENT_SITE_SECRET` | The key shared with the website. Managed sites don't need it here. |
 | `PAYMENT_RETURN_ORIGIN` | Only when shoppers should return to another address than the site's own. An HTTPS address without a path. |
-| `PAYMENT_GUEST_RECEIPT` | `true` adds an [itemised receipt](#guest-receipt) for guests. |
 | `FINANCE_RECONCILE_TOKEN` | Optional. Lets a server check this site's payments and read the review list. It can't close a payment or mark one as handled. At least 32 random bytes. |
 | `PAYMENT_PROVIDER` | Not needed on a deployed site. Local work uses the simulator unless this is `website`. An isolated preview can use `mock` together with `PAYMENT_MODE=demo`. See [simulated checkout](simulated-checkout.md). |
 
@@ -117,7 +116,7 @@ The API sends no email after a payment. Check that the site's Contact page has a
 
 ### Guest receipt
 
-With `PAYMENT_GUEST_RECEIPT=true`, the paid status for a guest also has `payment.receipt`: line titles, quantities, line totals, currency, subtotal, discount, tax, shipping and total. It has no address, account or product IDs.
+The paid status for a guest also has `payment.receipt`: line titles, quantities, line totals, currency, subtotal, discount, tax, shipping and total. It has no address, account or product IDs. Only the browser that started the checkout can read it.
 
 ## Email preferences at checkout
 
