@@ -62,7 +62,7 @@ export function directory({ request, read, create, change }) {
     { ...site, ...confirm }, a => agency(website(a) + "/provision", "POST", { confirm: true }));
   change("delete_site", "Retire a website from Source.", { ...site, ...confirm }, a => agency(website(a), "DELETE"));
   read("get_site_features", "Read site capabilities and inherited settings.", site, a => agency(website(a) + "/features"));
-  change("set_site_features", "Replace features. Shared CMS supports forms and analytics. Null restores inheritance.",
+  change("set_site_features", "Replace features. Shared CMS supports forms and analytics. Null restores inheritance. A feature that still holds forms, products, customers or an analytics provider can't be switched off.",
     { ...site, features: z.array(slug).nullable(), ...confirm }, a => agency(website(a) + "/features", "PATCH", { features: a.features }));
 
   read("read_site_schema", "Read the schema version and custom collection definitions. Agency administrators only.", site, a => agency(website(a) + "/schema"));

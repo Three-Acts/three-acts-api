@@ -7,6 +7,7 @@ import { sampleAgency, SAMPLE_PEOPLE as P } from "../../domains/agency/sample.js
 import type { SiteForms } from "../../domains/agency/index.js";
 import type { CmsCollectionSummary, CmsRecord } from "../../domains/cms-schema/index.js";
 import { setAgencyStoreForTests } from "../../services/agency/service.js";
+import type { SiteFeatureSettings } from "../../contracts/site-contract.js";
 import type { SiteFormSettings } from "../../services/agency/site-forms.js";
 import { MemoryAgencyStore } from "../../services/agency/store.js";
 import { issueSession } from "../../services/auth/sessions.js";
@@ -20,7 +21,7 @@ import workspaces from "../cms/workspaces.js";
 import submit from "./submit.js";
 
 type Row = { id: string; receipt: string; record: CmsRecord };
-type Options = { forms?: SiteForms; hosted?: boolean; rejectSubmit?: string; allow?: (maximum: number) => boolean };
+type Options = { forms?: SiteForms; hosted?: boolean; rejectSubmit?: string; allow?: (maximum: number) => boolean; seen?: string };
 
 /**
  * The database rules are proved against PostgreSQL in integration/shared-forms.*.
@@ -79,7 +80,7 @@ function fixture(t: TestContext, options: Options = {}) {
     reads++;
     assert.ok(input.actor_id, "an inbox read always names the reader");
     if (input.operation === "count") return Response.json(stored.length);
-    if (input.operation === "seen") return Response.json([{ id: "contact", count: 2, lastAt: "2026-12-01T10:00:00.000Z" }]);
+    if (input.operation === "seen") return Response.json([{ id: options.seen ?? "contact", count: 2, lastAt: "2026-12-01T10:00:00.000Z" }]);
     if (input.operation === "usage") return Response.json({ records: 4, bytes: 900, submissions: 8000 });
     assert.equal(input.operation, "list");
     const { offset, limit } = input.input;
@@ -254,6 +255,10 @@ test("a missing migration refuses clearly without hiding the CMS", async (t) => 
   assert.deepEqual([forms.count, Boolean(forms.unavailable)], [0, true]);
   assert.ok(list.data!.some(({ id }) => id === "page-settings"));
   assert.equal((await agencyCall(site, "usage", P.hannah)).error?.code, "forms_not_installed");
+  // The settings still open without the count. Switching forms off needs it.
+  assert.deepEqual((await agencyCall<SiteFeatureSettings>(site, "features", P.hannah)).data?.inUse, {});
+  assert.deepEqual((({ status, error }) => [status, error?.code])(await agencyCall(site, "features", P.hannah, { features: [] })),
+    [503, "capability_use_unavailable"]);
   options.rejectSubmit = "XX000";
   const failed = await call(submit, site, { body: open({ note: "x" }) });
   assert.deepEqual([failed.status, failed.error?.code], [503, "forms_unavailable"]);
@@ -323,7 +328,34 @@ test("site administrators edit form settings with a version check, and nobody el
   assert.doesNotMatch(JSON.stringify(await call(workspaces, site, { actor: P.hannah })), /owner@example\.test|"forms":\{/);
   assert.deepEqual((await agencyCall(site, "usage", P.hannah)).data, { records: 4, bytes: 900, submissions: 8000 });
   assert.equal((await agencyCall(site, "features", P.hannah, { features: ["forms", "analytics"] })).status, 200);
-  for (const feature of ["commerce", "auth"]) assert.equal((await agencyCall(site, "features", P.hannah, { features: [feature] })).status, 503);
+  for (const feature of ["commerce", "auth"]) assert.equal((await agencyCall(site, "features", P.hannah, { features: ["forms", "analytics", feature] })).status, 503);
   // This database can't install a shop, so the saved features stay as they were.
   assert.deepEqual((await agencyCall<{ features: string[] }>(site, "features", P.hannah)).data?.features, ["forms", "analytics"]);
+});
+
+test("a form with messages is neither deleted nor switched off with the feature", async (t) => {
+  const options: Options = { seen: "custom-trade" };
+  const { site } = fixture(t, options);
+  const trade = { id: "custom-trade", label: "Trade account", fields: [] };
+  const visit = { id: "custom-visit", label: "Visit", fields: [] };
+  const save = (expectedVersion: number, definitions: object[]) =>
+    agencyCall<SiteFormSettings>(site, "forms", P.hannah, { expectedVersion, definitions });
+  const features = (list: string[] | null) => agencyCall<SiteFeatureSettings>(site, "features", P.hannah, { features: list });
+  const refusal = ({ status, error }: Reply<unknown>) => [status, error?.code, error?.message];
+  assert.equal((await save(0, [trade, visit])).status, 200);
+  assert.deepEqual(refusal(await save(1, [visit])),
+    [409, "form_in_use", "“Trade account” still has messages. Delete them first."]);
+  assert.equal((await save(1, [{ ...trade, enabled: false }, visit])).status, 200, "turning it off keeps its messages");
+  assert.equal((await save(2, [{ ...trade, enabled: false }])).status, 200, "a form without messages is deleted");
+
+  // Two forms: one with a definition and messages, one with messages only.
+  options.seen = "custom-old";
+  assert.deepEqual((await agencyCall<SiteFeatureSettings>(site, "features", P.hannah)).data?.inUse, { forms: 2 });
+  for (const list of [[], null]) {
+    assert.deepEqual(refusal(await features(list)),
+      [409, "capability_in_use", "This site still has 2 forms. Remove them before you switch this off."]);
+  }
+  assert.deepEqual((await agencyCall<SiteFeatureSettings>(site, "features", P.hannah)).data?.features, ["forms"]);
+  // Only people who can switch features see what they hold.
+  assert.deepEqual((await agencyCall<SiteFeatureSettings>(site, "features", P.daniel)).data?.inUse, {});
 });

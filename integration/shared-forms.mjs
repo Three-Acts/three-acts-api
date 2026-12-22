@@ -133,6 +133,17 @@ try {
   assert.ok((await call("POST", "/forms/submit", { body: { form: open.form, email: "a@example.test", fields: {} }, status: 400 })).details["fields.note"]);
   await call("POST", "/forms/submit", { body: { form: open.form, email: "a@example.test", fields: { note: "Hello" } }, status: 201 });
 
+  // The form holds messages, so neither it nor the feature goes before they do.
+  const { version, definitions } = await call("GET", settings("journal") + "/forms", { token: admin });
+  const deleteForm = status => call("PATCH", settings("journal") + "/forms", { token: admin, status,
+    body: { expectedVersion: version, definitions: definitions.filter(({ id }) => id !== open.form) } });
+  assert.deepEqual((({ code, message }) => [code, message])(await deleteForm(409)), ["form_in_use", "“Trade” still has messages. Delete them first."]);
+  assert.equal((await call("GET", settings("journal") + "/features", { token: admin })).inUse.forms, 1);
+  assert.equal((await call("PATCH", settings("journal") + "/features", { token: admin, body: { features: [] }, status: 409 })).code, "capability_in_use");
+  for (const { id } of (await call("GET", inbox, { token: admin })).records) await call("DELETE", `${inbox}/${id}`, { token: admin });
+  assert.deepEqual((await deleteForm(200)).definitions, []);
+  assert.deepEqual((await call("GET", settings("journal") + "/features", { token: admin })).inUse, {});
+
   // An installation without 005 keeps the CMS open and says what is missing.
   query("alter function public.source_forms(text,text,text,text,text,jsonb) rename to source_forms_off; alter function public.source_form_submit(text,text,jsonb) rename to source_form_submit_off;");
   assert.equal((await call("POST", "/forms/submit", { body: { ...open, form: "custom-other" }, status: 503 })).code, "forms_not_installed");

@@ -12,8 +12,20 @@ export type SiteFeaturesResponse = {
   managesShopAccounts?: boolean;
   managesAnalytics?: boolean;
 };
-/** `available` lists what this website can turn on. Older API versions leave it out. */
-export type SiteFeatureSettings = { features: SiteFeature[]; override: SiteFeature[] | null; available?: SiteFeature[] };
+/**
+ * What a switched-on feature holds: forms with a definition or messages,
+ * products, customers, and 1 when an analytics provider is set. Zero is left
+ * out. A feature in use can't be switched off.
+ */
+export type FeatureUse = { forms?: number; commerce?: number; auth?: number; analytics?: number };
+/**
+ * `available` lists what this website can turn on, and `defaults` which of
+ * those it gets without a choice of its own. `defaults` is left out when the
+ * server's configuration can't be read. Older API versions leave out both, and `inUse` too.
+ */
+export type SiteFeatureSettings = {
+  features: SiteFeature[]; override: SiteFeature[] | null; available?: SiteFeature[]; defaults?: SiteFeature[]; inUse?: FeatureUse;
+};
 export type UpdateSiteFeaturesRequest = { features: SiteFeature[] | null };
 
 /** For administrators only: it names the customer and the order. Leaves out provider session data. */

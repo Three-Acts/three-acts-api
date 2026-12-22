@@ -56,11 +56,12 @@ import { ApiError, ok, readJsonBody } from "../http.js";
 import { writeInitialSiteSettings } from "../cms/initial-settings.js";
 import { getBlobStore } from "../cms/resolve-store.js";
 import { projectSharing, projectSharingConfigured, requireUnboundContentSite } from "../cms/project-content.js";
-import { availableSiteFeatures, inheritedSiteFeatures } from "../features.js";
+import { availableSiteFeatures, defaultSiteFeatures, inheritedSiteFeatures } from "../features.js";
 import { allSites, requireSettledShop, settledShops } from "../finance/lifecycle.js";
 import { requireUnboundShopSite } from "../shop/project-binding.js";
 import { agencyEnabled, sharedCms } from "../workspaces.js";
 import { EmailDeliveryError, sendInvitationEmail } from "./mailer.js";
+import { readFeatureUse } from "./feature-use.js";
 import { copyShopFeatures, saveSiteFeatures } from "./site-features.js";
 import { cmsOrigin, invitationUrl, mutateAgency, queryAgency, requireAgencyPerson, requireSchemaGuard, touchPerson } from "./service.js";
 
@@ -344,7 +345,11 @@ route("PATCH", "workspaces/:key/sites/:siteSlug/project", async (context) => {
 route("GET", "workspaces/:key/sites/:siteSlug/features", async ({ doc, person, params }) => {
   const { key, siteSlug } = params;
   const settings = queryAgency(doc, siteFeatureSettings, person.id, { key, siteSlug, inherited: () => inheritedSiteFeatures(key, siteSlug) });
-  return { ...settings, available: availableSiteFeatures() };
+  const workspace = doc.workspaces.find((candidate) => candidate.key === key)!;
+  const { manageSites } = workspaceCapabilities(doc, person.id, workspace);
+  // Only the people who can switch a feature off need to know what it holds.
+  const inUse = manageSites ? await readFeatureUse(person, { key, siteSlug }, settings.features) : {};
+  return { ...settings, available: availableSiteFeatures(), ...defaultSiteFeatures(key, siteSlug), inUse };
 });
 route("PATCH", "workspaces/:key/sites/:siteSlug/features", async (context) => {
   const { key, siteSlug } = context.params;
