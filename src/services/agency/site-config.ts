@@ -10,6 +10,7 @@ import { hostedProviders } from "../finance/registry.js";
 import { siteDatabaseConfigured, unsettledPayments, type Unsettled } from "../finance/unsettled.js";
 import { sealSecret, secretsEnabled } from "../site-secrets.js";
 import { parseShopPricing, readShopPricing } from "../shop/pricing-settings.js";
+import { storedCredential } from "../site-settings.js";
 import { isHosted, siteEnv, withWorkspace } from "../workspaces.js";
 import { mutateAgency, queryAgency } from "./service.js";
 
@@ -185,6 +186,23 @@ function paymentRisk(key: string, before: Configured, after: Configured, replace
   return { settled, providers };
 }
 
+/** One account's credentials are stored together or not at all, and removing them must not switch to another account. */
+function checkStoredTogether(key: string, before: Configured, after: Configured) {
+  for (const id of hostedProviders.ids) {
+    const { credentialKeys, catalog } = hostedProviders.get(id)!;
+    const label = catalog?.label ?? id;
+    const storedIn = ({ config }: Configured) => credentialKeys.filter((name) => storedCredential(config, name) === "stored");
+    const count = storedIn(after).length;
+    if (count && count < credentialKeys.length) {
+      throw invalid("secrets", `Save every ${label} credential together. Any credential left out would be missing at checkout.`);
+    }
+    if (!count && storedIn(before).length && credentialKeys.some((name) => siteEnv(key, { slug: after.slug }, name))) {
+      throw conflict("credentials_in_environment",
+        `Remove this site’s ${label} credentials from the API environment first. Otherwise payments would switch to that account.`);
+    }
+  }
+}
+
 /** With every credential present, refuse a combination that checkout would refuse later. */
 function checkCredentials(key: string, site: Configured) {
   const payments = site.config?.payments;
@@ -246,6 +264,7 @@ const editSiteConfig: Command<Edit, { risk?: Risk; testPayments: boolean; view: 
   const after = { slug: site.slug, config: next };
   const supplied = Object.entries(body.secrets ?? {}).filter(([, value]) => value !== null).map(([name]) => name);
   const risk = paymentRisk(key, site, after, body.confirmCompromised === true ? new Set(supplied) : undefined);
+  if (body.secrets !== undefined) checkStoredTogether(key, site, after);
   if (body.payments !== undefined || body.secrets !== undefined) checkCredentials(key, after);
   const testPayments = Boolean(body.payments) && next.payments?.mode === "test";
   if (risk.settled) requirePaymentsPaused(previous, Date.parse(context.now));

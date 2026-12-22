@@ -85,7 +85,7 @@ test("stored settings answer before the environment, one whole section at a time
   assert.equal(read(config, "PAYMENT_REFUNDS"), undefined);
   assert.equal(read(config, "EMAIL_REPLY_TO"), undefined);
   assert.equal(read(config, NAME), VALUE);
-  assert.equal(read(config, "STRIPE_WEBHOOK_SECRET"), "whsec_environment");
+  assert.equal(read(config, "STRIPE_WEBHOOK_SECRET"), undefined);
   assert.equal(read(config, "PAYMENT_RETURN_ORIGIN"), "https://shop.example.test");
   assert.equal(read(config, "constructor"), undefined);
   // An unreadable credential never falls back to another account in the environment.
