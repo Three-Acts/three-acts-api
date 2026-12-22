@@ -10,6 +10,7 @@ import { hostedProviders } from "../finance/registry.js";
 import { siteDatabaseConfigured, unsettledPayments, type Unsettled } from "../finance/unsettled.js";
 import { sealSecret, secretsEnabled } from "../site-secrets.js";
 import { parseShopPricing, readShopPricing } from "../shop/pricing-settings.js";
+import { storedCredential } from "../site-settings.js";
 import { isHosted, siteEnv, withWorkspace } from "../workspaces.js";
 import { mutateAgency, queryAgency } from "./service.js";
 
@@ -20,7 +21,13 @@ type Body = Record<string, unknown>;
 export type SiteConfigView = {
   version: number;
   shop: ShopPricing | null;
-  source: { shop: Source; payments?: Source; email?: Source };
+  source: {
+    shop: Source;
+    payments?: Source;
+    email?: Source;
+    /** Where each supported credential comes from, by name. */
+    credentials?: Record<string, Source>;
+  };
   /** The rest is for agency admins only. */
   payments?: SitePayments | null;
   email?: SiteEmail | null;
@@ -61,6 +68,11 @@ function environmentPayments(read: (name: string) => string | undefined): SitePa
   };
 }
 
+/** The site's own email key, or the agency's. Payment credentials are never the agency's. */
+function environmentCredential(read: (name: string) => string | undefined, name: string): string | undefined {
+  return name === "RESEND_API_KEY" ? process.env.EMAIL_PROVIDER?.trim() && process.env[name]?.trim() : read(name);
+}
+
 /** Environment values are shown for sections that aren't stored. Secret values are never read here. */
 function view(key: string, site: Site, agencyAdmin: boolean): SiteConfigView {
   const config = site.config;
@@ -80,7 +92,11 @@ function view(key: string, site: Site, agencyAdmin: boolean): SiteConfigView {
     source: {
       shop: shopSource,
       payments: sourceOf(config?.payments, read("PAYMENT_PROVIDER")),
-      email: sourceOf(config?.email, from)
+      email: sourceOf(config?.email, from),
+      credentials: Object.fromEntries(secretNames().map((name) => {
+        const stored = storedCredential(config, name);
+        return [name, sourceOf(stored === "stored", !stored && environmentCredential(read, name))];
+      }))
     },
     providers: hostedProviders.catalog,
     encryption: secretsEnabled()
@@ -163,7 +179,8 @@ function effective(key: string, site: Configured, name: string): string | undefi
   }
 }
 
-function paymentRisk(key: string, before: Configured, after: Configured, emergency: boolean): Risk {
+/** `replaced` holds the credentials an emergency replacement supplies. Nothing else may change in one. */
+function paymentRisk(key: string, before: Configured, after: Configured, replaced?: ReadonlySet<string>): Risk {
   const changed = (name: string) => {
     const value = effective(key, before, name);
     return value !== undefined && value !== effective(key, after, name);
@@ -176,12 +193,33 @@ function paymentRisk(key: string, before: Configured, after: Configured, emergen
     const credentials = hostedProviders.get(id)!.credentialKeys.filter(changed);
     const switched = id === active && (changed("PAYMENT_PROVIDER") || mode(before) !== mode(after));
     if (!switched && !credentials.length) continue;
-    if (emergency && !switched && credentials.every((name) => effective(key, after, name) !== undefined)) continue;
-    if (emergency) throw invalid("confirmCompromised", "An emergency replacement can only change credentials. Keep the provider and mode, and supply a new value.");
+    if (replaced && !switched && credentials.every((name) => replaced.has(name))) continue;
+    if (replaced) throw invalid("confirmCompromised", "An emergency replacement can only change credentials. Keep the provider and mode, and supply a new value for each one.");
     if (id === active) settled = true;
     else providers.push(id);
   }
   return { settled, providers };
+}
+
+/** One account's credentials are stored together or not at all, and removing them must not switch to another account. */
+function checkStoredTogether(key: string, before: Configured, after: Configured) {
+  for (const id of hostedProviders.ids) {
+    const { credentialKeys, catalog } = hostedProviders.get(id)!;
+    const label = catalog?.label ?? id;
+    const storedIn = ({ config }: Configured) => credentialKeys.filter((name) => storedCredential(config, name) === "stored");
+    const count = storedIn(after).length;
+    if (count && count < credentialKeys.length) {
+      throw invalid("secrets", `Save every ${label} credential together. Any credential left out would be missing at checkout.`);
+    }
+    if (!count && storedIn(before).length && credentialKeys.some((name) => siteEnv(key, { slug: after.slug }, name))) {
+      throw conflict("credentials_in_environment",
+        `Remove this site’s ${label} credentials from the API environment first. Otherwise payments would switch to that account.`);
+    }
+  }
+  if (after.config?.email && before.config?.secrets?.RESEND_API_KEY && !after.config.secrets?.RESEND_API_KEY) {
+    throw conflict("email_sender_active",
+      "Clear this site’s email sender before removing its key, or save a new key. Otherwise its email would go out through the agency’s account.");
+  }
 }
 
 /** With every credential present, refuse a combination that checkout would refuse later. */
@@ -243,8 +281,10 @@ const editSiteConfig: Command<Edit, { risk?: Risk; testPayments: boolean; view: 
   }
 
   const after = { slug: site.slug, config: next };
+  const supplied = Object.entries(body.secrets ?? {}).filter(([, value]) => value !== null).map(([name]) => name);
+  const risk = paymentRisk(key, site, after, body.confirmCompromised === true ? new Set(supplied) : undefined);
+  if (body.secrets !== undefined) checkStoredTogether(key, site, after);
   if (body.payments !== undefined || body.secrets !== undefined) checkCredentials(key, after);
-  const risk = paymentRisk(key, site, after, body.confirmCompromised === true);
   const testPayments = Boolean(body.payments) && next.payments?.mode === "test";
   if (risk.settled) requirePaymentsPaused(previous, Date.parse(context.now));
   if (risk.settled || risk.providers.length) {

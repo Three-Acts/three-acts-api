@@ -8,6 +8,8 @@ import agency from "../../routes/cms/agency/[...path].js";
 import { sendEmail, sendSiteEmail } from "../email.js";
 import { publicPaymentOptions } from "../finance/checkout.js";
 import { admitNewCheckout } from "../finance/admission.js";
+import { credentialGroup } from "../finance/credentials.js";
+import { hostedProviders } from "../finance/registry.js";
 import type { ApiResponse } from "../http.js";
 import { quote } from "../shop/checkout.js";
 import { currentSite, withWorkspace, workspaceEnv } from "../workspaces.js";
@@ -118,6 +120,12 @@ async function paused() {
   data(await patch({ payments: { ...payments, paused: true } }));
   mock.timers.tick(60_000);
 }
+function useEnvironmentStripe() {
+  Object.assign(process.env, {
+    [PREFIX + "PAYMENT_PROVIDER"]: "stripe", [PREFIX + "STRIPE_SECRET_KEY"]: "sk_test_plaintext_environment",
+    [PREFIX + "STRIPE_WEBHOOK_SECRET"]: "whsec_plaintext_environment"
+  });
+}
 function hosted() {
   Object.assign(process.env, { NODE_ENV: "production", VERCEL: "1", VERCEL_ENV: "production" });
 }
@@ -140,10 +148,13 @@ test("site admins edit commerce, only agency admins see or change the rest, and 
   assert.deepEqual(Object.keys(await read(siteAdmin)).sort(), ["shop", "source", "version"]);
 });
 
+const from = (key: string, webhook: string, email: string) =>
+  ({ STRIPE_SECRET_KEY: key, STRIPE_WEBHOOK_SECRET: webhook, RESEND_API_KEY: email });
+
 test("a full read lists providers, sources and which credentials are set", async () => {
   assert.deepEqual(await read(), {
     version: 0, shop: null, payments: null, email: null, secrets: {},
-    source: { shop: "none", payments: "none", email: "none" }, encryption: true,
+    source: { shop: "none", payments: "none", email: "none", credentials: from("none", "none", "none") }, encryption: true,
     providers: [{
       id: "stripe", label: "Stripe",
       credentials: [{ name: "STRIPE_SECRET_KEY", label: "Secret key" }, { name: "STRIPE_WEBHOOK_SECRET", label: "Webhook signing secret" }],
@@ -152,17 +163,21 @@ test("a full read lists providers, sources and which credentials are set", async
   });
   Object.assign(process.env, {
     [PREFIX + "SHOP_PRICING"]: JSON.stringify(shop), [PREFIX + "PAYMENT_PROVIDER"]: "stripe",
-    [PREFIX + "STRIPE_SECRET_KEY"]: "sk_test_plaintext_environment", EMAIL_PROVIDER: "resend", EMAIL_FROM: "agency@example.test"
+    [PREFIX + "STRIPE_SECRET_KEY"]: "sk_test_plaintext_environment", EMAIL_PROVIDER: "resend", EMAIL_FROM: "agency@example.test", RESEND_API_KEY: "re_plaintext_agency"
   });
   const fromEnvironment = await read();
-  assert.deepEqual(fromEnvironment.source, { shop: "environment", payments: "environment", email: "environment" });
+  assert.deepEqual(fromEnvironment.source, {
+    shop: "environment", payments: "environment", email: "environment", credentials: from("environment", "none", "environment")
+  });
   assert.deepEqual(fromEnvironment.payments, payments);
   assert.deepEqual(fromEnvironment.secrets, {});
   data(await patch({ email: { from: "Cedar House <Shop@Example.test>", replyTo: "help@example.test" }, secrets: { RESEND_API_KEY: "re_plaintext" } }));
   const result = await read();
   assert.deepEqual(result.email, { from: "Cedar House <shop@example.test>", replyTo: "help@example.test" });
   assert.deepEqual(result.secrets, { RESEND_API_KEY: { set: true, updatedAt: new Date(START).toISOString() } });
-  assert.deepEqual(result.source, { shop: "environment", payments: "environment", email: "stored" });
+  assert.deepEqual(result.source, {
+    shop: "environment", payments: "environment", email: "stored", credentials: from("environment", "none", "stored")
+  });
   assert.equal(data(await patch({ email: null })).source.email, "environment");
 });
 
@@ -208,7 +223,7 @@ test("payments change only after a pause with nothing open", async () => {
   await setUp();
   const change = { secrets: { STRIPE_SECRET_KEY: "sk_test_plaintext_two" } };
   const clear = { payments: null };
-  for (const body of [change, clear, { secrets: { STRIPE_WEBHOOK_SECRET: null } }]) refused(await patch(body), 409, "payments_active");
+  for (const body of [change, clear, { secrets: { STRIPE_SECRET_KEY: null, STRIPE_WEBHOOK_SECRET: null } }]) refused(await patch(body), 409, "payments_active");
   // The same value, methods, refunds and email are not account changes.
   data(await patch({ secrets: { STRIPE_SECRET_KEY: secrets.STRIPE_SECRET_KEY }, payments: { ...payments, refunds: true }, email: { from: "shop@example.test" } }));
 
@@ -236,14 +251,52 @@ test("a shop whose payment tables were never installed has no open payments", as
 });
 
 test("a shop configured in the environment follows the same pause rule", async () => {
-  Object.assign(process.env, {
-    [PREFIX + "PAYMENT_PROVIDER"]: "stripe", [PREFIX + "STRIPE_SECRET_KEY"]: secrets.STRIPE_SECRET_KEY,
-    [PREFIX + "STRIPE_WEBHOOK_SECRET"]: secrets.STRIPE_WEBHOOK_SECRET
-  });
-  refused(await patch({ secrets: { STRIPE_SECRET_KEY: "sk_test_plaintext_two" } }), 409, "payments_active");
+  useEnvironmentStripe();
+  refused(await patch({ secrets }), 409, "payments_active");
+  const view = data(await patch({ payments: { ...payments, paused: true } }));
+  assert.deepEqual(view.source.credentials, from("environment", "environment", "none"));
+  assert.equal((await onSite(() => publicPaymentOptions()))?.provider, "stripe");
+  refused(await patch({ secrets }), 409, "payments_pausing");
+  mock.timers.tick(60_000);
+  attempts = [open("one")];
+  refused(await patch({ secrets }), 409, "payments_unsettled");
+  attempts = [];
+  assert.deepEqual(data(await patch({ secrets })).source.credentials, from("stored", "stored", "none"));
+  assert.equal(await onSite(() => workspaceEnv("STRIPE_SECRET_KEY")), secrets.STRIPE_SECRET_KEY);
+});
+
+test("one provider's credentials are stored together and never completed or replaced from the environment", async () => {
+  useEnvironmentStripe();
   data(await patch({ payments: { ...payments, paused: true } }));
   mock.timers.tick(60_000);
-  data(await patch({ secrets: { STRIPE_SECRET_KEY: "sk_test_plaintext_two" } }));
+  for (const [name, value] of Object.entries(secrets)) refused(await patch({ secrets: { [name]: value } }), 422, "invalid", /every Stripe credential/);
+  data(await patch({ secrets }));
+  refused(await patch({ secrets: { STRIPE_WEBHOOK_SECRET: null } }), 422, "invalid", /every Stripe credential/);
+  const none = { STRIPE_SECRET_KEY: null, STRIPE_WEBHOOK_SECRET: null };
+  refused(await patch({ secrets: none }), 409, "credentials_in_environment", /environment first/);
+  refused(await patch({ secrets: none, payments: null }), 409, "credentials_in_environment");
+  delete process.env[PREFIX + "STRIPE_SECRET_KEY"];
+  refused(await patch({ secrets: none }), 409, "credentials_in_environment");
+  delete process.env[PREFIX + "STRIPE_WEBHOOK_SECRET"];
+  assert.deepEqual(data(await patch({ secrets: none })).source.credentials, from("none", "none", "none"));
+});
+
+test("an emergency never moves payments to the environment's account", async () => {
+  await setUp();
+  useEnvironmentStripe();
+  attempts = [open("one")];
+  for (const change of [
+    { STRIPE_SECRET_KEY: null }, { STRIPE_SECRET_KEY: null, STRIPE_WEBHOOK_SECRET: null },
+    { STRIPE_SECRET_KEY: "sk_test_plaintext_two", STRIPE_WEBHOOK_SECRET: null }
+  ]) refused(await patch({ confirmCompromised: true, secrets: change }), 422, "invalid", /emergency/i);
+  assert.equal(await onSite(() => workspaceEnv("STRIPE_SECRET_KEY")), secrets.STRIPE_SECRET_KEY);
+});
+
+test("every hosted provider's credentials are grouped", () => {
+  for (const id of hostedProviders.ids) {
+    const { credentialKeys } = hostedProviders.get(id)!;
+    for (const name of credentialKeys) assert.deepEqual(credentialGroup(name), credentialKeys);
+  }
 });
 
 test("a compromised credential can be replaced at once and returns the open payments to check", async () => {
@@ -334,15 +387,22 @@ test("site email uses the site's sender and key first while agency email never d
   assert.equal(await onSite(() => sendEmail(message)), "unconfigured");
   Object.assign(process.env, { EMAIL_PROVIDER: "resend", RESEND_API_KEY: "re_agency", EMAIL_FROM: "agency@example.test" });
   await onSite(() => sendEmail(message));
-  data(await patch({ secrets: { RESEND_API_KEY: null } }));
+  // Removing only the key would move the saved sender to the agency's account.
+  refused(await patch({ secrets: { RESEND_API_KEY: null } }), 409, "email_sender_active");
+  const copy = configWithoutSecrets((await stored())!);
+  assert.equal("email" in copy, false);
+  data(await patch({ email: null, secrets: { RESEND_API_KEY: null } }));
   await send();
-  data(await patch({ email: null }));
+  // Saving a sender without a key is the explicit choice to use the agency's account.
+  const shared = data(await patch({ email: { from: "shop@example.test", replyTo: "help@example.test" } }));
+  assert.equal(shared.source.credentials?.RESEND_API_KEY, "environment");
+  assert.ok(configWithoutSecrets((await stored())!).email);
   await send();
   assert.deepEqual(sent, [
     { key: "Bearer re_plaintext_site", from: "shop@example.test", replyTo: "help@example.test" },
     { key: "Bearer re_agency", from: "agency@example.test", replyTo: undefined },
-    { key: "Bearer re_agency", from: "shop@example.test", replyTo: "help@example.test" },
-    { key: "Bearer re_agency", from: "agency@example.test", replyTo: undefined }
+    { key: "Bearer re_agency", from: "agency@example.test", replyTo: undefined },
+    { key: "Bearer re_agency", from: "shop@example.test", replyTo: "help@example.test" }
   ]);
   assert.ok(await onSite(() => currentSite()));
 });

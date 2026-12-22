@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { ApiError } from "../http.js";
+import { paymentCredentials } from "./credentials.js";
 import type { HostedPaymentProvider, HostedProviderRegistration, HostedSession, HostedSessionRequest, VerifiedEvent } from "./provider.js";
 
 type StripeOptions = {
@@ -19,7 +20,7 @@ function acceptsAmount(currency: string, amountMinor: number): boolean {
 
 export const stripeRegistration: HostedProviderRegistration = {
   id: "stripe",
-  credentialKeys: ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"],
+  credentialKeys: paymentCredentials.stripe,
   catalog: {
     label: "Stripe",
     credentials: [
