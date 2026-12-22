@@ -186,7 +186,9 @@ class SharedStore implements CmsDataStore {
     return this.edit(c, engine => engine.markSubmissionRead(id));
   }
   insertRecords(c: CmsCollection, rows: NewRecordRow[]) {
-    return this.edit(c, engine => engine.insert(rows));
+    // A row that starts live changes what the website serves, so it needs its own revision and checkpoint.
+    const live = hasPublishWorkflow(c) && rows.some(row => row.publishStatus === "published");
+    return this.mutate(state => this.engine(state, c).insert(rows), live).then(({ result }) => result);
   }
   updateRecord(c: CmsCollection, record: CmsRecord, expected?: string, options?: UpdateRecordOptions) {
     return this.mutate(state => {

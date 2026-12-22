@@ -48,6 +48,7 @@ import {
   type Workspace
 } from "../../domains/agency/index.js";
 import { ApiError, ok, readJsonBody } from "../http.js";
+import { writeInitialSiteSettings } from "../cms/initial-settings.js";
 import { getBlobStore } from "../cms/resolve-store.js";
 import { projectSharing, projectSharingConfigured, requireUnboundContentSite } from "../cms/project-content.js";
 import { inheritedSiteFeatures } from "../features.js";
@@ -285,13 +286,14 @@ route("DELETE", "workspaces/:key/projects/:projectKey", async (context) => {
 });
 route("POST", "workspaces/:key/sites", async (context) => {
   if (managedSites()) return workspaceDetailView(await provision(context), context.person.id, context.params.key);
-  const { doc } = await run(context, createSite, {
+  const { doc, result } = await run(context, createSite, {
     key: context.params.key,
     name: context.body.name,
     slug: context.body.slug,
     siteUrl: context.body.siteUrl,
     projectKey: context.body.projectKey
   });
+  await writeInitialSiteSettings(context.params.key, result.slug, context.person.id);
   return workspaceDetailView(doc, context.person.id, context.params.key);
 });
 route("GET", "workspaces/:key/sites/:siteSlug/schema", async ({ doc, person, params }) => {

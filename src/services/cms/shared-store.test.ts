@@ -172,3 +172,16 @@ test("shared selection leaves other queued items intact and exposes only approve
     assert.equal((await store.getRecord(collection(), queued.id))?.publishStatus, "published");
   });
 });
+
+test("a record inserted as published is live at once under a new revision", async t => {
+  const { run, records } = fixture(t);
+  await run(async store => {
+    const c = collection();
+    await store.insertRecords(c, [{ publishStatus: "not_published", values: { slug: "draft", title: "Draft" } }]);
+    assert.equal((await store.images()).revision, "initial");
+    await store.insertRecords(c, [{ id: "fixed", publishStatus: "published", values: { slug: "live", title: "Live" } }]);
+    assert.match((await store.images()).revision, /^published-/);
+    assert.deepEqual((await store.listLiveRecords(c, {})).records.map(row => row.values.title), ["Live"]);
+  });
+  assert.deepEqual(records[custom].find(row => row.id === "fixed")?.liveValues, { slug: "live", title: "Live" });
+});
