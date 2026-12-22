@@ -244,13 +244,9 @@ test("answers reach current readers only, and everyone else gets a notice", asyn
   assert.doesNotMatch(to(P.daniel.email).text, /Third/);
 });
 
-test("a full website and a missing migration refuse clearly without hiding the CMS", async (t) => {
-  const options: Options = { rejectSubmit: "PT413" };
+test("a missing migration refuses clearly without hiding the CMS", async (t) => {
+  const options: Options = { rejectSubmit: "PGRST202" };
   const { site } = fixture(t, options);
-  const full = await call(submit, site, { body: open({ note: "x" }) });
-  assert.deepEqual([full.status, full.error?.code], [503, "submissions_full"]);
-  assert.match(full.error!.message, /10,000/);
-  options.rejectSubmit = "PGRST202";
   assert.equal((await call(submit, site, { body: open({ note: "x" }), key: randomUUID() })).error?.code, "forms_not_installed");
   const list = await call<CmsCollectionSummary[]>(collections, site, { actor: P.hannah });
   assert.equal(list.status, 200);
@@ -325,8 +321,7 @@ test("site administrators edit form settings with a version check, and nobody el
 
   assert.deepEqual((await agencyCall<SiteFormSettings>(sibling, "forms", P.hannah)).data?.version, 0);
   assert.doesNotMatch(JSON.stringify(await call(workspaces, site, { actor: P.hannah })), /owner@example\.test|"forms":\{/);
-  assert.deepEqual((await agencyCall(site, "usage", P.hannah)).data,
-    { records: 4, maxRecords: 3000, bytes: 900, maxBytes: 8388608, submissions: 8000, maxSubmissions: 10000 });
+  assert.deepEqual((await agencyCall(site, "usage", P.hannah)).data, { records: 4, bytes: 900, submissions: 8000 });
   assert.equal((await agencyCall(site, "features", P.hannah, { features: ["forms", "analytics"] })).status, 200);
   for (const feature of ["commerce", "auth"]) assert.equal((await agencyCall(site, "features", P.hannah, { features: [feature] })).status, 503);
   // This database can't install a shop, so the saved features stay as they were.

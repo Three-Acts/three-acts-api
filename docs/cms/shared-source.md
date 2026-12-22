@@ -84,9 +84,11 @@ A website can post a custom form before anyone defines it in Source. Send `{"for
 | Submissions to forms with no definition | 10 per address and 100 per site in 10 minutes |
 | Form names with no definition | 32 per site. Later names are grouped as Other forms (`custom-other-forms`), and the name sent is kept in `originalForm`. |
 | Submissions that send email | 20 per site in 10 minutes. The rest are stored unread without an email. |
-| Stored submissions | 10,000 per site. Intake then returns `503 submissions_full`. Nothing is deleted automatically. |
+| Stored submissions | No limit. Nothing is deleted automatically. |
 
 Site administrators set up to five default addresses and up to five per form. A form with its own list uses only that list, and an empty list sends nothing. Each address is checked when the email is sent. Someone who can read submissions at that moment gets the answers and a link. Any other address gets a notice without answers. A site with no stored addresses still uses `FORM_INBOX`, which sends a link only.
+
+A form that still has messages can't be deleted (`409 form_in_use`). Delete its messages first.
 
 The [HTTP contract](../http-contract.md) lists the `/forms` and `/usage` routes.
 

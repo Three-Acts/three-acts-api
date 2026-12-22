@@ -123,7 +123,7 @@ try {
   const { seen } = await call("GET", settings("journal") + "/forms", { token: admin });
   assert.deepEqual(seen, [{ id: open.form, count: 1, lastAt: record.createdAt }]);
   const usage = await call("GET", settings("journal") + "/usage", { token: admin });
-  assert.deepEqual([usage.submissions, usage.maxSubmissions, usage.maxRecords, usage.maxBytes], [1, 10000, 3000, 8388608]);
+  assert.deepEqual([Object.keys(usage).sort(), usage.submissions], [["bytes", "records", "submissions"], 1]);
   await call("GET", settings("journal") + "/usage", { token: editor, status: 403 });
 
   // A definition added later applies to the same website code.

@@ -5,10 +5,10 @@ import {
 } from "../../domains/agency/index.js";
 import { getDataStore } from "../cms/resolve-store.js";
 import { getCollectionOrThrow } from "../cms/service.js";
+import { isShopCollection, siteCollectionRegistry } from "../cms/site-registry.js";
 import { siteFeatures } from "../features.js";
 import { editableFormDefinitions, isObject, parseSiteForms, type StoredFormDefinition } from "../forms/definitions.js";
-import { maxSharedSubmissions, seenSharedForms, sharedUsage, type SeenForm } from "../forms/shared-submissions.js";
-import { ApiError } from "../http.js";
+import { seenSharedForms, sharedUsage, type SeenForm } from "../forms/shared-submissions.js";
 import { currentSite, requestScope, sharedCms, withWorkspace, workspaceEnv } from "../workspaces.js";
 import { mutateAgency, queryAgency } from "./service.js";
 
@@ -25,9 +25,8 @@ export type SiteFormSettings = {
   seen: SeenForm[];
 };
 
-export type SiteUsage = {
-  records: number; maxRecords: number; bytes: number; maxBytes: number; submissions: number; maxSubmissions: number;
-};
+/** Content items, their size as stored, and form messages. */
+export type SiteUsage = { records: number; bytes: number; submissions: number };
 
 const MAX_RECIPIENTS = 5;
 const MAX_RECIPIENT_FORMS = 64;
@@ -92,15 +91,15 @@ export const siteForms: Command<Target & { update?: Update }, SiteForms> = (doc,
 };
 
 /** Agency routes run outside a website. The database checks this person's access again. */
-async function inSite<T>(person: Person, { key, siteSlug }: Target, run: () => T | Promise<T>): Promise<T> {
+export async function inSite<T>(person: Pick<Person, "id" | "sessionVersion">, { key, siteSlug }: Target, run: () => T | Promise<T>): Promise<T> {
   return withWorkspace({ headers: { "x-workspace": key, "x-site": siteSlug } }, true, () => {
     requestScope().editor = { id: person.id, sessionVersion: person.sessionVersion };
     return run();
   });
 }
 
-async function seenForms(): Promise<SeenForm[]> {
-  if (!siteFeatures().includes("forms")) return [];
+/** Every form name with stored messages. */
+export async function storedForms(): Promise<SeenForm[]> {
   if (sharedCms()) return seenSharedForms();
   const forms = new Map<string, SeenForm>();
   const { records } = await getDataStore().listRecords(getCollectionOrThrow("form-submissions"), {});
@@ -112,6 +111,19 @@ async function seenForms(): Promise<SeenForm[]> {
     forms.set(id, entry);
   }
   return [...forms.values()].sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt));
+}
+
+async function seenForms(): Promise<SeenForm[]> {
+  return siteFeatures().includes("forms") ? storedForms() : [];
+}
+
+/** Messages need their form's definition to stay readable, so they are deleted first. */
+async function requireNoMessages(kept: StoredFormDefinition[]): Promise<void> {
+  const removed = editableFormDefinitions().filter(({ id }) => !kept.some((form) => form.id === id));
+  if (!removed.length) return;
+  const stored = await storedForms();
+  const used = removed.find(({ id }) => stored.some((form) => form.id === id));
+  if (used) throw conflict("form_in_use", `“${used.label}” still has messages. Delete them first.`, "definitions");
 }
 
 function settings(seen: SeenForm[]): SiteFormSettings {
@@ -131,18 +143,33 @@ export async function readSiteForms(doc: AgencyDocument, person: Person, target:
 }
 
 export async function saveSiteForms(doc: AgencyDocument, person: Person, target: Target, body: Record<string, unknown>): Promise<SiteFormSettings> {
-  queryAgency(doc, siteForms, person.id, target);
-  // Fail before the write when the inbox can't be read, so an error never hides a saved change.
-  const seen = await inSite(person, target, seenForms);
   const { expectedVersion, definitions, recipients } = body;
-  await mutateAgency(siteForms, person.id, { ...target, update: { expectedVersion, definitions, recipients } });
+  const update = { expectedVersion, definitions, recipients };
+  queryAgency(doc, siteForms, person.id, { ...target, update });
+  // Fail before the write when the inbox can't be read, so an error never hides a saved change.
+  const seen = await inSite(person, target, async () => {
+    if (definitions !== undefined) await requireNoMessages(definitionsFrom(definitions));
+    return seenForms();
+  });
+  await mutateAgency(siteForms, person.id, { ...target, update });
   return inSite(person, target, () => settings(seen));
+}
+
+/** The same numbers for a site with its own database. Messages are counted, never loaded. */
+async function ownUsage(): Promise<SiteUsage> {
+  const store = getDataStore();
+  const content = siteCollectionRegistry().filter((collection) => !isShopCollection(collection) && collection.id !== "form-submissions");
+  let records = 0;
+  let bytes = Buffer.byteLength(JSON.stringify(await store.listFileDeletions()));
+  for (const collection of content) {
+    const page = await store.listRecords(collection, {});
+    records += page.total;
+    for (const record of page.records) bytes += Buffer.byteLength(JSON.stringify(record));
+  }
+  return { records, bytes, submissions: await store.countRecords(getCollectionOrThrow("form-submissions")) };
 }
 
 export async function readSiteUsage(doc: AgencyDocument, person: Person, target: Target): Promise<SiteUsage> {
   queryAgency(doc, siteForms, person.id, target);
-  if (!sharedCms()) throw new ApiError(404, "feature_disabled", "This website has its own database and no shared limits.");
-  const { records, bytes, submissions } = await inSite(person, target, sharedUsage);
-  // The record and size limits are enforced by source_cms.
-  return { records, maxRecords: 3000, bytes, maxBytes: 8 * 1024 * 1024, submissions, maxSubmissions: maxSharedSubmissions };
+  return inSite(person, target, sharedCms() ? sharedUsage : ownUsage);
 }

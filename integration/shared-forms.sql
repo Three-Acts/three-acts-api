@@ -1,4 +1,4 @@
--- Anonymous intake, private reads, caps and isolation, as the API's own role.
+-- Anonymous intake, private reads, totals and isolation, as the API's own role.
 do $$
 declare t text;
 begin
@@ -84,17 +84,17 @@ begin
   end if;
 end $$;
 reset role;
--- The cap refuses new entries, still answers a retry and removes nothing.
+-- A site keeps every entry. There is no number at which intake or an import stops.
 insert into source_private.form_submissions(workspace,site,id,payload)
-  select 'one','main','bulk' || n, pg_temp.entry('bulk' || n,'contact','r')->'record' from generate_series(1,9999) n;
+  select 'one','main','bulk' || n, pg_temp.entry('bulk' || n,'contact','r')->'record' from generate_series(1,10000) n;
 do $$
 begin
-  perform pg_temp.refused($q$select public.source_form_submit('one','main',pg_temp.entry('full','contact','r'))$q$,'PT413');
-  perform pg_temp.refused($q$select public.source_forms('one','main','owner',null,'import',jsonb_build_object('rows',jsonb_build_array(pg_temp.entry('full','contact','r')->'record')))$q$,'PT413');
-  if public.source_form_submit('one','main',pg_temp.entry('a','contact','r1'))<>'duplicate' or
-     public.source_form_submit('two','main',pg_temp.entry('full','contact','r'))<>'created' or
-     public.source_forms('one','main','owner',null,'count','{}')<>'10000' then
-    raise exception 'Cap changed stored submissions';
+  perform public.source_forms('one','main','owner',null,'import',jsonb_build_object('rows',jsonb_build_array(pg_temp.entry('imported','contact','r')->'record')));
+  if public.source_form_submit('one','main',pg_temp.entry('more','contact','r'))<>'created' or
+     public.source_form_submit('one','main',pg_temp.entry('a','contact','r1'))<>'duplicate' or
+     public.source_forms('one','main','owner',null,'count','{}')<>'10003' or
+     public.source_forms('one','main','owner',null,'usage','{}')->>'submissions'<>'10003' then
+    raise exception 'A long inbox lost submissions';
   end if;
 end $$;
 -- A site taken out of the directory stops receiving, and keeps its entries.
