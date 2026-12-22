@@ -64,7 +64,7 @@ Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolut
 
 Turn on the `forms` capability for the site. No Supabase keys or environment settings are needed per site. Submissions live in their own table, separate from the content snapshot. Visitors can only add a submission. Reading, exporting and deleting need a signed-in person whose access the database checks again.
 
-A website can post a custom form before anyone defines it in Source. Send `{"form":"custom-visit","email":"…","name":"…","fields":{…}}` without `revision`. Email and name are optional. Fields hold text, numbers, `true`, `false`, `null` or lists of those. Answers are kept as sent, except that `null` is stored as empty text. Labels come from the field names. Once a definition exists for the ID, its rules apply without a rebuild.
+A website can post a custom form before anyone defines it in Source. Send `{"form":"custom-visit","email":"…","name":"…","fields":{…}}` without `revision`. Email and name are optional. A form that sends them inside `fields` works too: a usable `email` and `name` also become the contact details. Fields hold text, numbers, `true`, `false`, `null` or lists of those. Answers are kept as sent, except that `null` is stored as empty text. Labels come from the field names. Once a definition exists for the ID, its rules apply without a rebuild.
 
 | Limit | Value |
 | --- | --- |

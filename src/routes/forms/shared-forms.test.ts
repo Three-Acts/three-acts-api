@@ -160,6 +160,19 @@ test("answers without a definition or an email are kept as sent, within their li
   assert.equal(rows.get(site)?.length, 2);
 });
 
+test("an open form can send the person's email and name among its answers", async (t) => {
+  const { site, rows } = fixture(t);
+  const contact = async (fields: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
+    assert.equal((await call(submit, site, { body: open(fields, extra) })).status, 201);
+    const { values } = rows.get(site)!.at(-1)!.record;
+    return [values.email, values.submittedBy, JSON.parse(String(values.customFields)).fields.length];
+  };
+  assert.deepEqual(await contact({ email: " buyer@example.test ", Name: "Naledi", guests: 2 }), ["buyer@example.test", "Naledi", 3]);
+  assert.deepEqual(await contact({ email: "other@example.test" }, { email: "a@example.test", name: "Ada" }), ["a@example.test", "Ada", 1]);
+  assert.deepEqual(await contact({ email: "call me", name: "two\nlines" }), ["", "Form respondent", 2]);
+  assert.deepEqual(await contact({ email: ["a@example.test"], name: 4 }), ["", "Form respondent", 2]);
+});
+
 test("a stored definition takes over from the open rules without a rebuild", async (t) => {
   const { site, rows, submitted } = fixture(t, { forms: { version: 1, definitions: [
     { id: "custom-visit", label: "Visit us", fields: [{ key: "day", label: "Day", type: "text", required: true }] },
