@@ -1,4 +1,4 @@
-import { hasPublishWorkflow } from "./columns.js";
+import { hasPublishWorkflow, isComputedField } from "./columns.js";
 import type { CmsCollection, CmsField, CmsRecord, CmsRecordValue, PublishStatus } from "./types.js";
 import { parseMultipleValue, parseObjectValue } from "./structured.js";
 import { defaultValueForField } from "./validation.js";
@@ -34,10 +34,14 @@ export function comparableFieldValue(field: CmsField, value: CmsRecordValue | un
   return Number.isNaN(time) ? value : time;
 }
 
-/** Whether an item holds what its live copy holds. A live value whose field has since been removed is not a change. */
+/**
+ * Whether an item holds what its live copy holds. A live value whose field has
+ * since been removed is not a change. Nor is a calculated value: it follows
+ * other fields, and one added since the last publish has no live value.
+ */
 function matchesLive(collection: CmsCollection, values: Record<string, CmsRecordValue>, live: Record<string, CmsRecordValue>): boolean {
   const known = new Set(collection.fields.map(({ key }) => key));
-  return collection.fields.every((field) => values[field.key] === live[field.key] ||
+  return collection.fields.every((field) => isComputedField(field) || values[field.key] === live[field.key] ||
     comparableFieldValue(field, values[field.key]) === comparableFieldValue(field, live[field.key])) &&
     Object.keys(values).every((key) => known.has(key) || (values[key] ?? "") === (live[key] ?? ""));
 }

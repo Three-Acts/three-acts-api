@@ -49,6 +49,12 @@ describe("resolveSavedStatus (the shared publish model)", () => {
     assert.equal(status(group("multiple"), [JSON.stringify(before)], [JSON.stringify(after), JSON.stringify({ ...after, id: "b" })]), "draft");
     assert.equal(status(group(), "not a group", "another text"), "draft");
   });
+  it("ignores a calculated value, which only follows the field it is worked out from", () => {
+    const status = (values: Record<string, CmsRecordValue>) =>
+      resolveSavedStatus(articles, { publishStatus: "draft", liveValues: live }, "draft", { ...live, readingTime: 1, ...values }).publishStatus;
+    assert.equal(status({}), "published");
+    assert.equal(status({ body: "Longer text", readingTime: 2 }), "draft");
+  });
   it("keeps queued records queued and clears the snapshot on unpublish", () => {
     assert.equal(resolveSavedStatus(articles, { publishStatus: "queued_to_publish", liveValues: live }, undefined, { ...live, title: "x" }).publishStatus, "queued_to_publish");
     assert.deepEqual(resolveSavedStatus(articles, { publishStatus: "published", liveValues: live }, "not_published", live), { publishStatus: "not_published", liveValues: null });
