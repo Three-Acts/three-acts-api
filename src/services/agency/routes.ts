@@ -331,8 +331,10 @@ route("POST", "workspaces/:key/sites/:siteSlug/schema/remove", async (context) =
 });
 route("GET", "workspaces/:key/sites/:siteSlug/config", async ({ doc, person, params }) =>
   queryAgency(doc, readSiteConfig, person.id, { key: params.key, siteSlug: params.siteSlug }));
-route("PATCH", "workspaces/:key/sites/:siteSlug/config", async ({ doc, person, params, body }) =>
-  updateSiteConfig(doc, person.id, { key: params.key, siteSlug: params.siteSlug }, body));
+route("PATCH", "workspaces/:key/sites/:siteSlug/config", async (context) => {
+  const { key, siteSlug } = context.params;
+  return (await run(context, updateSiteConfig, { key, siteSlug, body: context.body })).result;
+});
 route("PATCH", "workspaces/:key/sites/:siteSlug/project", async (context) => {
   const { doc } = await run(context, moveSite, {
     key: context.params.key,

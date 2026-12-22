@@ -26,7 +26,6 @@ import {
   type Workspace,
   type WorkspaceRole
 } from "./model.js";
-import { configWithoutSecrets } from "./site-config.js";
 import {
   emailDomain,
   normalizeDomains,
@@ -619,7 +618,7 @@ export type DuplicateSiteInput = {
   inherited?: () => SiteFeature[];
 };
 
-/** A new, empty site with the source's setup. Content, media, addresses and secrets stay with the source. */
+/** A new, empty site with the source's setup. Content, media and addresses stay with the source. */
 export const duplicateSite: Command<DuplicateSiteInput, Site> = (doc, context, input) => {
   const workspace = workspaceFor(doc, context, input.key);
   if (!isAgencyAdmin(doc, context.actorId)) throw forbidden("An agency administrator must duplicate a site.");
@@ -633,7 +632,7 @@ export const duplicateSite: Command<DuplicateSiteInput, Site> = (doc, context, i
   if (source.collections) copy.collections = structuredClone(source.collections);
   if (source.schemaVersion !== undefined) copy.schemaVersion = source.schemaVersion;
   if (source.forms !== undefined) copy.forms = structuredClone(source.forms);
-  if (source.config) copy.config = configWithoutSecrets(source.config);
+  if (source.config) copy.config = structuredClone(source.config);
   return copy;
 };
 

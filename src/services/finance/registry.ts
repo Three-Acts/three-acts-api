@@ -1,6 +1,6 @@
 import type { PaymentMethod } from "../../contracts/commerce/models.js";
 import { ApiError } from "../http.js";
-import { currentSite, isHosted, workspaceEnv } from "../workspaces.js";
+import { isHosted, workspaceEnv } from "../workspaces.js";
 import type { HostedPaymentProvider, HostedProviderRegistration } from "./provider.js";
 import { stripeRegistration } from "./stripe.js";
 
@@ -14,11 +14,7 @@ export function createProviderRegistry(entries: readonly HostedProviderRegistrat
     registrations.set(entry.id, entry);
   }
 
-  /** Hosted production runs test payments only when an agency admin saved that choice in Source. */
-  function demoAllowed(read: (key: string) => string | undefined): boolean {
-    return !isHosted() || process.env.VERCEL_ENV === "preview" ||
-      (read === workspaceEnv && currentSite()?.config?.payments?.mode === "test");
-  }
+  const demoAllowed = () => !isHosted() || process.env.VERCEL_ENV === "preview";
 
   return {
     ids: [...registrations.keys()],
@@ -34,7 +30,7 @@ export function createProviderRegistry(entries: readonly HostedProviderRegistrat
         throw new ApiError(503, "payment_mode_invalid", "This payment provider is available in test mode only.");
       }
       if (provider.id !== name || provider.mode !== mode ||
-          (provider.mode !== "live" && (mode !== "demo" || !demoAllowed(read)))) {
+          (provider.mode !== "live" && (mode !== "demo" || !demoAllowed()))) {
         throw new ApiError(503, "payment_mode_invalid", "Check the provider key and site payment mode.");
       }
       return provider;

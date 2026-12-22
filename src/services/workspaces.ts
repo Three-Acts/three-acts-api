@@ -4,7 +4,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { VercelRequest } from "@vercel/node";
 import { projectKeyForSite, type AgencyDocument, type ProjectView, type SiteConfig, type SiteForms } from "../domains/agency/index.js";
 import { ApiError } from "./http.js";
-import { storedSetting } from "./site-settings.js";
 
 export type Site = { collections?: unknown[]; slug: string; name: string; siteUrl?: string; previewImageUrl?: string; features?: SiteFeature[]; forms?: SiteForms; config?: SiteConfig; shop?: true };
 /**
@@ -226,8 +225,8 @@ export function buildCredential(identity: string, project: string) {
 
 /** A site's own setting: saved in Source first, then its environment. */
 export function siteEnv(workspaceKey: string, site: Pick<Site, "slug" | "config">, name: string): string | undefined {
-  const stored = storedSetting(site.config, `${workspaceKey}/${site.slug}`, name);
-  return stored ? stored.value : process.env[environmentPrefix(workspaceKey, site.slug) + name];
+  if (name === "SHOP_PRICING" && site.config?.shop) return JSON.stringify(site.config.shop);
+  return process.env[environmentPrefix(workspaceKey, site.slug) + name];
 }
 
 /** Main sites preserve legacy settings. Additional sites have independent credentials and deploy hooks. */

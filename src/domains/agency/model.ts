@@ -79,7 +79,7 @@ export type Site = {
   features?: SiteFeature[];
   /** Overrides the site's PLATFORM_FORMS and FORM_INBOX settings, each part on its own. */
   forms?: SiteForms;
-  /** Commerce, payment and email settings with encrypted credentials. Only the config route returns it. */
+  /** Pricing and the email sender. Only the config route returns it. */
   config?: SiteConfig;
   /** Its shop exists in the shared database. Set once and never removed, even while commerce is off. */
   shop?: true;

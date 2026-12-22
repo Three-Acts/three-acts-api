@@ -209,7 +209,7 @@ test("a site with a shop is archived or deleted only once the shop is off, a min
   refused(await archive(), 409, "shop_closing");
   t.mock.timers.tick(1000);
   open = 2;
-  for (const attempt of [archive, remove]) assert.match(refused(await attempt(), 409, "payments_unsettled").message, /^2 payments are still open/);
+  for (const attempt of [archive, remove]) assert.match(refused(await attempt(), 409, "payments_unsettled").message, /^2 payments are still open on /);
   open = { status: 500, code: "XX000" };
   refused(await archive(), 503, "payment_attempts_unavailable");
   open = 0;
@@ -232,7 +232,7 @@ test("duplicating a managed site sets up its own hosting with the copied setting
   const doc = sampleAgency();
   const source = Object.assign(doc.workspaces[0].sites.find(({ slug }) => slug === "journal")!, {
     collections: [{ id: "custom-shows", label: "Shows", fields: [] }], schemaVersion: 2, features: ["analytics"],
-    config: { version: 1, secrets: { RESEND_API_KEY: { cipher: "private-cipher" } } }
+    config: { version: 1, email: { from: "news@cedar.example" } }
   });
   setup(t, hosted, doc);
   const state = providers(t);
@@ -244,7 +244,7 @@ test("duplicating a managed site sets up its own hosting with the copied setting
   assert.deepEqual(state.creates, ["repo", "production", "staging"]);
   const stored = (await loadAgency()).doc.workspaces[0].sites.find(({ slug }) => slug === "launch")!;
   assert.deepEqual(stored.collections, source.collections);
-  assert.deepEqual((stored as { config?: unknown }).config, { version: 1 });
+  assert.deepEqual(stored.config, source.config);
   refused(await api("PATCH", sites + "/launch", hannah, { siteUrl: "https://launch.example" }), 422, "address_managed");
   // The hosting binding waits with an archived site and returns with it.
   const before = await binding();

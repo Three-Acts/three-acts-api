@@ -1,28 +1,8 @@
-import type { Site, SiteConfig } from "../../domains/agency/index.js";
+import type { Site } from "../../domains/agency/index.js";
 import { effectiveSiteFeatures } from "../features.js";
 import { ApiError } from "../http.js";
 import { sharedCms } from "../workspaces.js";
 import { siteDatabaseConfigured, unsettledPayments } from "./unsettled.js";
-
-/** Long enough for other API instances to see the pause and for checkouts already in progress to reserve. */
-const PAUSE_SETTLES_MS = 60_000;
-
-/** Refuses until new checkouts have been stopped for long enough that the list of open payments is final. */
-export function requirePaymentsPaused(config: SiteConfig | undefined, now = Date.now()): void {
-  const { paused, pausedAt } = config?.payments ?? {};
-  if (!paused || !pausedAt) {
-    throw new ApiError(409, "payments_active", "Pause payments for this site first, then try again once open payments have settled.");
-  }
-  if (now - Date.parse(pausedAt) < PAUSE_SETTLES_MS) {
-    throw new ApiError(409, "payments_pausing", "Payments were paused less than a minute ago. Wait a minute so checkouts already in progress can finish.");
-  }
-}
-
-export function openPaymentsError(total: number): ApiError {
-  return new ApiError(409, "payments_unsettled",
-    `${total} ${total === 1 ? "payment is" : "payments are"} still open. Wait for ${total === 1 ? "it" : "them"} to finish, or check ${total === 1 ? "it" : "them"} in the payment review list.`,
-    { unsettled: total });
-}
 
 /** Long enough for other API instances to see the change and for checkouts already in progress to reserve. */
 const SHOP_CLOSES_MS = 60_000;
@@ -56,7 +36,11 @@ export async function settledShops(workspaceKey: string, sites: readonly ShopSit
     if (!mayHaveShop(workspaceKey, site)) continue;
     requireShopClosed(workspaceKey, site);
     const { total } = await unsettledPayments(workspaceKey, site.slug);
-    if (total) throw openPaymentsError(total);
+    if (total) {
+      const [verb, them] = total === 1 ? ["payment is", "it"] : ["payments are", "them"];
+      throw new ApiError(409, "payments_unsettled",
+        `${total} ${verb} still open on ${site.name}. Wait for ${them} to finish, or check ${them} in the payment review list.`, { unsettled: total });
+    }
     settled.add(site.slug);
   }
   return settled;
