@@ -51,7 +51,7 @@ For a site configured in the environment, first save the same settings with `pau
 
 ### Replace a compromised credential
 
-An agency admin can send new credentials with `"confirmCompromised": true` to replace them at once. The provider and mode can't change in the same request. The response adds `affectedPayments` with the `total` and up to 1,000 open attempts, each with its ID, provider and payment reference. Check each one with the provider, because payments started with the old credential may no longer settle automatically.
+An agency admin can send new credentials with `"confirmCompromised": true` to replace them at once. Every credential that changes needs a new value in the request. The provider and mode can't change in the same request. The response adds `affectedPayments` with the `total` and up to 1,000 open attempts, each with its ID, provider and payment reference. Check each one with the provider, because payments started with the old credential may no longer settle automatically.
 
 ## Email
 

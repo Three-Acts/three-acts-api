@@ -163,7 +163,8 @@ function effective(key: string, site: Configured, name: string): string | undefi
   }
 }
 
-function paymentRisk(key: string, before: Configured, after: Configured, emergency: boolean): Risk {
+/** `replaced` holds the credentials an emergency replacement supplies. Nothing else may change in one. */
+function paymentRisk(key: string, before: Configured, after: Configured, replaced?: ReadonlySet<string>): Risk {
   const changed = (name: string) => {
     const value = effective(key, before, name);
     return value !== undefined && value !== effective(key, after, name);
@@ -176,8 +177,8 @@ function paymentRisk(key: string, before: Configured, after: Configured, emergen
     const credentials = hostedProviders.get(id)!.credentialKeys.filter(changed);
     const switched = id === active && (changed("PAYMENT_PROVIDER") || mode(before) !== mode(after));
     if (!switched && !credentials.length) continue;
-    if (emergency && !switched && credentials.every((name) => effective(key, after, name) !== undefined)) continue;
-    if (emergency) throw invalid("confirmCompromised", "An emergency replacement can only change credentials. Keep the provider and mode, and supply a new value.");
+    if (replaced && !switched && credentials.every((name) => replaced.has(name))) continue;
+    if (replaced) throw invalid("confirmCompromised", "An emergency replacement can only change credentials. Keep the provider and mode, and supply a new value for each one.");
     if (id === active) settled = true;
     else providers.push(id);
   }
@@ -243,8 +244,9 @@ const editSiteConfig: Command<Edit, { risk?: Risk; testPayments: boolean; view: 
   }
 
   const after = { slug: site.slug, config: next };
+  const supplied = Object.entries(body.secrets ?? {}).filter(([, value]) => value !== null).map(([name]) => name);
+  const risk = paymentRisk(key, site, after, body.confirmCompromised === true ? new Set(supplied) : undefined);
   if (body.payments !== undefined || body.secrets !== undefined) checkCredentials(key, after);
-  const risk = paymentRisk(key, site, after, body.confirmCompromised === true);
   const testPayments = Boolean(body.payments) && next.payments?.mode === "test";
   if (risk.settled) requirePaymentsPaused(previous, Date.parse(context.now));
   if (risk.settled || risk.providers.length) {

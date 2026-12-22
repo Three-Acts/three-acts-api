@@ -118,6 +118,12 @@ async function paused() {
   data(await patch({ payments: { ...payments, paused: true } }));
   mock.timers.tick(60_000);
 }
+function useEnvironmentStripe() {
+  Object.assign(process.env, {
+    [PREFIX + "PAYMENT_PROVIDER"]: "stripe", [PREFIX + "STRIPE_SECRET_KEY"]: "sk_test_plaintext_environment",
+    [PREFIX + "STRIPE_WEBHOOK_SECRET"]: "whsec_plaintext_environment"
+  });
+}
 function hosted() {
   Object.assign(process.env, { NODE_ENV: "production", VERCEL: "1", VERCEL_ENV: "production" });
 }
@@ -244,6 +250,17 @@ test("a shop configured in the environment follows the same pause rule", async (
   data(await patch({ payments: { ...payments, paused: true } }));
   mock.timers.tick(60_000);
   data(await patch({ secrets: { STRIPE_SECRET_KEY: "sk_test_plaintext_two" } }));
+});
+
+test("an emergency never moves payments to the environment's account", async () => {
+  await setUp();
+  useEnvironmentStripe();
+  attempts = [open("one")];
+  for (const change of [
+    { STRIPE_SECRET_KEY: null }, { STRIPE_SECRET_KEY: null, STRIPE_WEBHOOK_SECRET: null },
+    { STRIPE_SECRET_KEY: "sk_test_plaintext_two", STRIPE_WEBHOOK_SECRET: null }
+  ]) refused(await patch({ confirmCompromised: true, secrets: change }), 422, "invalid", /emergency/i);
+  assert.equal(await onSite(() => workspaceEnv("STRIPE_SECRET_KEY")), secrets.STRIPE_SECRET_KEY);
 });
 
 test("a compromised credential can be replaced at once and returns the open payments to check", async () => {
