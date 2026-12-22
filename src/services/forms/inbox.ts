@@ -2,7 +2,7 @@ import { canOpenSite, findPersonByEmail, workspaceRole } from "../../domains/age
 import { cmsOrigin, loadAgency } from "../agency/service.js";
 import { getCmsAuthMode, getCmsEditors } from "../auth/config.js";
 import { mayViewCollection } from "../auth/operations.js";
-import { escapeHtml, sendEmail } from "../email.js";
+import { escapeHtml, sendSiteEmail } from "../email.js";
 import { agencyEnabled, currentSite, currentWorkspace, workspaceEnv, workspacesEnabled } from "../workspaces.js";
 
 /** A true entry enables only the queue. An email additionally requests a link. */
@@ -49,7 +49,7 @@ export async function notifyResponder(email: string, recordId: string): Promise<
     const address = await inboxAddress(email);
     if (!address) return;
     const url = address + encodeURIComponent(recordId);
-    const result = await sendEmail({
+    const result = await sendSiteEmail({
       to: email,
       subject: "New form submission",
       text: `Sign in to read the submission: ${url}`,
