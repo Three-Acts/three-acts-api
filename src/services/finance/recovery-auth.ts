@@ -5,15 +5,19 @@ import { authenticate, readBearer } from "../auth/sessions.js";
 import { ApiError } from "../http.js";
 import { agencyEnabled, siteKey, workspaceEnv } from "../workspaces.js";
 
-/** Only scoped service credentials and signed-in administrators may reconcile. Returns who is acting. */
-export function requireFinanceOperator(request: VercelRequest): string {
+/** Checks and the review list are open to signed-in administrators and the site's service credential. */
+export function requireFinanceOperator(request: VercelRequest): void {
   const expected = Buffer.from(workspaceEnv("FINANCE_RECONCILE_TOKEN") ?? "");
   const actual = Buffer.from(readBearer(request) ?? "");
   if (expected.length >= 32 && actual.length === expected.length && timingSafeEqual(expected, actual)) {
     console.info("[operations]", { actor: "finance-service", action: "finance", site: siteKey(), method: request.method });
-    return "finance-service";
+    return;
   }
+  requireFinanceAdministrator(request);
+}
 
+/** Closing a payment or marking it as handled is a person's decision. Returns who made it. */
+export function requireFinanceAdministrator(request: VercelRequest): string {
   if (authenticate(request)?.scope !== "cms") throw new ApiError(401, "unauthorized", "Sign in as an administrator.");
   const actor = requireOperator(request, "finance");
   if (!agencyEnabled() && !workspaceEnv("CMS_ADMINS")?.split(",").some((email) => email.trim().toLowerCase() === actor.email.toLowerCase())) {

@@ -90,7 +90,7 @@ A payment is late when the provider reports it as paid after the API gave up on 
 
 A refund of a late payment isn't recorded, because there is no order. A late payment that nobody handled doesn't stop you from archiving the site, so check the list first.
 
-Both actions answer `{ "attemptId", "status": "failed" | "expired" }`. Repeating one is safe. The first person stays on record.
+Both actions need a signed-in workspace administrator. `FINANCE_RECONCILE_TOKEN` can't use them. They answer `{ "attemptId", "status": "failed" | "expired" }`. Repeating one is safe. The first person stays on record.
 
 | Code | Meaning |
 | --- | --- |

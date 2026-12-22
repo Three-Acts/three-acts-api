@@ -11,7 +11,7 @@ const id = "6cf88ea9-31ed-4186-b023-677ac4b99955";
 const AUTH_SECRET = "fixture-auth-secret-for-payment-decisions";
 const service = "s".repeat(32);
 
-test("only finance operators close attempts and handle late payments, by name, and see them listed", async (t) => {
+test("only signed-in administrators close attempts and handle late payments, by name, and see them listed", async (t) => {
   assert.equal(siteApiPaths.resolvePayment(), "/finance/resolve");
   const website = await fakeWebsite(t, {
     AUTH_SECRET, CMS_EDITORS: "admin@example.test:x,editor@example.test:x",
@@ -57,6 +57,10 @@ test("only finance operators close attempts and handle late payments, by name, a
   const admin = session("admin@example.test");
 
   assert.equal((await post(undefined, "close_unpaid")).status, 401);
+  // The service credential reads the list, but never decides.
+  assert.equal((await send(recovery, service)).status, 200);
+  for (const action of ["close_unpaid", "late_payment_handled"]) assert.equal((await post(service, action)).status, 401);
+  assert.deepEqual(calls, []);
   // Who counts as an administrator is a hosted rule. Local work has no roles.
   process.env.NODE_ENV = "production";
   process.env.CMS_WORKSPACES = process.env.CMS_WORKSPACES!.replace(website.origin, "https://127.0.0.1");
@@ -78,6 +82,6 @@ test("only finance operators close attempts and handle late payments, by name, a
       checks: 2, nextCheck: null, issue: "late_payment"
     }]
   });
-  assert.equal((await post(service, "late_payment_handled")).status, 200);
-  assert.deepEqual(calls.splice(0), [["finance_handle_late_payment", "finance-service"]]);
+  assert.equal((await post(admin, "late_payment_handled")).status, 200);
+  assert.deepEqual(calls.splice(0), [["finance_handle_late_payment", "admin@example.test"]]);
 });
