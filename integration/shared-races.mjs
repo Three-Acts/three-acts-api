@@ -1,0 +1,109 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { test } from "node:test";
+
+// Real concurrent psql sessions against shared shops. Every overlap is arranged
+// by holding a lock and waiting until PostgreSQL reports the other session blocked.
+const [socket, database] = process.argv.slice(2);
+assert.match(socket, /^\/tmp\/source-shared\.[a-zA-Z0-9]+$/);
+
+class Session {
+  #lines = [];
+  #waiting;
+  constructor(name) {
+    this.name = name;
+    this.child = spawn("psql", ["-X", "-qAt", "-h", socket, "-U", "fixture", database], { stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PGAPPNAME: name } });
+    createInterface({ input: this.child.stdout }).on("line", line => {
+      if (!line.startsWith("@done ")) return void this.#lines.push(line);
+      const result = { code: line.slice(6), output: this.#lines.join("\n") };
+      this.#lines = [];
+      this.busy = false;
+      this.#waiting(result);
+    });
+  }
+  /** Settles with the SQLSTATE of the statement, `00000` for success. */
+  start(sql) {
+    assert.ok(!this.busy, `${this.name} is still running`);
+    this.busy = true;
+    const result = new Promise(resolve => { this.#waiting = resolve; });
+    this.child.stdin.write(`${sql};\n\\echo @done :SQLSTATE\n`);
+    return result;
+  }
+  async run(sql) {
+    const { code, output } = await this.start(sql);
+    assert.equal(code, "00000", `${this.name}: ${sql}`);
+    return output;
+  }
+}
+const control = new Session("control");
+
+async function sessions(names, work) {
+  const opened = names.map(name => new Session(name));
+  try {
+    // A deadlock is reported quickly. A test that hangs fails instead.
+    for (const session of opened) await session.run("set deadlock_timeout='50ms'; set statement_timeout='10s'");
+    await work(...opened);
+  } finally {
+    for (const { child } of opened) child.kill();
+  }
+}
+/** Resolves once `session` waits for a lock that `holder` has. */
+async function blocked(session, holder) {
+  const deadline = Date.now() + 10_000;
+  while (await control.run(`select exists(select from pg_locks l join pg_stat_activity waiting using (pid)
+      join pg_stat_activity holding on holding.pid=any(pg_blocking_pids(l.pid))
+      where not l.granted and waiting.application_name='${session.name}' and holding.application_name='${holder.name}')`) !== "t") {
+    assert.ok(session.busy, `${session.name} finished without waiting for ${holder.name}`);
+    assert.ok(Date.now() < deadline, `${session.name} never waited for ${holder.name}`);
+  }
+}
+
+const shopOf = (ws, site) => control.run(`select schema_name from source_private.shops where workspace='${ws}' and site='${site}'`);
+const install = (ws, site) => `select public.source_shop_install('${ws}','${site}','owner',null)`;
+const publishContent = title => `select public.source_shop_publish('one','main','owner',null,'publish',jsonb_build_object(
+  'generation',generation,'liveRevision',revision,'collections',collections,'remove','[]'::jsonb,'deletions','[]'::jsonb,'queues','{}'::jsonb,
+  'put',jsonb_build_array(jsonb_build_object('collection','custom-events','record',jsonb_build_object('id','race','publishStatus','published',
+    'values',jsonb_build_object('title','${title}'),'liveValues',jsonb_build_object('title','${title}'))))))
+  from source_private.sites where workspace='one' and slug='main'`;
+const product = "11111111-1111-4111-8111-111111111111";
+const editProduct = values => `select public.source_shop('one','main','owner',null,'update','${JSON.stringify({ table: "products", values, where: [{ column: "id", op: "eq", value: product }] })}')`;
+const revisions = async shop => JSON.parse(await control.run(
+  `select jsonb_build_array((select revision from ${shop}.cms_publication),(select revision from source_private.sites where workspace='one' and slug='main'))`));
+
+await control.run(install("one", "main"));
+await control.run(publishContent("First"));
+const shop = await shopOf("one", "main");
+await control.run(`select public.source_shop('one','main','owner',null,'insert','${JSON.stringify({ table: "products", rows: [{
+  id: product, title: "Teapot", slug: "teapot", publish_status: "published", published_data: { title: "Teapot" } }] })}')`);
+
+test("a content publish and a product withdrawal don't deadlock", () => sessions(["holder", "publisher", "withdrawer"], async (holder, publisher, withdrawer) => {
+  // The publish stops at a content record, after it has locked the website.
+  await holder.run("begin; select from source_private.records where workspace='one' and site='main' and id='race' for update");
+  const published = publisher.start(publishContent("Second"));
+  await blocked(publisher, holder);
+  const withdrawn = withdrawer.start(editProduct({ publish_status: "not_published", published_data: null }));
+  await blocked(withdrawer, publisher);
+  await holder.run("commit");
+  assert.deepEqual([(await published).code, (await withdrawn).code], ["00000", "00000"]);
+  const [marker, live] = await revisions(shop);
+  assert.equal(marker, live);
+}));
+
+test("a product edit never puts an older revision back on the website", () => sessions(["holder", "editor", "publisher"], async (holder, editor, publisher) => {
+  // The edit starts before one publish and finishes during the next.
+  await holder.run(`begin; select from ${shop}.products where id='${product}' for update`);
+  const edited = editor.start(editProduct({ title: "Tall teapot" }));
+  await blocked(editor, holder);
+  await publisher.run(publishContent("Third"));
+  await publisher.run("begin");
+  await publisher.run(publishContent("Fourth"));
+  await holder.run("commit");
+  await blocked(editor, publisher);
+  await publisher.run("commit");
+  assert.equal((await edited).code, "00000");
+  const [marker, live] = await revisions(shop);
+  assert.equal(live, marker);
+}));
+
+test.after(() => { control.child.kill(); });

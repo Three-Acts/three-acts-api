@@ -168,13 +168,16 @@ revoke all on function source_private.shop_condition(regclass,jsonb) from public
 
 -- Withdrawing a live product rotates the shop's own marker, as it does on a
 -- dedicated site. Carry that to the website's one revision in the same
--- transaction. Every path locks the shop before the website.
+-- transaction. Every path locks the shop's marker before the website, and both
+-- always change together. A publish that finished meanwhile also changes the
+-- marker, so read it again under its lock: that value is the website's too.
 create function source_private.follow_shop_revision(ws text, website text, shop text, previous uuid) returns void
 language plpgsql security definer set search_path='' as $$
 declare latest uuid;
 begin
   execute format('select revision from %I.cms_publication where id=1',shop) into strict latest;
   if latest is distinct from previous then
+    execute format('select revision from %I.cms_publication where id=1 for update',shop) into strict latest;
     update source_private.sites set revision=latest where workspace=ws and slug=website;
   end if;
 end $$;
@@ -327,6 +330,10 @@ begin
     execute format('select %I.cms_publish_reviewed_at($1,$2)',shop) into outcome using queues,marker;
   elsif queues<>'{}'::jsonb then
     execute format('select %I.cms_apply_selection($1,$2,$3,null)',shop) into outcome using queues,marker,input->'columns';
+  else
+    -- The functions above lock the marker after their tables. With no products
+    -- to publish, lock it here so the website is never locked first.
+    execute format('select from %I.cms_publication where id=1 for update',shop);
   end if;
 
   select revision into strict live from source_private.sites where workspace=ws and slug=website for update;

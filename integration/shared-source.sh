@@ -24,6 +24,9 @@ run_query -f schema/shared/004_staging.sql
 run_query -f schema/shared/005_forms.sql
 run_query -f schema/shared/006_shops.sql
 run_query -f schema/shared/007_shop_template.sql >/dev/null
+# Concurrent sessions, in a copy of the database.
+run_query -c 'create database races template postgres'
+node integration/shared-races.mjs "$base" races
 run_query -f integration/shared-forms.sql
 run_query -f integration/shared-source.sql
 run_query -f integration/shared-shops.sql
