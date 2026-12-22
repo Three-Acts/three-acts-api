@@ -24,7 +24,7 @@ The directory document is the atomic write interface for existing agency command
 
 See [Three Acts Source](../../tools/source-mcp/README.md) for the hosted connection and tool directory.
 
-Every shared website starts with an empty CMS. Site creation writes directory metadata only. There are no starter collections, sample records or presets. Pages, media, redirects and site settings use independent system definitions. The CMS shows exactly the custom collections defined for the site, including collections with zero records. References must point to another definition in the same schema or to the collection itself. The editor and published content endpoints return HTTP 404 for undeclared collections.
+Every shared website starts with an empty CMS. Site creation writes the directory entry and one published site settings record with the site's name, production indexing on and staging indexing off. If the settings cannot be written, the site is still created and Source adds the record the first time someone saves settings. There are no starter collections, sample records or presets. Pages, media, redirects and site settings use independent system definitions. The CMS shows exactly the custom collections defined for the site, including collections with zero records. References must point to another definition in the same schema or to the collection itself. The editor and published content endpoints return HTTP 404 for undeclared collections.
 
 Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolute/path/to/tools/source-mcp/server.mjs` as a stdio server. Supply a signed-in Source session through a secret environment variable named `SOURCE_SESSION_TOKEN`. The default API origin is `https://api.threeacts.dev`. Set `SOURCE_API_ORIGIN` only for a trusted deployment. Renew expired sessions and never commit them.
 
@@ -47,6 +47,17 @@ Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolut
 ```
 
 3. Choose **Refresh collections** in the empty CMS or reload the editor. Title and slug are automatic for custom collections. Add optional fields and change labels in place. Use `delete_field` or `delete_collection` with the latest version and explicit confirmation. The API rejects referenced or populated collections and fields with draft or live data, including false and zero. Changing types or adding required fields still requires a migration. The API validates up to 16 custom collections with 24 custom fields each. The equivalent HTTP path is `GET` or `PATCH /api/cms/agency/workspaces/{key}/sites/{slug}/schema`.
+   | Field `type` | Stored value |
+   | --- | --- |
+   | `text`, `textarea`, `number`, `boolean`, `datetime` | The value itself. A textarea can set `"format": "rich-text"`. |
+   | `image`, `video`, `file` | An uploaded file from the site's media storage. |
+   | `link` | An `https`, `http`, `mailto` or `tel` address, or a path on the site such as `/contact`. Other schemes, `//host` and bare `#fragment` values are refused. |
+   | `select` | One value from `options`, a list of 1 to 24 `{"value", "label"}` pairs. A value has 1 to 40 lowercase letters, digits and hyphens. |
+   | `reference` | A record in `collectionId`, or an ordered list with `"cardinality": "multiple"`. |
+
+   Options can be added, reordered and relabelled. The API refuses an update that removes an option value.
+
+   Collection definitions belong to the agency. Only agency owners and administrators can read or change them, over HTTP or MCP. Client workspace administrators and agency editors receive HTTP 403. The workspace view reports this as `capabilities.manageCollections`. Everyone with access to the site still edits its items.
 4. Use `restrict_editor` with `workspace`, `personId`, `projects` and `sites` to restrict an existing editor. This tool cannot make someone an administrator.
 
 ## Forms

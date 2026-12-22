@@ -4,7 +4,7 @@ Create each website with **Use this template** on the standalone [Three Acts Web
 
 ## Shared editorial sites
 
-[Shared Source](shared-source.md) uses one Supabase project for the directory and all editorial sites. With `SOURCE_SHARED_CMS=1`, skip the dedicated database setup below. Administrators can create sites, change custom collection definitions and limit editor access without adding deployment variables.
+[Shared Source](shared-source.md) uses one Supabase project for the directory and all editorial sites. With `SOURCE_SHARED_CMS=1`, skip the dedicated database setup below. Administrators can create sites and limit editor access without adding deployment variables. Agency owners and administrators also change custom collection definitions.
 
 ## Configure the API and CMS in dedicated mode
 

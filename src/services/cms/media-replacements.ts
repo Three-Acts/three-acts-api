@@ -7,7 +7,7 @@ type Values = CmsRecord["values"];
 
 // Only Source-issued keys on this site's public R2 origin are eligible. No
 // remote fetches, signed URLs, private assets or editor-supplied redirects.
-export function imageKey(url: unknown, site = siteKey(), origin = process.env.R2_PUBLIC_ORIGIN) {
+export function mediaKey(url: unknown, site = siteKey(), origin = process.env.R2_PUBLIC_ORIGIN) {
   if (typeof url !== "string" || !origin) return;
   const storage = siteBucket(site);
   if (storage && url.startsWith(storage.origin + "/")) {
@@ -24,42 +24,48 @@ export function imageKey(url: unknown, site = siteKey(), origin = process.env.R2
   }
 }
 
-function image(values: Values) {
-  return typeof values.fileType === "string" && values.fileType.startsWith("image/");
+/** The website puts a file where the old one was, so a replacement has to work in the same place. */
+function kind(values: Values) {
+  const type = values.fileType;
+  if (typeof type !== "string" || !type) return;
+  if (type.startsWith("image/")) return "image";
+  return type.startsWith("video/") ? "video" : "document";
 }
 
 /** In the shared store only, metadata edits preserve the last approved alias
  * snapshot. A new upload has no aliases and does not join the queue. */
-export function queueImage(previous: CmsRecord, saved: CmsRecord) {
+export function queueReplacement(previous: CmsRecord, saved: CmsRecord) {
   saved.liveValues = previous.liveValues ?? null;
   if (previous.values.file === saved.values.file) return;
-  const old = imageKey(previous.values.file);
-  if (!old || !image(previous.values)) return;
-  if (!image(saved.values) || !imageKey(saved.values.file)) {
-    throw new CmsError("validation", "Replace a website image with another image uploaded to this site's media library.");
+  const old = mediaKey(previous.values.file);
+  const expected = kind(previous.values);
+  if (!old || !expected) return;
+  if (kind(saved.values) !== expected || !mediaKey(saved.values.file)) {
+    const article = expected === "image" ? "an" : "a";
+    throw new CmsError("validation", `Replace ${article} ${expected} with another ${expected} uploaded to this site's media library.`);
   }
   saved.publishStatus = "queued_to_publish";
 }
 
 /** Publish the minimum reference data. Never include asset metadata in
  * anonymous reads or the staging snapshot. */
-export function approvedImage(values: Values): Values {
+export function approvedFile(values: Values): Values {
   const [file, ...aliases] = assetFileUrls(values);
-  if (!image(values) || !imageKey(file)) throw new CmsError("validation", "This replacement needs a valid site image.");
-  return { file, previousFiles: JSON.stringify(aliases.filter(url => imageKey(url))) };
+  if (!kind(values) || !mediaKey(file)) throw new CmsError("validation", "This replacement needs a valid site file.");
+  return { file, previousFiles: JSON.stringify(aliases.filter(url => mediaKey(url))) };
 }
 
-export function imageAliases(rows: CmsRecord[], reviewed?: ReadonlySet<string>) {
+export function fileAliases(rows: CmsRecord[], reviewed?: ReadonlySet<string>) {
   const files: Record<string, string> = {};
   for (const row of rows) {
-    const values = reviewed?.has(row.id) ? approvedImage(row.values) : row.liveValues;
+    const values = reviewed?.has(row.id) ? approvedFile(row.values) : row.liveValues;
     if (!values) continue;
-    const target = imageKey(values.file);
+    const target = mediaKey(values.file);
     if (!target) continue;
     for (const old of assetFileUrls(values).slice(1)) {
-      const key = imageKey(old);
+      const key = mediaKey(old);
       if (!key || key === target) continue;
-      if (files[key] && files[key] !== target) throw new CmsError("conflict", "An image has conflicting replacements.");
+      if (files[key] && files[key] !== target) throw new CmsError("conflict", "A file has conflicting replacements.");
       files[key] = target;
     }
   }

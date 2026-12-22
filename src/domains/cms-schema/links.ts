@@ -123,6 +123,10 @@ function validWebHref(href: string): boolean {
   }
 }
 
+function refusedFragment(href: string, field?: LinkField): boolean {
+  return field?.fragments === false && href.startsWith("#");
+}
+
 /** Return a user-facing validation message, or null when the value is safe to save. */
 export function validateLinkValue(
   raw: unknown,
@@ -174,13 +178,15 @@ export function validateLinkValue(
     const href = normalizeLinkHref("file", value.href);
     const blob = href.startsWith("blob:");
     if (blob && !options.allowLocalBlob) return "Local blob links cannot be saved.";
-    if (!blob && !validWebHref(href)) return "Enter a valid file URL or upload a file.";
+    if (!blob && (!validWebHref(href) || refusedFragment(href, field))) return "Enter a valid file URL or upload a file.";
     if (field?.accept && value.contentType && !matchesAccept(value.fileName ?? "", value.contentType, field.accept)) {
       return "This file type is not accepted by the field.";
     }
   } else {
     const href = normalizeLinkHref("url", value.href);
-    if (!validWebHref(href)) return "Enter an http(s) URL, a site path, or a page fragment.";
+    if (!validWebHref(href) || refusedFragment(href, field)) return field?.fragments === false
+      ? "Enter a web address, a site path such as /contact, an email address or a phone number."
+      : "Enter an http(s) URL, a site path, or a page fragment.";
   }
   if (value.target !== undefined && value.target !== "_self" && value.target !== "_blank") return "Link target must be same tab or new tab.";
   return null;

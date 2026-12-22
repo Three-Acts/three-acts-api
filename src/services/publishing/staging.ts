@@ -4,7 +4,8 @@ import { siteCollectionRegistry } from "../cms/site-registry.js";
 import { CmsError, hasPublishWorkflow, type CmsCollection, type CmsRecord, type ReviewedRecord } from "../../domains/cms-schema/index.js";
 import { buildRecord } from "../cms/build-record.js";
 import { publicRedirects } from "../cms/redirects.js";
-import { listPublishedRecords, listRecords, validatedQueue } from "../cms/service.js";
+import type { PublicationQueues } from "../cms/store.js";
+import { listPublishedRecords, listRecords, previewQueue, validatedQueue } from "../cms/service.js";
 import { ApiError } from "../http.js";
 import { getServiceClient } from "../supabase.js";
 import { sharedCms, siteKey, workspaceEnv } from "../workspaces.js";
@@ -20,6 +21,8 @@ type Snapshot = {
   collections: Record<string, CmsRecord[]>;
   redirects: ReturnType<typeof publicRedirects>;
   media?: Record<string, string>;
+  /** Holds an unapproved working copy. The website keeps these builds out of search results. */
+  preview?: true;
 };
 
 function stagingSecret(): string | undefined {
@@ -55,31 +58,53 @@ function tooLarge(): never {
 export async function stageReviewed(reviewed: ReviewedRecord[], scope?: "selected"): Promise<{ published: number; revision: string }> {
   if (!Array.isArray(reviewed)) throw new CmsError("validation", "Review the current queue before staging.");
   if (reviewed.length > maxRows) tooLarge();
-  const db = getServiceClient();
-  if ((!db && !sharedCms()) || !stagingConfigured()) unavailable();
-  const liveRevision = await readRevision();
-  if (!liveRevision) unavailable();
+  const liveRevision = await requireStaging();
   const { collections, queues, queued } = await validatedQueue(undefined, reviewed, scope);
   const snapshot = await assemble(collections, queued, randomUUID());
-  if (sharedCms()) {
-    await sharedStore().stage(snapshot);
-  } else {
-    if (!db) unavailable();
-    const { error } = await db.rpc(scope === "selected" ? "cms_apply_selection" : "cms_stage_reviewed", {
-      queues, live_revision: liveRevision, content: snapshot
-    }).abortSignal(AbortSignal.timeout(8000));
-    if (error?.code === "PT423") throw new CmsError("conflict", "Cancel the schedule in Publish → Schedules before publishing these items now.");
-    if (error?.code === "PT409") throw new CmsError("conflict", "The queue or published content changed. Review the current items again.");
-    if (error) unavailable();
-  }
+  await store(snapshot, queues, liveRevision, scope === "selected" ? "cms_apply_selection" : "cms_stage_reviewed");
   return { published: reviewed.length, revision: snapshot.revision };
+}
+
+/**
+ * Put live content, the current queue and at most one more saved record on
+ * the staging website. Like a staging publish, this changes neither the queue
+ * nor the live content. `published` counts the working copies included.
+ */
+export async function stagePreview(reviewed: ReviewedRecord[]): Promise<{ published: number; revision: string; preview: true }> {
+  const liveRevision = await requireStaging();
+  const { collections, queues, queued } = await previewQueue(reviewed);
+  const snapshot: Snapshot = { ...await assemble(collections, queued, randomUUID()), preview: true };
+  await store(snapshot, queues, liveRevision, "cms_stage_reviewed");
+  const published = [...queued.values()].reduce((total, records) => total + records.length, 0);
+  return { published, revision: snapshot.revision, preview: true };
+}
+
+async function requireStaging(): Promise<string> {
+  if ((!getServiceClient() && !sharedCms()) || !stagingConfigured()) unavailable();
+  return await readRevision() ?? unavailable();
+}
+
+/** The database confirms that the queue and live content still match before it keeps the snapshot. */
+async function store(snapshot: Snapshot, queues: PublicationQueues, liveRevision: string, operation: "cms_apply_selection" | "cms_stage_reviewed") {
+  if (sharedCms()) return sharedStore().stage(snapshot);
+  const db = getServiceClient();
+  if (!db) unavailable();
+  const { error } = await db.rpc(operation, { queues, live_revision: liveRevision, content: snapshot })
+    .abortSignal(AbortSignal.timeout(8000));
+  if (error?.code === "PT423") {
+    throw new CmsError("conflict", snapshot.preview
+      ? "Queued items are scheduled for staging. Cancel that schedule in Publish → Schedules before previewing."
+      : "Cancel the schedule in Publish → Schedules before publishing these items now.");
+  }
+  if (error?.code === "PT409") throw new CmsError("conflict", "The queue or published content changed. Review the current items again.");
+  if (error) unavailable();
 }
 
 async function assemble(collections: CmsCollection[], queued: Map<string, CmsRecord[]>, revision: string) {
   const snapshot: Snapshot = { site: siteKey(), revision, collections: {}, redirects: [] };
   if (sharedCms()) {
     const media = queued.get("media-library") ?? [];
-    const { files } = await sharedStore().images(new Set(media.map(row => row.id)));
+    const { files } = await sharedStore().replacements(new Set(media.map(row => row.id)));
     if (Object.keys(files).length) snapshot.media = files;
   }
   let remaining = maxRows;

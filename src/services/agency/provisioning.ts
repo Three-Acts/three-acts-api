@@ -8,6 +8,7 @@ import {
   HostingError, RejectedWrite, recoverBuild, recoverProject, recoverRepository, requireNoProject, requireNoRepository,
   configureProject, createProject, deployGit, freeNames, generate, managedSites, policy, repositoryReady, verifyTemplate
 } from "./providers.js";
+import { writeInitialSiteSettings } from "../cms/initial-settings.js";
 import { managedBucketName } from "../cms/site-buckets.js";
 import { mutateAgency, queryAgency } from "./service.js";
 
@@ -186,6 +187,7 @@ export async function provision(request: Request, retry = false, source?: string
       }
       await progress({ stagingUrl: await configureProject(host, key, slug, true, siteCreatedAt) });
     }
+    await writeInitialSiteSettings(key, slug, id);
     await progress({ step: "deploy" });
     if (!host.productionBuild) await once("productionBuild", token => deployGit(host, false, undefined, token));
     if (!host.stagingBuild) await once("stagingBuild", token => deployGit(host, true, undefined, token));

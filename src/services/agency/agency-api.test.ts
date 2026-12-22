@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import type { Session } from "../../domains/auth/index.js";
-import type { CmsRecord, ListRecordsResult } from "../../domains/cms-schema/index.js";
+import { collectionRegistry, type CmsRecord, type ListRecordsResult } from "../../domains/cms-schema/index.js";
 import { hashPassword, signSessionToken } from "../../domains/auth/server/index.js";
 import { SAMPLE_PEOPLE, sampleAgency } from "../../domains/agency/sample.js";
 import type { AgencyDocument, AgencySettingsView, MeView, MembersView, TeamView, WorkspaceView } from "../../domains/agency/index.js";
@@ -32,6 +32,8 @@ import readFeatures from "../../routes/site/features.js";
 import type { SiteFeaturesResponse, SiteFeatureSettings } from "../../contracts/site-contract.js";
 import type { ApiHandler, ApiResponse } from "../http.js";
 import { FileDataStore } from "../cms/file-store.js";
+import { INITIAL_SETTINGS_ID, writeInitialSiteSettings } from "../cms/initial-settings.js";
+import { MemoryDataStore } from "../cms/memory-store.js";
 import { setDataStoreForTests } from "../cms/resolve-store.js";
 import { importAgencyFromEnvironment } from "./import.js";
 import { invitationMessage } from "./mailer.js";
@@ -999,7 +1001,7 @@ test("restricted editors see and open only selected projects and sites, includin
   data(await call(collections, { ...scope, site: "main" }));
 });
 
-test("site schemas are site-scoped, versioned, additive and administrator managed", async t => {
+test("site schemas are site-scoped, versioned, additive and managed by the agency", async t => {
   await useAgency(t);
   setEnv(t, { SOURCE_SHARED_CMS: "1" });
   const path = "workspaces/cedar-house/sites/journal/schema";
@@ -1007,13 +1009,39 @@ test("site schemas are site-scoped, versioned, additive and administrator manage
   const update = { expectedVersion: 0, collections: [courses] };
   refused(await api("PATCH", path, daniel, update), 403);
   refused(await api("GET", path, daniel), 403);
-  refused(await api("PATCH", path, hannah, { ...update, collections: [{ ...courses, sql: "select 1" }] }), 422);
-  assert.deepEqual(data(await api("PATCH", path, hannah, update)), { version: 1, collections: [courses] });
-  refused(await api("PATCH", path, hannah, update), 409);
-  refused(await api("PATCH", path, hannah, { expectedVersion: 1, collections: [] }), 422);
-  refused(await api("PATCH", path, hannah, { expectedVersion: 1, collections: [{ ...courses, fields: [] }] }), 422);
-  assert.deepEqual(data(await api("GET", path.replace("journal", "main"), hannah)), { version: 0, collections: [] });
-  assert.deepEqual(data(await api("GET", path, hannah)), { version: 1, collections: [courses] });
+  // Hannah administers the client workspace. Collections belong to the agency.
+  for (const person of [hannah, tom]) {
+    refused(await api("GET", path, person), 403, "forbidden");
+    refused(await api("PATCH", path, person, update), 403, "forbidden");
+    refused(await api("POST", path + "/remove", person, { expectedVersion: 0, collectionId: courses.id, kind: "collection", confirm: true }), 403, "forbidden");
+  }
+  assert.equal(data(await api<WorkspaceView>("GET", "workspaces/cedar-house", hannah)).capabilities.manageCollections, false);
+  assert.equal(data(await api<WorkspaceView>("GET", "workspaces/cedar-house", ama)).capabilities.manageCollections, true);
+  refused(await api("PATCH", path, ama, { ...update, collections: [{ ...courses, sql: "select 1" }] }), 422);
+  assert.deepEqual(data(await api("PATCH", path, ama, update)), { version: 1, collections: [courses] });
+  refused(await api("PATCH", path, ama, update), 409);
+  refused(await api("PATCH", path, ama, { expectedVersion: 1, collections: [] }), 422);
+  refused(await api("PATCH", path, ama, { expectedVersion: 1, collections: [{ ...courses, fields: [] }] }), 422);
+  assert.deepEqual(data(await api("GET", path.replace("journal", "main"), ama)), { version: 0, collections: [] });
+  assert.deepEqual(data(await api("GET", path, ama)), { version: 1, collections: [courses] });
+});
+
+test("select options can be added, reordered and renamed, never removed", async t => {
+  await useAgency(t);
+  setEnv(t, { SOURCE_SHARED_CMS: "1" });
+  const path = "workspaces/cedar-house/sites/journal/schema";
+  const level = (options: { value: string; label: string }[]) =>
+    [{ id: "custom-courses", label: "Courses", fields: [{ key: "level", type: "select", label: "Level", options }] }];
+  const easy = { value: "easy", label: "Easy" };
+  const hard = { value: "hard", label: "Hard" };
+  const patch = (expectedVersion: number, collections: unknown) => api("PATCH", path, ama, { expectedVersion, collections });
+  data(await patch(0, level([easy])));
+  data(await patch(1, level([hard, { ...easy, label: "Beginner" }])));
+  const refusal = await patch(2, level([hard]));
+  refused(refusal, 422);
+  assert.match(JSON.stringify(refusal.body), /Keep every existing option of Level/);
+  // A choice cannot turn into free text, or an image into a file.
+  refused(await patch(2, [{ id: "custom-courses", label: "Courses", fields: [{ key: "level", type: "text", label: "Level" }] }]), 422);
 });
 
 test("shared sites expose only their declared editorial schema and cannot select starter collections", async t => {
@@ -1042,7 +1070,7 @@ test("shared sites expose only their declared editorial schema and cannot select
 
   const path = root + "/sites/blank/schema";
   const change = (expectedVersion: number, definitions: unknown[]) =>
-    api("PATCH", path, hannah, { expectedVersion, collections: definitions });
+    api("PATCH", path, ama, { expectedVersion, collections: definitions });
   const courses = { id: "custom-courses", label: "Courses", fields: [] };
   for (const id of [...builtins, "orders", "page-settings"]) {
     refused(await change(0, [{ id }]), 422);
@@ -1059,6 +1087,35 @@ test("shared sites expose only their declared editorial schema and cannot select
   assert.deepEqual(await listed("sibling"), system);
 });
 
+test("a new shared site starts with one published settings record, and setup never depends on it", async t => {
+  await useAgency(t);
+  setEnv(t, { SOURCE_SHARED_CMS: "1", AGENCY_SUPABASE_URL: "https://db.example.test", AGENCY_SUPABASE_SERVICE_ROLE_KEY: "fixture-database-key" });
+  setDataStoreForTests(new MemoryDataStore(() => ({})));
+  t.after(() => setDataStoreForTests(undefined));
+  const sites = "workspaces/cedar-house/sites";
+  data(await api("POST", sites, hannah, { name: "Harbour Café", slug: "harbour" }));
+  const settings = async () => data(await call<ListRecordsResult>(readSiteContent, {
+    workspace: "cedar-house", site: "harbour", query: { collectionId: "site-settings" }
+  }));
+  const first = await settings();
+  assert.equal(first.total, 1);
+  assert.equal(first.records[0].id, INITIAL_SETTINGS_ID);
+  const { siteName, allowIndexing, allowStagingIndexing } = first.records[0].values;
+  assert.deepEqual({ siteName, allowIndexing, allowStagingIndexing }, { siteName: "Harbour Café", allowIndexing: true, allowStagingIndexing: false });
+  await writeInitialSiteSettings("cedar-house", "harbour", P.ama.id);
+  assert.deepEqual(await settings(), first);
+
+  // With the database down the site is still created, and nothing private is logged.
+  setDataStoreForTests(undefined);
+  const logged: unknown[] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => { logged.push(args); });
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("refused fixture-database-key"); });
+  const view = data(await api<WorkspaceView>("POST", sites, hannah, { name: "Later", slug: "later" }));
+  assert.ok(view.sites.some(({ slug }) => slug === "later"));
+  assert.match(JSON.stringify(logged), /cedar-house\/later will be created on first save/);
+  assert.doesNotMatch(JSON.stringify(logged), /fixture-database-key|refused/);
+});
+
 test("managed hosting checks all names, requires agency consent and resumes only proven Git links", async t => {
   await useAgency(t);
   setEnv(t, {
@@ -1066,8 +1123,14 @@ test("managed hosting checks all names, requires agency consent and resumes only
     SOURCE_GITHUB_ORG: "Studio", SOURCE_WEB_TEMPLATE: "template", SOURCE_VERCEL_TOKEN: "vercel-only",
     SOURCE_VERCEL_TEAM_ID: "team_example", SOURCE_REPO_VISIBILITY: "public",
     SOURCE_API_ORIGIN: "https://api.example.org", R2_PUBLIC_ORIGIN: "https://media.example.org",
-    SOURCE_STAGING_KEY: "staging-master-key-for-fixtures-only"
+    SOURCE_STAGING_KEY: "staging-master-key-for-fixtures-only",
+    AGENCY_SUPABASE_URL: "https://db.example.org", AGENCY_SUPABASE_SERVICE_ROLE_KEY: "fixture"
   });
+  const content = new MemoryDataStore(() => ({}));
+  setDataStoreForTests(content);
+  t.after(() => setDataStoreForTests(undefined));
+  const settings = collectionRegistry.find(({ id }) => id === "site-settings")!;
+  let settingsAtFirstBuild: number | undefined;
   const path = "workspaces/cedar-house/sites";
   const request = { name: "New Website", slug: "example-2", visibility: "public", confirm: true };
   const repos = new Map<string, object>();
@@ -1111,6 +1174,7 @@ test("managed hosting checks all names, requires agency consent and resumes only
     }
     if (pathname === "/v13/deployments") {
       assert.equal(body.projectSettings.framework, "astro");
+      settingsAtFirstBuild ??= await content.countRecords(settings);
       if (!lost) {
         lost = { uid: "dpl_recovered", projectId: body.project, meta: body.meta };
         throw new Error("Lost response");
@@ -1167,6 +1231,7 @@ test("managed hosting checks all names, requires agency consent and resumes only
   assert.equal(interrupted.hosting?.state, "failed");
   const done = data(await api<View>("POST", retry, ama, { confirm: true })).sites.at(-1)!;
   assert.equal(done.name, "New Website");
+  assert.equal(settingsAtFirstBuild, 1);
   assert.equal(done.hosting?.state, "ready");
   assert.equal(done.siteUrl, "https://example-2.vercel.app");
   assert.equal(done.hosting?.stagingUrl, "https://example-2-staging.vercel.app");
@@ -1188,7 +1253,7 @@ test("managed hosting checks all names, requires agency consent and resumes only
   assert.equal(unproven.hosting?.state, "reconcile");
   assert.equal(writes.filter(w => w.path.endsWith("/generate")).length, 2);
   const beforeDrift = writes.length;
-  setEnv(t, { AGENCY_SUPABASE_URL: "https://db.example.org", AGENCY_SUPABASE_SERVICE_ROLE_KEY: "fixture" });
+  setDataStoreForTests(undefined);
   const scope = { workspace: "cedar-house", site: "example-2", token: ama, method: "POST" };
   refused(await call(publish, { ...scope, site: "ambiguous", body: { reviewed: [] } }), 400, "invalid_destination");
   projects.get("prj_1")!.link.productionBranch = "other";

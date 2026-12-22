@@ -1,12 +1,24 @@
 import {
   conflict, forbidden, invalid, notFound, workspaceCapabilities, type Command
 } from "../../domains/agency/index.js";
+import type { CmsField } from "../../domains/cms-schema/index.js";
 import { parseSharedCollections } from "../cms/site-registry.js";
+
+/** The part of a field that existing records depend on. Labels, and the order or labels of choices, can change. */
+function contract(field: CmsField) {
+  return JSON.stringify({ ...field, label: "", ...(field.type === "select" && { options: [] }) });
+}
+
+function keepsChoices(field: CmsField, next: CmsField) {
+  if (field.type !== "select" || next.type !== "select") return true;
+  const values = new Set(next.options.map(({ value }) => value));
+  return field.options.every(({ value }) => values.has(value));
+}
 
 type Target = { key: string; siteSlug: string };
 type Schema = { version: number; collections: unknown[] };
 
-// A definition update may add collections and optional fields, or rename labels.
+// A definition update may add collections, optional fields and choices, or rename labels.
 // Removal has its own guarded command. Retyping fields still requires migration.
 function validateChange(previous: unknown[], next: unknown): asserts next is unknown[] {
   if (!Array.isArray(next) || Buffer.byteLength(JSON.stringify(next)) > 65536) {
@@ -19,8 +31,11 @@ function validateChange(previous: unknown[], next: unknown): asserts next is unk
       if (!collection) throw new Error("Use the guarded removal command to remove a collection.");
       for (const field of existing.fields) {
         const match = collection.fields.find(f => f.key === field.key);
-        if (!match || JSON.stringify({ ...match, label: "" }) !== JSON.stringify({ ...field, label: "" })) {
+        if (!match || contract(match) !== contract(field)) {
           throw new Error("Use guarded removal for a field or a migration to change its contract.");
+        }
+        if (!keepsChoices(field, match)) {
+          throw new Error(`Keep every existing option of ${field.label}. Saved items may use it, so options can be added or renamed only.`);
         }
       }
       if (collection.fields.some(f => f.required && !existing.fields.some(old => old.key === f.key))) {
@@ -35,7 +50,9 @@ function validateChange(previous: unknown[], next: unknown): asserts next is unk
 export const siteSchema: Command<Target & { update?: { expectedVersion: unknown; collections: unknown } }, Schema> =
   (doc, context, { key, siteSlug, update }) => {
     const workspace = doc.workspaces.find(w => w.key === key);
-    if (!workspace || !workspaceCapabilities(doc, context.actorId, workspace).manageSites) throw forbidden();
+    if (!workspace || !workspaceCapabilities(doc, context.actorId, workspace).manageCollections) {
+      throw forbidden("An agency administrator manages this site’s collections.");
+    }
     const site = workspace.sites.find(s => s.slug === siteSlug);
     if (!site) throw notFound("Site not found.");
     const version = site.schemaVersion ?? 0;

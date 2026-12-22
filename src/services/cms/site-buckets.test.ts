@@ -4,7 +4,7 @@ import { S3Client, HeadObjectCommand, ListObjectsV2Command, PutBucketCorsCommand
 import { bucketAvailable, ensureSiteBucket, folders, siteFileKey, libraryKey, siteBucket, siteObject } from "./site-buckets.js";
 import { R2BlobStore } from "./r2-blob-store.js";
 import { siteKey } from "../workspaces.js";
-import { imageKey } from "./image-replacements.js";
+import { mediaKey } from "./media-replacements.js";
 
 const id = "42b16320-8808-480b-8231-83302a784bae";
 const path = "media_library/file/" + id + "/hero.home.webp";
@@ -81,7 +81,7 @@ test("bucket and origin isolation, concurrent setup, direct uploads and failed p
   assert.deepEqual(markers, folders.map(folder => folder + "/"));
   assert.equal(new URL(asset.uploadUrl).pathname, "/" + storage.bucket + "/" + siteFileKey(path, "image/webp"));
   assert.equal(asset.url, storage.origin + "/" + siteFileKey(path, "image/webp"));
-  assert.equal(imageKey(asset.url), "/" + siteFileKey(path, "image/webp"));
+  assert.equal(mediaKey(asset.url), "/" + siteFileKey(path, "image/webp"));
   assert.deepEqual(store.locate(asset.url), { bucket: storage.bucket, path: siteFileKey(path, "image/webp") });
   assert.equal(await store.exists(store.locate(asset.url)!), true);
   const legacy = store.locate("https://assets.example.org/default/cms-assets/" + path)!;
@@ -90,7 +90,7 @@ test("bucket and origin isolation, concurrent setup, direct uploads and failed p
   await assert.rejects(store.exists({ bucket: "legacy", path: "another/cms-assets/" + path }), /Unknown website file/);
   const other = siteBucket("another/website")!.origin + "/" + siteFileKey(path, "image/webp");
   assert.equal(store.locate(other), null);
-  assert.equal(imageKey(other), undefined);
+  assert.equal(mediaKey(other), undefined);
   assert.equal(store.locate(storage.origin + "/../" + siteFileKey(path, "image/webp")), null);
-  assert.equal(imageKey("https://assets.example.org/client/sites/a/cms-assets/" + path, "client/a"), "/client/sites/a/cms-assets/" + path);
+  assert.equal(mediaKey("https://assets.example.org/client/sites/a/cms-assets/" + path, "client/a"), "/client/sites/a/cms-assets/" + path);
 });

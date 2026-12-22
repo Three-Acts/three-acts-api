@@ -72,6 +72,46 @@ test("acknowledging an enquiry writes only its unread flag and leaves legacy nul
   assert.equal(result?.values.unread, "");
 });
 
+for (const { id, key, column, base, migration } of [
+  { id: "site-settings", key: "allowStagingIndexing", column: "allow_staging_indexing", base: { siteName: "Example" }, migration: /staging indexing migration/ },
+  { id: "page-settings", key: "noindex", column: "noindex", base: { pageName: "About", pagePath: "/about" }, migration: /page noindex migration/ }
+]) test(`${id} work before the ${key} migration, and turning it on names the migration`, async () => {
+  const settings = collectionRegistry.find((item) => item.id === id)!;
+  const writes: Record<string, unknown>[] = [];
+  let row: Record<string, unknown> = {
+    id: "settings-1", publish_status: "published", created_at: timestamp, updated_at: timestamp, published_data: base
+  };
+  const client = createClient("https://cms-provider.invalid", "local-test-key", {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: async (_input, init) => {
+      const headers = { "content-type": "application/json" };
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      if (body) {
+        const written = Array.isArray(body) ? body[0] : body;
+        if (column in written && !(column in row)) {
+          return new Response(JSON.stringify({ code: "PGRST204", message: `Could not find the '${column}' column in the schema cache` }), { status: 400, headers });
+        }
+        writes.push(written);
+        row = { ...row, ...written };
+      }
+      const single = new Headers(init?.headers).get("accept")?.includes("object");
+      return new Response(JSON.stringify(single ? row : [row]), { headers });
+    } }
+  });
+  const store = new SupabaseDataStore(() => client);
+  const values = { ...base, [key]: false };
+  await store.insertRecords(settings, [{ publishStatus: "published", values }]);
+  const record = (await store.getRecord(settings, "settings-1"))!;
+  assert.equal(record.values[key], false);
+  await store.updateRecord(settings, workingRecord(record, { schemaMarkup: "{}" }));
+  assert.equal(writes.length, 2);
+  assert.ok(writes.every((write) => !(column in write)));
+  await assert.rejects(store.updateRecord(settings, workingRecord(record, { [key]: true })), { code: "unavailable", message: migration });
+  row = { ...row, [column]: true };
+  await store.updateRecord(settings, workingRecord(record, { [key]: false }));
+  assert.equal(row[column], false);
+});
+
 test("Supabase operational patches reach the snapshot without promoting editorial changes", async () => {
   const { store } = fixture();
   const original = await store.getRecord(collection, "article-1");

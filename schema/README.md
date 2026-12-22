@@ -74,7 +74,11 @@ remain scoped to each site's existing data store.
 Use the `custom-` prefix and up to 39 characters for each collection ID.
 Each collection starts with a required title and unique slug. Add up to
 24 fields with distinct lower camelCase keys and a single-line label.
-Supported types are `text`, `textarea`, `number`, `boolean`, `datetime` and `reference`.
+Supported types are `text`, `textarea`, `number`, `boolean`, `datetime`, `image`,
+`video`, `file`, `link`, `select` and `reference`. A `select` lists 1 to 24 `options`
+as `{"value", "label"}` pairs. The generated SQL checks the stored value against them,
+so rerun it after adding an option. A `link` accepts web, email and telephone
+addresses or a path on the site.
 Only a textarea accepts the optional `rich-text` format. The descriptor
 supports up to 16 collections. Source's regular collection editor
 manages the records and their publish queue. Public CMS endpoints serve
@@ -126,6 +130,18 @@ a relationship, include its source and target triggers in the migration.
 Changes to built-in collections, operational records, media fields and
 storage adapters use the shared code and migration path. Sites
 can request those extensions through a reviewed platform change.
+
+## Search indexing settings
+
+Apply both migrations to each dedicated site database. Shared sites need neither.
+
+- `20261222085012_staging-indexing.sql` adds "Allow search engines to index the
+  staging site" to site settings, off by default.
+- `20261222085702_page-noindex.sql` adds "Hide this page from search engines" to
+  page settings, off by default.
+
+Before a migration is applied, the other settings keep saving. Turning the new one on
+returns a message naming the migration.
 
 ## Published snapshots (Supabase)
 
@@ -193,6 +209,8 @@ website database. Deploy the matching API, Web and Source revisions together.
 | [103100](migrations/20261218103100_record_versions.sql) | Capture editable record history |
 | [104000](migrations/20261218104000_account_access_history.sql) | Record account access changes |
 | [105000](migrations/20261218105000_article_publication_time.sql) | Keep public article dates stable while editing drafts |
+| [20261222085012](migrations/20261222085012_staging-indexing.sql) | Add the staging indexing setting |
+| [20261222085702](migrations/20261222085702_page-noindex.sql) | Add the page setting that hides a page from search engines |
 
 Follow the [worker setup](../docs/cms/scheduled-publishing.md) to enable
 scheduling. Check the first heartbeat before offering scheduled publishing.

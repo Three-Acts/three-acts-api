@@ -11,6 +11,6 @@ export default withApi(["POST"], async (request, response) => {
       paths.some(path => typeof path !== "string" || !path.startsWith("/") || path.length > 1024)) {
     throw new ApiError(400, "validation", "Provide up to 100 media paths.");
   }
-  const { files, revision } = sharedCms() ? await sharedStore().images() : { files: {} as Record<string, string>, revision: undefined };
+  const { files, revision } = sharedCms() ? await sharedStore().replacements() : { files: {} as Record<string, string>, revision: undefined };
   ok(response, { site: siteKey(), revision, files: Object.fromEntries(paths.filter(path => Object.hasOwn(files, path)).map(path => [path, files[path]])) });
 }, "required");

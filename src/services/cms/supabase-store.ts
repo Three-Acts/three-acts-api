@@ -144,7 +144,24 @@ export function publishFunctionName(tableName: string): string {
   return `cms_publish_${tableName}`;
 }
 
-function mapRecordToRow(collection: CmsCollection, values: Record<string, CmsRecordValue>): Record<string, unknown> {
+/** Settings added after a site's database was created. Everything else keeps saving until their migration is applied. */
+const addedSettings = [
+  { collectionId: "site-settings", key: "allowStagingIndexing", column: "allow_staging_indexing", migration: "staging indexing" },
+  { collectionId: "page-settings", key: "noindex", column: "noindex", migration: "page noindex" }
+];
+
+function isAddedSetting(collection: CmsCollection, key: string) {
+  return addedSettings.some((setting) => setting.collectionId === collection.id && setting.key === key);
+}
+
+/** PostgREST names a column the database doesn't have. Only the new setting is unavailable then. */
+function requireAddedColumns(collection: CmsCollection, error: { code?: string; message?: string } | null) {
+  if (error?.code !== "PGRST204") return;
+  const missing = addedSettings.find((setting) => setting.collectionId === collection.id && error.message?.includes(`'${setting.column}'`));
+  if (missing) throw new CmsError("unavailable", `Apply the site’s ${missing.migration} migration before turning on this setting.`);
+}
+
+function mapRecordToRow(collection: CmsCollection, values: Record<string, CmsRecordValue>, stored?: Record<string, CmsRecordValue>): Record<string, unknown> {
   const row: Record<string, unknown> = {};
 
   for (const field of collection.fields) {
@@ -152,6 +169,8 @@ function mapRecordToRow(collection: CmsCollection, values: Record<string, CmsRec
     const value = values[field.key];
     // Built-in form writes stay compatible with databases that have not applied the custom-forms migration.
     if (collection.id === "form-submissions" && field.key === "customFields" && !value) continue;
+    // The same applies to newer settings. Turning one off again is still written.
+    if (isAddedSetting(collection, field.key) && !value && !stored?.[field.key]) continue;
     row[column] = value === undefined || ((field.type === "datetime" || field.storageType === "uuid") && value === "") ? null : value;
   }
 
@@ -353,6 +372,7 @@ export class SupabaseDataStore implements CmsDataStore {
     }));
 
     const { data, error } = await client.from(collection.tableName).insert(payload).select<string, Record<string, unknown>>(recordColumns(collection));
+    requireAddedColumns(collection, error);
     if (error?.code === "PT409") throw new CmsError("conflict", error.message);
     if (error?.code === "23505" && collection.id === "discount-codes") throw discountConflict();
     if (error) {
@@ -375,7 +395,7 @@ export class SupabaseDataStore implements CmsDataStore {
 
     const payload: Record<string, unknown> = {
       ...await this.checkedRoutes(collection, [{ ...record, publishStatus: status }]),
-      ...mapRecordToRow(collection, record.values),
+      ...mapRecordToRow(collection, record.values, stored.values),
       [sys.publishStatus]: status,
       [sys.modifiedAt]: new Date().toISOString(),
       // A normal article edit (including reverting to the live copy) must
@@ -387,6 +407,7 @@ export class SupabaseDataStore implements CmsDataStore {
     // A concurrent promotion/edit must not be overwritten by this request.
     const { data, error } = await client.from(collection.tableName).update(payload)
       .eq(sys.id, record.id).eq(sys.modifiedAt, stored.modifiedAt).select<string, Record<string, unknown>>(recordColumns(collection));
+    requireAddedColumns(collection, error);
     if (error?.code === "PT409") throw new CmsError("conflict", error.message);
     if (error?.code === "23505" && collection.id === "discount-codes") throw discountConflict();
     if (error) throw error;

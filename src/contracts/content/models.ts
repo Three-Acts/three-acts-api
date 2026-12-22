@@ -107,6 +107,8 @@ export type SiteSettings = {
   /** Additional FAQ languages in switcher order. No entries disables the pilot. */
   faqLanguages?: string[];
   allowIndexing: boolean;
+  /** Applies to staging builds only. False for snapshots saved before the setting existed. */
+  allowStagingIndexing: boolean;
   blockAiSearch?: boolean;
   blockAiTraining?: boolean;
   hideLlmsTxt?: boolean;
@@ -130,6 +132,8 @@ export type PageSettings = {
   metaTitle: string;
   metaDescription: string;
   canonicalUrl: string;
+  /** False for snapshots saved before the field existed. */
+  noindex: boolean;
   ogTitle: string;
   ogDescription: string;
   ogImage?: ImageRef;

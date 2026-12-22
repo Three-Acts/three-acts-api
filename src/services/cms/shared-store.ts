@@ -1,4 +1,4 @@
-import { approvedImage, imageAliases, queueImage } from "./image-replacements.js";
+import { approvedFile, fileAliases, queueReplacement } from "./media-replacements.js";
 import { isDeepStrictEqual } from "node:util";
 import { createClient } from "@supabase/supabase-js";
 import { CmsError, hasPublishWorkflow, type CmsCollection, type CmsRecord, type ListRecordsOptions, type PublishStatus } from "../../domains/cms-schema/index.js";
@@ -105,9 +105,9 @@ class SharedStore implements CmsDataStore {
     return this.snapshot ??= rpc<Snapshot>("read");
   }
 
-  async images(reviewed?: ReadonlySet<string>) {
+  async replacements(reviewed?: ReadonlySet<string>) {
     const snapshot = await this.read();
-    return { revision: snapshot.revision, files: imageAliases(snapshot.records["media-library"] ?? [], reviewed) };
+    return { revision: snapshot.revision, files: fileAliases(snapshot.records["media-library"] ?? [], reviewed) };
   }
 
   async stage(snapshot: { revision: string }) {
@@ -186,7 +186,9 @@ class SharedStore implements CmsDataStore {
     return this.edit(c, engine => engine.markSubmissionRead(id));
   }
   insertRecords(c: CmsCollection, rows: NewRecordRow[]) {
-    return this.edit(c, engine => engine.insert(rows));
+    // A row that starts live changes what the website serves, so it needs its own revision and checkpoint.
+    const live = hasPublishWorkflow(c) && rows.some(row => row.publishStatus === "published");
+    return this.mutate(state => this.engine(state, c).insert(rows), live).then(({ result }) => result);
   }
   updateRecord(c: CmsCollection, record: CmsRecord, expected?: string, options?: UpdateRecordOptions) {
     return this.mutate(state => {
@@ -199,7 +201,7 @@ class SharedStore implements CmsDataStore {
       // Public redirect reads return the entire rule. Keep history only on
       // editorial rows, whose public and checkpoint projections use liveValues.
       if (hasPublishWorkflow(c)) row.editHistory = history.get(record.id);
-      if (c.id === "media-library") queueImage(previous, row);
+      if (c.id === "media-library") queueReplacement(previous, row);
       return engine.get(row.id);
     }).then(({ result }) => result);
   }
@@ -238,7 +240,7 @@ class SharedStore implements CmsDataStore {
       if (selected && !published) conflict();
       if (media) {
         for (const row of state.records["media-library"]) {
-          if (media.has(row.id)) row.liveValues = approvedImage(row.values);
+          if (media.has(row.id)) row.liveValues = approvedFile(row.values);
         }
       }
       return published;
