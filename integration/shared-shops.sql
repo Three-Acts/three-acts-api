@@ -240,6 +240,8 @@ begin
   perform public.source_shop_publish('one','main','owner',null,'stage',release||jsonb_build_object('snapshot',
     jsonb_build_object('site','one/main','revision',gen_random_uuid(),'collections','{}'::jsonb,'redirects','[]'::jsonb)));
   if (select revision from source_private.sites where workspace='one' and slug='main') <> live then raise exception 'Staging changed what is live'; end if;
+  if (select count(*) from source_private.checkpoints where event='staging' and workspace='one') <> 1
+    or (select count(*) from source_private.checkpoints) <> checkpoints+1 then raise exception 'Staging is not a version'; end if;
   release := release || jsonb_build_object('generation',g+1);
 
   result := public.source_shop_publish('one','main','owner',null,'publish',release);

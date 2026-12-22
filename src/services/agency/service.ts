@@ -55,8 +55,8 @@ function agencyStore(): AgencyStore {
 
 export async function requireSchemaGuard() {
   const target = agencyStore();
-  if (!(target instanceof SupabaseAgencyStore) || !await target.schemaRemovalEnabled()) {
-    throw new ApiError(503, "schema_guard_required", "Install the shared schema removal guard first.");
+  if (!(target instanceof SupabaseAgencyStore) || !await target.schemaGuardsInstalled()) {
+    throw new ApiError(503, "schema_guard_required", "Apply schema/shared/008_dashboard.sql to the shared database first.");
   }
 }
 

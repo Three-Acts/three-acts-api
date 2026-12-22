@@ -232,7 +232,7 @@ begin
   end if;
   saved := public.source_cms(ws,website,actor_id,session_nonce,'commit',jsonb_build_object(
     'generation',input->'generation','collections',input->'collections','put',input->'put','remove',input->'remove',
-    'deletions',input->'deletions','publish',true));
+    'deletions',input->'deletions','publish',true,'event',input->'event','restoredFrom',input->'restoredFrom'));
   execute format('update %I.cms_publication set revision=$1 where id=1',shop) using (saved->>'revision')::uuid;
   return saved || jsonb_build_object('published',coalesce((outcome->>'published')::bigint,0));
 end $$;
