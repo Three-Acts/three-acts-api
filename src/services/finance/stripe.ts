@@ -20,6 +20,15 @@ function acceptsAmount(currency: string, amountMinor: number): boolean {
 export const stripeRegistration: HostedProviderRegistration = {
   id: "stripe",
   credentialKeys: ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"],
+  catalog: {
+    label: "Stripe",
+    credentials: [
+      { name: "STRIPE_SECRET_KEY", label: "Secret key" },
+      { name: "STRIPE_WEBHOOK_SECRET", label: "Webhook signing secret" }
+    ],
+    methods: [{ id: "card", label: "Card" }],
+    currencies: [...minimumMinorAmounts.keys()].map((currency) => currency.toUpperCase())
+  },
   create(read) {
     const secretKey = read("STRIPE_SECRET_KEY");
     const webhookSecret = read("STRIPE_WEBHOOK_SECRET");

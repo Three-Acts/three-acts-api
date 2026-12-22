@@ -48,8 +48,21 @@ export interface HostedPaymentProvider {
   verifyWebhook(raw: Buffer, signature: string): VerifiedEvent | null | Promise<VerifiedEvent | null>;
 }
 
+/** What an administrator needs to configure the provider in Source. */
+export type HostedProviderCatalog = {
+  label: string;
+  credentials: readonly { name: string; label: string }[];
+  methods: readonly { id: PaymentMethod; label: string }[];
+  /** Uppercase ISO codes. */
+  currencies: readonly string[];
+};
+
 export type HostedProviderRegistration = {
   id: string;
+  /** Without completed sandbox acceptance, the registry refuses live mode. */
+  status?: "sandbox-only";
+  /** Omit to keep the provider out of Source. */
+  catalog?: HostedProviderCatalog;
   credentialKeys: readonly string[];
   create(read: (key: string) => string | undefined): HostedPaymentProvider;
 };

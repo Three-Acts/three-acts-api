@@ -26,6 +26,7 @@ import {
 } from "../../domains/ecommerce/index.js";
 import { ApiError } from "../http.js";
 import { workspaceEnv } from "../workspaces.js";
+import { admitNewCheckout } from "../finance/admission.js";
 import { assertHostedTotal, hostedReturnUrls, PaymentBelowMinimum, publicPaymentOptions } from "../finance/checkout.js";
 import type { CheckoutPlan } from "../finance/store.js";
 import { simulatedCheckout } from "./simulated-checkout.js";
@@ -191,6 +192,7 @@ function readQuoteDestination(rawCountry: unknown, method: unknown): { country: 
 
 /** Rejects malformed input before reading the same live prices and stock used by checkout. */
 export async function quote(input: unknown): Promise<QuoteResponse> {
+  await admitNewCheckout();
   if (!input || typeof input !== "object") fail("Request body must be an object.");
   const body = input as Record<string, unknown>;
   const lines = validateLines(body.lines);

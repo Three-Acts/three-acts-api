@@ -4,6 +4,8 @@
 
 If a quote reports `payment_unavailable`, check `GET /api/site/readiness` for the same workspace and site. A 503 response with `error.details.check` set to `payment` points to the site's payment setup. Verify the provider, mode, allowed methods, website return origin and persistent checkout database against [the owner site guide](finance.md). Repeat readiness and request a quote after correcting the setup. An existing payment may still settle during an outage. Use its attempt reference to check the recovery queue before suggesting another payment. Never ask a shopper for their browser key or card information.
 
+`payment_paused` means an agency admin [paused payments](site-settings.md#pause-change-or-retire-payments) in Source. Callbacks and recovery continue, so open payments still settle. If a saved credential can't be read, recovery counts the attempt under `credentials`. Restore `SOURCE_SECRETS_KEY` or enter the credential again.
+
 ## Before scheduling recovery
 
 Apply `schema/migrations/20261212093000_payment_recovery.sql` after the Finance migration in every participating site database. This migration also covers attempts created before the upgrade. Keep the credentials for each provider with open attempts available, even after disabling new checkouts.

@@ -1,6 +1,6 @@
 import type { PaymentMethod } from "../../contracts/commerce/models.js";
 import { ApiError } from "../http.js";
-import { isHosted, workspaceEnv } from "../workspaces.js";
+import { currentSite, isHosted, workspaceEnv } from "../workspaces.js";
 import type { HostedPaymentProvider, HostedProviderRegistration } from "./provider.js";
 import { stripeRegistration } from "./stripe.js";
 
@@ -14,15 +14,27 @@ export function createProviderRegistry(entries: readonly HostedProviderRegistrat
     registrations.set(entry.id, entry);
   }
 
+  /** Hosted production runs test payments only when an agency admin saved that choice in Source. */
+  function demoAllowed(read: (key: string) => string | undefined): boolean {
+    return !isHosted() || process.env.VERCEL_ENV === "preview" ||
+      (read === workspaceEnv && currentSite()?.config?.payments?.mode === "test");
+  }
+
   return {
+    ids: [...registrations.keys()],
+    get: (id: string) => registrations.get(id),
+    catalog: entries.flatMap(({ id, status, catalog }) => catalog ? [{ id, ...(status ? { status } : {}), ...catalog }] : []),
     credentialKeys: entries.flatMap((entry) => entry.credentialKeys),
     resolve(name: string | undefined, read = workspaceEnv): HostedPaymentProvider {
       const entry = name && registrations.get(name);
       if (!entry) throw new ApiError(503, "payment_unconfigured", "The configured payment provider is unavailable.");
       const mode = read("PAYMENT_MODE") ?? (isHosted() ? "live" : "demo");
       const provider = entry.create(read);
+      if (entry.status === "sandbox-only" && (mode === "live" || provider.mode === "live")) {
+        throw new ApiError(503, "payment_mode_invalid", "This payment provider is available in test mode only.");
+      }
       if (provider.id !== name || provider.mode !== mode ||
-          (provider.mode !== "live" && (mode !== "demo" || (isHosted() && process.env.VERCEL_ENV !== "preview")))) {
+          (provider.mode !== "live" && (mode !== "demo" || !demoAllowed(read)))) {
         throw new ApiError(503, "payment_mode_invalid", "Check the provider key and site payment mode.");
       }
       return provider;

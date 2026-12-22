@@ -7,10 +7,12 @@ import { cloneSeedCollections } from "../../domains/cms-schema/seed/index.js";
 import { MemoryDataStore } from "../cms/memory-store.js";
 import { setDataStoreForTests } from "../cms/resolve-store.js";
 import { SupabaseDataStore } from "../cms/supabase-store.js";
+import { ApiError } from "../http.js";
 import { hasVerifiedPurchase } from "../shop/catalogue.js";
 import { listOrdersForShopper } from "../shop/orders.js";
 import { createHostedCheckout } from "./checkout.js";
 import type { HostedPaymentProvider, HostedSession } from "./provider.js";
+import { createProviderRegistry } from "./registry.js";
 import type { AttemptStore, CheckoutAttempt } from "./store.js";
 
 const key = "19f144f0-a30f-49dc-a5b9-37b4771b4390";
@@ -24,6 +26,7 @@ const order: CheckoutRequest = {
 function shop(mode: "live" | "demo") {
   let attempt: CheckoutAttempt | null = null;
   let session: HostedSession;
+  let blocked = false;
   const provider: HostedPaymentProvider = {
     id: "fixture", mode, methods: ["card"], credentialFingerprint: "fixture",
     acceptsAmount: () => true, validReference: () => true,
@@ -49,7 +52,10 @@ function shop(mode: "live" | "demo") {
     async releaseUncreated() { throw new Error("Not used"); },
     async settle(value) { return (attempt = { ...attempt!, status: value.status }); }
   };
-  const checkout = createHostedCheckout({ scope: "tenant/shop", store, provider });
+  const checkout = createHostedCheckout({
+    scope: "tenant/shop", store, provider,
+    async admit() { if (blocked) throw new ApiError(503, "payment_paused", "Paused"); }
+  });
   const start = (idempotencyKey = key) => checkout.start(order, null, idempotencyKey, async (id) => ({
     amountMinor: 1200, currency: "zar", orderNumber: `TA-${id}`, products: [],
     snapshot: {
@@ -57,7 +63,7 @@ function shop(mode: "live" | "demo") {
       provider: { email: "client@example.test", successUrl: "https://shop.example.test/done", cancelUrl: "https://shop.example.test" }
     }
   }));
-  return { checkout, provider, start, attempt: () => attempt };
+  return { checkout, provider, start, pause: () => { blocked = true; }, attempt: () => attempt, forget: () => { attempt = null; } };
 }
 
 test("the provider mode is reserved with the attempt and shown until and after settlement", async () => {
@@ -77,6 +83,26 @@ test("a payment verified in another mode cannot settle the attempt", async () =>
   Object.assign(f.provider, { mode: "live" });
   await assert.rejects(f.checkout.verify(Buffer.from(""), ""), { code: "payment_mismatch" });
   assert.equal(f.attempt()?.status, "pending");
+});
+
+test("a pause refuses a new attempt before reservation while an open one still resumes and settles", async () => {
+  const f = shop("live");
+  await f.start();
+  f.pause();
+  assert.equal((await f.start()).payment.redirectUrl, "https://pay.example.test");
+  await f.checkout.verify(Buffer.from(""), "");
+  assert.equal(f.attempt()?.status, "paid");
+  f.forget();
+  await assert.rejects(f.start(), { code: "payment_paused" });
+  assert.equal(f.attempt(), null);
+});
+
+test("a provider without sandbox acceptance is refused live", () => {
+  const registry = (mode: "live" | "demo") => createProviderRegistry([
+    { id: "fixture", status: "sandbox-only", credentialKeys: [], create: () => shop(mode).provider }
+  ]);
+  assert.equal(registry("demo").resolve("fixture", (name) => name === "PAYMENT_MODE" ? "demo" : undefined).mode, "demo");
+  assert.throws(() => registry("live").resolve("fixture", (name) => name === "PAYMENT_MODE" ? "live" : undefined), { code: "payment_mode_invalid" });
 });
 
 test("a test order is marked in history and cannot verify a review", async (t) => {
