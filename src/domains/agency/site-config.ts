@@ -26,9 +26,14 @@ export type SiteConfig = {
   secrets?: Record<string, SiteSecret>;
 };
 
-/** For copying a site. Credentials are bound to one site, so a copy starts without them. */
+/**
+ * For copying a site. Credentials are bound to one site, so a copy starts
+ * without them. A sender that used the site's own email account is left out
+ * too, because the copy would send it through the agency's account.
+ */
 export function configWithoutSecrets(config: SiteConfig): SiteConfig {
   const copy = structuredClone(config);
+  if (copy.secrets?.RESEND_API_KEY) delete copy.email;
   delete copy.secrets;
   return copy;
 }

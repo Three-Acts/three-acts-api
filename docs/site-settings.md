@@ -68,4 +68,4 @@ An agency admin can send new credentials with `"confirmCompromised": true` to re
 
 ## Email
 
-A saved sender is used for emails from that site, such as form replies and shopper account links. Save `RESEND_API_KEY` to send through the site's own Resend account. Without it, the agency's key is used, and the sender's domain must be verified in the agency's account. Sites without a saved sender use the agency sender. Invitations and editor emails always use the agency sender.
+A saved sender is used for emails from that site, such as form replies and shopper account links. Save `RESEND_API_KEY` to send through the site's own Resend account. Without it, the agency's key is used, and the sender's domain must be verified in the agency's account. A saved key can't be removed while the sender is still saved (`email_sender_active`), because the sender would move to the agency's account. Clear both, then save the sender again if you want that. A duplicated site leaves out a sender that used its own key. Sites without a saved sender use the agency sender. Invitations and editor emails always use the agency sender.

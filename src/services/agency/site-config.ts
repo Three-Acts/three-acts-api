@@ -201,6 +201,10 @@ function checkStoredTogether(key: string, before: Configured, after: Configured)
         `Remove this site’s ${label} credentials from the API environment first. Otherwise payments would switch to that account.`);
     }
   }
+  if (after.config?.email && before.config?.secrets?.RESEND_API_KEY && !after.config.secrets?.RESEND_API_KEY) {
+    throw conflict("email_sender_active",
+      "Clear this site’s email sender before removing its key, or save a new key. Otherwise its email would go out through the agency’s account.");
+  }
 }
 
 /** With every credential present, refuse a combination that checkout would refuse later. */

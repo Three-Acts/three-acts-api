@@ -379,15 +379,21 @@ test("site email uses the site's sender and key first while agency email never d
   assert.equal(await onSite(() => sendEmail(message)), "unconfigured");
   Object.assign(process.env, { EMAIL_PROVIDER: "resend", RESEND_API_KEY: "re_agency", EMAIL_FROM: "agency@example.test" });
   await onSite(() => sendEmail(message));
-  data(await patch({ secrets: { RESEND_API_KEY: null } }));
+  // Removing only the key would move the saved sender to the agency's account.
+  refused(await patch({ secrets: { RESEND_API_KEY: null } }), 409, "email_sender_active");
+  const copy = configWithoutSecrets((await stored())!);
+  assert.equal("email" in copy, false);
+  data(await patch({ email: null, secrets: { RESEND_API_KEY: null } }));
   await send();
-  data(await patch({ email: null }));
+  // Saving a sender without a key is the explicit choice to use the agency's account.
+  data(await patch({ email: { from: "shop@example.test", replyTo: "help@example.test" } }));
+  assert.ok(configWithoutSecrets((await stored())!).email);
   await send();
   assert.deepEqual(sent, [
     { key: "Bearer re_plaintext_site", from: "shop@example.test", replyTo: "help@example.test" },
     { key: "Bearer re_agency", from: "agency@example.test", replyTo: undefined },
-    { key: "Bearer re_agency", from: "shop@example.test", replyTo: "help@example.test" },
-    { key: "Bearer re_agency", from: "agency@example.test", replyTo: undefined }
+    { key: "Bearer re_agency", from: "agency@example.test", replyTo: undefined },
+    { key: "Bearer re_agency", from: "shop@example.test", replyTo: "help@example.test" }
   ]);
   assert.ok(await onSite(() => currentSite()));
 });
