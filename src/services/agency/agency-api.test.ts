@@ -1024,6 +1024,24 @@ test("site schemas are site-scoped, versioned, additive and managed by the agenc
   assert.deepEqual(data(await api("GET", path, ama)), { version: 1, collections: [courses] });
 });
 
+test("select options can be added, reordered and renamed, never removed", async t => {
+  await useAgency(t);
+  setEnv(t, { SOURCE_SHARED_CMS: "1" });
+  const path = "workspaces/cedar-house/sites/journal/schema";
+  const level = (options: { value: string; label: string }[]) =>
+    [{ id: "custom-courses", label: "Courses", fields: [{ key: "level", type: "select", label: "Level", options }] }];
+  const easy = { value: "easy", label: "Easy" };
+  const hard = { value: "hard", label: "Hard" };
+  const patch = (expectedVersion: number, collections: unknown) => api("PATCH", path, ama, { expectedVersion, collections });
+  data(await patch(0, level([easy])));
+  data(await patch(1, level([hard, { ...easy, label: "Beginner" }])));
+  const refusal = await patch(2, level([hard]));
+  refused(refusal, 422);
+  assert.match(JSON.stringify(refusal.body), /Keep every existing option of Level/);
+  // A choice cannot turn into free text, or an image into a file.
+  refused(await patch(2, [{ id: "custom-courses", label: "Courses", fields: [{ key: "level", type: "text", label: "Level" }] }]), 422);
+});
+
 test("shared sites expose only their declared editorial schema and cannot select starter collections", async t => {
   await useAgency(t);
   setEnv(t, { SOURCE_SHARED_CMS: "1", AGENCY_SUPABASE_URL: "https://db.example.test", AGENCY_SUPABASE_SERVICE_ROLE_KEY: "fixture" });

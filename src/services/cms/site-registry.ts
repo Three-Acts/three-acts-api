@@ -5,7 +5,8 @@ import {
   hasPublishWorkflow,
   toSnakeCase,
   type CmsCollection,
-  type CmsField
+  type CmsField,
+  type SelectOption
 } from "../../domains/cms-schema/index.js";
 import { ApiError } from "../http.js";
 import { currentSite, sharedCms, workspaceEnv } from "../workspaces.js";
@@ -14,8 +15,19 @@ import { formOptionsForSource } from "../forms/definitions.js";
 const scalarTypes = ["text", "textarea", "number", "boolean", "datetime"] as const;
 type ScalarType = (typeof scalarTypes)[number];
 
+// Uploads and links reuse the built-in field kinds, so editors, validation,
+// asset use tracking and published values treat them the same everywhere.
+const mediaFields = {
+  image: { type: "image", bucket: "cms-assets", accept: "image/*" },
+  video: { type: "video", bucket: "cms-assets", accept: "video/*" },
+  file: { type: "file", bucket: "cms-assets" }
+} as const;
+type MediaType = keyof typeof mediaFields;
+const fieldTypes = [...scalarTypes, ...Object.keys(mediaFields), "link", "select", "reference"];
+
 const collectionKeys = new Set(["id", "label", "fields"]);
-const fieldKeys = new Set(["key", "label", "type", "required", "format", "collectionId", "cardinality"]);
+const fieldKeys = new Set(["key", "label", "type", "required", "format", "collectionId", "cardinality", "options"]);
+const optionKeys = new Set(["value", "label"]);
 const systemKeys = new Set([...Object.keys(defaultSystemColumns), "title", "slug"]);
 const systemColumns = new Set(["tableoid", "xmin", "cmin", "xmax", "cmax", "ctid"]);
 
@@ -38,9 +50,30 @@ function scalarType(value: unknown): value is ScalarType {
   return scalarTypes.some((type) => type === value);
 }
 
+function mediaType(value: unknown): value is MediaType {
+  return typeof value === "string" && Object.hasOwn(mediaFields, value);
+}
+
+/** Stored values are permanent identifiers, so they stay plain and separate from the label editors see. */
+function selectOptions(value: unknown, path: string): SelectOption[] {
+  if (!Array.isArray(value) || !value.length || value.length > 24) {
+    throw new Error(`${path} must list from 1 to 24 options.`);
+  }
+  const values = new Set<string>();
+  return value.map((item, index) => {
+    const { value: stored, label } = descriptor(item, optionKeys, `${path}[${index}]`);
+    if (typeof stored !== "string" || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(stored)) {
+      throw new Error(`${path}[${index}].value must use 1 to 40 lowercase letters, digits and hyphens.`);
+    }
+    if (values.has(stored)) throw new Error(`${path} repeats the value ${stored}.`);
+    values.add(stored);
+    return { label: displayLabel(label, `${path}[${index}].label`), value: stored };
+  });
+}
+
 function extensionField(value: unknown, index: number, collectionId: string): CmsField {
   const path = `${collectionId}.fields[${index}]`;
-  const { key, label, type, required, format, collectionId: targetId, cardinality } = descriptor(value, fieldKeys, path);
+  const { key, label, type, required, format, collectionId: targetId, cardinality, options } = descriptor(value, fieldKeys, path);
 
   if (typeof key !== "string" || !/^[a-z][A-Za-z0-9]{0,31}$/.test(key) ||
     systemKeys.has(key) || systemColumns.has(toSnakeCase(key)) ||
@@ -52,6 +85,9 @@ function extensionField(value: unknown, index: number, collectionId: string): Cm
   }
   if (format !== undefined && (type !== "textarea" || format !== "rich-text")) {
     throw new Error(`${path}.format may only be "rich-text" on a textarea.`);
+  }
+  if (options !== undefined && type !== "select") {
+    throw new Error(`${path}.options may only be used on a select field.`);
   }
   const field = {
     key,
@@ -72,11 +108,14 @@ function extensionField(value: unknown, index: number, collectionId: string): Cm
       ...(cardinality === undefined ? {} : { cardinality })
     };
   }
-  if (!scalarType(type)) {
-    throw new Error(`${path}.type must be one of ${[...scalarTypes, "reference"].join(", ")}.`);
-  }
   if (targetId !== undefined || cardinality !== undefined) {
     throw new Error(`${path}.collectionId and cardinality may only be used on a reference field.`);
+  }
+  if (type === "select") return { ...field, type, options: selectOptions(options, `${path}.options`) };
+  if (type === "link") return { ...field, type, fragments: false };
+  if (mediaType(type)) return { ...field, ...mediaFields[type] };
+  if (!scalarType(type)) {
+    throw new Error(`${path}.type must be one of ${fieldTypes.join(", ")}.`);
   }
   return { ...field, type, ...(format === "rich-text" ? { format } : {}) };
 }

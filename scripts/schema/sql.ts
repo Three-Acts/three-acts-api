@@ -8,6 +8,7 @@
  * idempotently, and so a from-scratch full schema and a snapshot diff can
  * emit byte-identical constraint SQL for the same collection.
  */
+import { createHash } from "node:crypto";
 import { collectionRegistry, columnsForCollection, columnForField, hasPublishWorkflow, isUniqueField, publishStatuses, systemColumnsFor, type CmsCollection, type CmsField } from "../../src/domains/cms-schema/index.js";
 import { customFormIdMaxLength, customFormIdPattern } from "../../src/contracts/forms/models.js";
 
@@ -87,8 +88,14 @@ export function createTableSql(collection: CmsCollection): string {
 
 // --- Constraints -----------------------------------------------------------
 
+/** PostgreSQL silently cuts longer names, which could make two columns share one constraint. */
+const MAX_IDENTIFIER = 63;
+
 export function selectCheckConstraintName(tableName: string, column: string): string {
-  return `${tableName}_${column}_check`;
+  const name = `${tableName}_${column}_check`;
+  if (name.length <= MAX_IDENTIFIER) return name;
+  const digest = createHash("sha256").update(name).digest("hex").slice(0, 12);
+  return `${name.slice(0, MAX_IDENTIFIER - 19)}_${digest}_check`;
 }
 
 export function publishStatusCheckConstraintName(tableName: string): string {

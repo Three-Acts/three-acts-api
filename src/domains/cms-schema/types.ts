@@ -211,6 +211,8 @@ export type LinkField = FieldBase<"link"> & {
   pages?: LinkDestinationOption[];
   collections?: LinkCollectionOption[];
   sections?: LinkDestinationOption[];
+  /** False refuses a bare `#fragment`, which means nothing without a known page. Defaults to true. */
+  fragments?: boolean;
   /** Opts this field into file uploads. Without a bucket, File links accept a URL instead. */
   bucket?: string;
   accept?: string;

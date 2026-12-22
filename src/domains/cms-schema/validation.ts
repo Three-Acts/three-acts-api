@@ -89,6 +89,13 @@ export function assertRecordsValid(collection: CmsCollection, records: CmsRecord
   throw new CmsError("validation", `${refusals.length} ${refusals.length === 1 ? "item" : "items"} can't be ${action}. ${summary}.`, { details: { records: refusals } });
 }
 
+/** An uploaded file's address is rendered as a source or a download link, so it can never be a script. */
+function requireSafeSource(field: CmsField, src: string | undefined) {
+  if (src && URL.canParse(src) && ["javascript:", "vbscript:"].includes(new URL(src).protocol)) {
+    throw validationError(field, `${field.label} needs an uploaded file or a web address.`);
+  }
+}
+
 export function defaultValueForField(field: CmsField): CmsRecordValue {
   if (field.cardinality === "multiple") return "[]";
   if (field.type === "boolean") return false;
@@ -182,6 +189,7 @@ export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforce
       if (enforceRequired && field.required && !parsed) {
         throw validationError(field, `${field.label} is required.`);
       }
+      requireSafeSource(field, parsed?.src);
       return serializeImageValue(parsed);
     }
     case "video": {
@@ -192,6 +200,7 @@ export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforce
       if (enforceRequired && field.required && !parsed) {
         throw validationError(field, `${field.label} is required.`);
       }
+      requireSafeSource(field, parsed?.src);
       return serializeVideoValue(parsed);
     }
     case "file": {
@@ -201,6 +210,7 @@ export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforce
       if (enforceRequired && field.required && !parsed) {
         throw validationError(field, `${field.label} is required.`);
       }
+      requireSafeSource(field, parsed?.src);
       return serializeFileValue(parsed);
     }
     case "link": {

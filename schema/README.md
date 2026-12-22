@@ -74,7 +74,11 @@ remain scoped to each site's existing data store.
 Use the `custom-` prefix and up to 39 characters for each collection ID.
 Each collection starts with a required title and unique slug. Add up to
 24 fields with distinct lower camelCase keys and a single-line label.
-Supported types are `text`, `textarea`, `number`, `boolean`, `datetime` and `reference`.
+Supported types are `text`, `textarea`, `number`, `boolean`, `datetime`, `image`,
+`video`, `file`, `link`, `select` and `reference`. A `select` lists 1 to 24 `options`
+as `{"value", "label"}` pairs. The generated SQL checks the stored value against them,
+so rerun it after adding an option. A `link` accepts web, email and telephone
+addresses or a path on the site.
 Only a textarea accepts the optional `rich-text` format. The descriptor
 supports up to 16 collections. Source's regular collection editor
 manages the records and their publish queue. Public CMS endpoints serve
