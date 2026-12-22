@@ -176,13 +176,56 @@ test("site routes rename, archive, restore and duplicate for the people allowed 
   assert.deepEqual(copied.sites.at(-1), { slug: "copy", name: "Copy", projectKey: "copy" });
 });
 
-test("an archived site's payment settings still stop its workspace from being deleted", async t => {
-  setup(t);
+test("a site with a shop is archived or deleted only once the shop is off, a minute has passed and no payment is open", async t => {
+  const database = "https://database.example.test";
+  const prefix = "WORKSPACE_CEDAR_HOUSE__SITE_SHOP_";
+  setup(t, { [prefix + "SUPABASE_URL"]: database, [prefix + "SUPABASE_SERVICE_ROLE_KEY"]: "database-fixture" });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-22T08:00:00.000Z") });
+  let open: number | { status: number; code: string } = 0;
+  t.mock.method(globalThis, "fetch", async (input: URL | string) => {
+    const url = new URL(input);
+    assert.equal(url.origin, database);
+    if (typeof open === "object") return Response.json({ code: open.code, message: "fixture" }, { status: open.status });
+    assert.equal(url.searchParams.get("site_key"), "eq.cedar-house/shop");
+    return Response.json([], { headers: { "Content-Range": `*/${open}` } });
+  });
+  const shop = sites + "/shop";
+  const archive = () => api("DELETE", shop, hannah);
+  const remove = () => api("DELETE", "workspaces/cedar-house", ama);
+  const sell = async (features: string[]) => assert.equal((await api("PATCH", shop + "/features", hannah, { features })).status, 200);
+  const closedAt = async () => (await loadAgency({ fresh: true })).doc.workspaces.find(({ key }) => key === "cedar-house")!
+    .sites.find(({ slug }) => slug === "shop")!.shopOffAt;
+
+  // The other sites have no database, so they never had a shop.
   data(await api("DELETE", sites + "/journal", hannah));
-  process.env.WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_STRIPE_WEBHOOK_SECRET = "whsec_fixture";
-  refused(await api("DELETE", "workspaces/cedar-house", ama), 409, "finance_site_active");
-  delete process.env.WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_STRIPE_WEBHOOK_SECRET;
-  assert.equal((await api("DELETE", "workspaces/cedar-house", ama)).status, 200);
+  for (const attempt of [archive, remove]) assert.match(refused(await attempt(), 409, "shop_active").message, /^Turn off the shop on /);
+  await sell(["forms"]);
+  const first = await closedAt();
+  assert.equal(first, "2026-12-22T08:00:00.000Z");
+  for (const attempt of [archive, remove]) assert.match(refused(await attempt(), 409, "shop_closing").message, /Wait a minute/);
+  t.mock.timers.tick(59_000);
+  await sell([]);
+  assert.equal(await closedAt(), first, "another change keeps the original time");
+  refused(await archive(), 409, "shop_closing");
+  t.mock.timers.tick(1000);
+  open = 2;
+  for (const attempt of [archive, remove]) assert.match(refused(await attempt(), 409, "payments_unsettled").message, /^2 payments are still open/);
+  open = { status: 500, code: "XX000" };
+  refused(await archive(), 503, "payment_attempts_unavailable");
+  open = 0;
+
+  // Selling again starts over.
+  await sell(["commerce"]);
+  assert.equal(await closedAt(), undefined);
+  refused(await archive(), 409, "shop_active");
+  await sell([]);
+  refused(await archive(), 409, "shop_closing");
+  t.mock.timers.tick(60_000);
+  refused(await api("DELETE", shop, daniel), 403, "forbidden");
+  // A database whose payment tables were never installed has no payments.
+  open = { status: 404, code: "PGRST205" };
+  data(await archive());
+  assert.equal((await remove()).status, 200);
 });
 
 test("duplicating a managed site sets up its own hosting with the copied settings", async t => {

@@ -330,25 +330,6 @@ test("an unreadable credential stops payments without falling back, and can be r
   assert.equal(await onSite(() => workspaceEnv("STRIPE_SECRET_KEY")), secrets.STRIPE_SECRET_KEY);
 });
 
-test("a site or workspace with stored payments retires only once paused and settled", async () => {
-  await setUp();
-  const remove = () => api<unknown>("DELETE", SITE, siteAdmin);
-  refused(await remove(), 409, "payments_active");
-  refused(await api("DELETE", "workspaces/cedar-house", owner), 409, "payments_active");
-  data(await patch({ payments: { ...payments, paused: true } }));
-  refused(await remove(), 409, "payments_pausing");
-  mock.timers.tick(60_000);
-  attempts = [open("one")];
-  refused(await remove(), 409, "payments_unsettled", /^1 payment is/);
-  refused(await api("DELETE", "workspaces/cedar-house", owner), 409, "payments_unsettled");
-  attempts = { status: 500, code: "XX000" };
-  refused(await remove(), 503, "payment_attempts_unavailable");
-  attempts = [];
-  refused(await api("DELETE", SITE, editor), 403, "forbidden");
-  data(await remove());
-  assert.equal((await document()).workspaces.find(({ key }) => key === "cedar-house")!.sites.some(({ slug }) => slug === "shop"), false);
-});
-
 test("a hosted production site runs test payments only from stored settings and only after the migration", async () => {
   hosted();
   Object.assign(process.env, {

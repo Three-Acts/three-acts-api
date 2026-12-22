@@ -696,10 +696,20 @@ type UpdateSiteFeatureTarget = SiteFeatureTarget & {
   validate?: (workspace: Workspace, site: Site, features: readonly SiteFeature[]) => void;
 };
 
+/** Settings that can't be read count as a shop, so saving over them still starts the closing time. */
+function hasCommerce(site: Site, inherited?: () => SiteFeature[]): boolean {
+  try {
+    return configuredSiteFeatureSettings(site, inherited).features.includes("commerce");
+  } catch {
+    return true;
+  }
+}
+
 export const setSiteFeatures: Command<UpdateSiteFeatureTarget, SiteFeatureSettings> = (doc, context, input) => {
   const workspace = workspaceFor(doc, context, input.key);
   if (!workspaceCapabilities(doc, context.actorId, workspace).manageSites) throw forbidden();
   const site = requireSite(workspace, input.siteSlug);
+  const wasSelling = hasCommerce(site, input.inherited);
   if (input.features === null) {
     delete site.features;
   } else {
@@ -712,6 +722,8 @@ export const setSiteFeatures: Command<UpdateSiteFeatureTarget, SiteFeatureSettin
   if (input.shopInstalled) site.shop = true;
   const settings = configuredSiteFeatureSettings(site, input.inherited);
   input.validate?.(workspace, site, settings.features);
+  if (settings.features.includes("commerce")) delete site.shopOffAt;
+  else if (wasSelling) site.shopOffAt = context.now;
   return settings;
 };
 

@@ -87,6 +87,14 @@ const shops = () => Number(query("select count(*) from source_private.shops;"));
 // Every row of one shop, so any change shows.
 const contents = shop => query(query(`select string_agg(format('select %L, md5(coalesce(string_agg(t::text,''|'' order by t::text),'''')) from %I.%I t',relname,relnamespace::regnamespace,relname),' union all ' order by relname) from pg_class where relkind='r' and relnamespace=${literal(shop)}::regnamespace;`) + " order by 1;");
 const features = ["auth", "commerce", "forms", "order-history"];
+const setFeatures = (slug, selected) => call("PATCH", site(slug) + "/features", { token: admin, body: { features: selected } });
+/** Turns the shop off as if it had happened two minutes ago. */
+const closeShop = async slug => {
+  await setFeatures(slug, ["forms"]);
+  const document = JSON.parse(query("select document from public.agency_documents where id='agency';"));
+  document.workspaces.find(x => x.key === "cedar-house").sites.find(x => x.slug === slug).shopOffAt = new Date(Date.now() - 120_000).toISOString();
+  query(`update public.agency_documents set document=${literal(JSON.stringify(document))}, version=version+1 where id='agency';`);
+};
 
 try {
   // Turning on a shop ---------------------------------------------------------
@@ -250,9 +258,17 @@ try {
   assert.equal((await unsettledPayments("cedar-house", "shop")).total, 1);
   assert.equal((await unsettledPayments("cedar-house", "journal")).total, 0);
   assert.equal((await unsettledPayments("cedar-house", "careers")).total, 0);
-  await call("DELETE", site("shop"), { token: owner, status: 409 });
+  const refusal = async status => (await call("DELETE", site("shop"), { token: owner, status })).code;
+  assert.equal(await refusal(409), "shop_active");
+  await setFeatures("shop", ["forms"]);
+  assert.equal(await refusal(409), "shop_closing");
+  await closeShop("shop");
+  assert.equal(await refusal(409), "payments_unsettled");
   query("alter function public.source_shop(text,text,text,text,text,jsonb) rename to source_shop_off;");
-  assert.equal((await call("DELETE", site("shop"), { token: owner, status: 503 })).code, "payment_attempts_unavailable");
+  assert.equal(await refusal(503), "payment_attempts_unavailable");
+  query("alter function public.source_shop_off(text,text,text,text,text,jsonb) rename to source_shop;");
+  await setFeatures("shop", features);
+  query("alter function public.source_shop(text,text,text,text,text,jsonb) rename to source_shop_off;");
   await call("GET", "/shop/products", { status: 503 });
   assert.match((await call("GET", records("products"), { token: admin, status: 503 })).message, /006_shops\.sql/);
   await call("GET", records("custom-news"), { token: admin });
@@ -280,9 +296,13 @@ try {
   query("alter function public.source_shop_install_off(text,text,text,text) rename to source_shop_install;");
 
   const kept = contents(a);
+  await closeShop("shop");
   await call("DELETE", site("shop"), { token: owner });
   await call("GET", "/shop/products", { status: 404 });
   await call("POST", site("shop") + "/restore", { token: owner });
+  // The shop comes back as it was archived, turned off.
+  await call("GET", "/shop/products", { status: 404 });
+  await setFeatures("shop", features);
   assert.equal(contents(a), kept, "archiving and restoring keeps every shop record");
   assert.equal((await call("GET", "/shop/products")).products[0].title, "Teapot");
   await call("GET", `/shop/orders/${order.orderNumber}`, { token: account.token });

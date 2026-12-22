@@ -36,7 +36,8 @@ export function inheritedSiteFeatures(workspaceKey: string, siteSlug: string): S
     : resolveFeatureConfiguration([...new Set(value.split(",").map((part) => part.trim()).filter(Boolean))]);
 }
 
-function effectiveSiteFeatures(workspaceKey: string, site: { slug: string; features?: SiteFeature[] }): SiteFeature[] {
+/** What a website has turned on, from its saved override or the server's configuration. */
+export function effectiveSiteFeatures(workspaceKey: string, site: { slug: string; features?: SiteFeature[] }): SiteFeature[] {
   return site.features === undefined
     ? inheritedSiteFeatures(workspaceKey, site.slug)
     : resolveFeatureConfiguration(site.features);

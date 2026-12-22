@@ -57,7 +57,7 @@ import { writeInitialSiteSettings } from "../cms/initial-settings.js";
 import { getBlobStore } from "../cms/resolve-store.js";
 import { projectSharing, projectSharingConfigured, requireUnboundContentSite } from "../cms/project-content.js";
 import { availableSiteFeatures, inheritedSiteFeatures } from "../features.js";
-import { requireFinanceUnconfiguredForRetirement, settledFinanceSites } from "../finance/lifecycle.js";
+import { requireSettledShop, settledShops } from "../finance/lifecycle.js";
 import { requireUnboundShopSite } from "../shop/project-binding.js";
 import { agencyEnabled, sharedCms } from "../workspaces.js";
 import { EmailDeliveryError, sendInvitationEmail } from "./mailer.js";
@@ -132,7 +132,7 @@ function validateSiteMove(workspace: Workspace, site: Site): void {
 
 function validateSiteRetirement(workspace: Workspace, site: Site, settled: ReadonlySet<string>): void {
   validateSiteMove(workspace, site);
-  requireFinanceUnconfiguredForRetirement(workspace.key, site, settled);
+  requireSettledShop(workspace.key, site, settled);
 }
 
 /** Checks open payments for sites the actor may retire. The command repeats the permission check. */
@@ -140,7 +140,7 @@ async function settledBeforeRetirement({ doc, person }: Context, key: string, si
   const workspace = doc.workspaces.find((candidate) => candidate.key === key);
   const capabilities = workspace && workspaceCapabilities(doc, person.id, workspace);
   if (!workspace || !(siteSlug === undefined ? capabilities?.delete : capabilities?.manageSites)) return new Set();
-  return settledFinanceSites(key, workspace.sites.filter(({ slug }) => siteSlug === undefined || slug === siteSlug));
+  return settledShops(key, workspace.sites.filter(({ slug }) => siteSlug === undefined || slug === siteSlug));
 }
 
 
@@ -264,11 +264,8 @@ route("DELETE", "workspaces/:key", async (context) => {
   const { result } = await run(context, deleteWorkspace, {
     key: context.params.key,
     validateRemoval: (workspace) => {
+      // Archived sites settled before they were archived, and nothing can open a payment on one.
       for (const site of workspace.sites) validateSiteRetirement(workspace, site, settled);
-      // Archiving already required these to settle. Environment settings may have been added back since.
-      for (const { site } of workspace.archivedSites ?? []) {
-        requireFinanceUnconfiguredForRetirement(workspace.key, site, new Set([site.slug]));
-      }
     }
   });
   return { deleted: result.key, name: result.name };

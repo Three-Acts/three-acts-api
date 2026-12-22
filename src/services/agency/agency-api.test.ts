@@ -158,17 +158,6 @@ const hannah = tokenFor(P.hannah);
 const daniel = tokenFor(P.daniel);
 const lena = tokenFor(P.lena);
 
-test("site and workspace retirement retain configured Stripe callback destinations", async (t) => {
-  await useAgency(t);
-  const stripeWebhook = "WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_STRIPE_WEBHOOK_SECRET";
-  const journal = "workspaces/cedar-house/sites/journal";
-  setEnv(t, { [stripeWebhook]: "whsec_fixture", WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_PAYMENT_PROVIDER: undefined });
-  refused(await api("DELETE", journal, hannah), 409, "finance_site_active");
-  refused(await api("DELETE", "workspaces/cedar-house", cameron), 409, "finance_site_active");
-  delete process.env[stripeWebhook];
-  assert.equal(data<WorkspaceView>(await api("DELETE", journal, hannah)).sites.some(({ slug }) => slug === "journal"), false);
-});
-
 test("workspace administrators configure site features without changing sibling sites", async (t) => {
   await useAgency(t);
   const scope = { workspace: "cedar-house", site: "main" };
