@@ -4,7 +4,10 @@ import {
   type AgencyDocument, type Command, type SiteHosting, type WorkspaceView
 } from "../../domains/agency/index.js";
 import { inheritedSiteFeatures } from "../features.js";
-import { RejectedWrite, recoverBuild, configureProject, createProject, deployGit, freeNames, generate, managedSites, policy, repositoryReady, verifyTemplate } from "./providers.js";
+import {
+  HostingError, RejectedWrite, recoverBuild, recoverProject, recoverRepository, requireNoProject, requireNoRepository,
+  configureProject, createProject, deployGit, freeNames, generate, managedSites, policy, repositoryReady, verifyTemplate
+} from "./providers.js";
 import { managedBucketName } from "../cms/site-buckets.js";
 import { mutateAgency, queryAgency } from "./service.js";
 
@@ -30,7 +33,8 @@ export function hostingView(doc: AgencyDocument, actor: string, view: WorkspaceV
       state: h.state === "working" && (h.expires ?? 0) <= Date.now() ? "failed" : h.state, step: h.step,
       repository: h.repoId ? "https://github.com/" + h.org + "/" + h.repo : undefined,
       visibility: h.visibility, stagingUrl: h.stagingUrl, productionUrl: h.productionUrl,
-      productionBuild: h.productionBuild, stagingBuild: h.stagingBuild
+      productionBuild: h.productionBuild, stagingBuild: h.stagingBuild,
+      ...(h.problem && h.state !== "ready" ? { problem: { provider: h.problem.provider, message: h.problem.message } } : {})
     };
     return { ...site, hosting };
   }) });
@@ -70,6 +74,9 @@ export async function availability({ doc, person, params: { key }, body }: Reque
   return { slug, org, visibility, ...result, alternative, ...(process.env.R2_SITE_DOMAIN && { bucket: managedBucketName(slug) }) };
 }
 
+/** An absent resource may still be on its way for this long after a lost reply. */
+const SETTLE_MS = 60_000;
+
 /**
  * Creates a site with its hosting, or resumes a stopped setup with `retry`.
  * `source` names a site in the same workspace to copy the settings of.
@@ -100,16 +107,25 @@ export async function provision(request: Request, retry = false, source?: string
     }
     const host = bindings[identity];
     if (!host || host.team !== team || host.org !== org || !w.sites.some(s => s.slug === slug) ||
-        (host.lease && (host.expires ?? 0) > Date.now()) || host.state === "ready" || host.state === "reconcile" ||
+        (host.lease && (host.expires ?? 0) > Date.now()) || host.state === "ready" ||
         (!host.repoId && host.visibility !== visibility)) throw changed();
+    delete host.problem;
     Object.assign(host, { state: "working", lease, expires: Date.now() + 120000 });
     return host;
   };
-  let { result: host } = await mutateAgency(reserve, id, undefined);
+  const reservation = await mutateAgency(reserve, id, undefined);
+  let host = reservation.result;
+  const siteCreatedAt = reservation.doc.workspaces.find(w => w.key === key)!.sites.find(s => s.slug === slug)!.createdAt;
   const save: Command<Partial<SiteHosting>, SiteHosting> = (doc, _, patch) => {
     const site = authorize(doc, id, key).sites.find(s => s.slug === slug);
     const row = doc.hosting?.[identity];
     if (!site || row?.lease !== lease) throw changed();
+    // One provider resource never serves two sites, archived ones included.
+    const ids = [patch.repoId, patch.productionId, patch.stagingId].filter(value => value !== undefined);
+    if (ids.length && Object.entries(doc.hosting ?? {}).some(([other, h]) => other !== identity &&
+        ids.some(value => value === h.repoId || value === h.productionId || value === h.stagingId))) {
+      throw new HostingError(patch.repoId === undefined ? "vercel" : "github", "This resource already belongs to another site in Source. Check both sites’ hosting before retrying.");
+    }
     Object.assign(row, patch);
     if (row.state === "working") row.expires = Date.now() + 120000;
     else { delete row.lease; delete row.expires; }
@@ -122,45 +138,63 @@ export async function provision(request: Request, retry = false, source?: string
     return doc;
   };
   type Attempt = NonNullable<SiteHosting["pending"]>;
-  // Persist intent before provider writes. A lost reply or database failure
-  // can never turn into another create for the same managed resource.
+  // Persist intent before provider writes. After a lost reply or database
+  // failure, `recover` looks for the result before anything is created again.
   async function once(kind: Attempt["kind"], create: (token: string) => Promise<string | number>) {
-    const pending = { kind, token: randomUUID() };
+    const pending = { kind, token: randomUUID(), startedAt: new Date().toISOString() };
     await progress({ pending });
     const value = await create(pending.token);
     await progress({ [kind]: value, pending: undefined });
   }
-  // Only IDs returned by a successful creation and recorded under this lease
-  // can be resumed. A name collision never grants access to an existing project.
-  try {
-    if (host.pending) {
-      const { kind, token } = host.pending;
-      if (kind !== "productionBuild" && kind !== "stagingBuild") return progress({ state: "reconcile" });
-      const build = await recoverBuild(host, kind === "stagingBuild", token);
-      await progress({ [kind]: build, pending: undefined });
+  /** Finds what a lost reply created. Throws when something is there that this attempt can't be shown to have made. */
+  async function recover({ kind, token, startedAt }: Attempt) {
+    const value = kind === "repoId" ? await recoverRepository(host, startedAt)
+      : kind === "productionId" ? await recoverProject(host, slug, startedAt)
+      : kind === "stagingId" ? await recoverProject(host, slug + "-staging", startedAt)
+      : await recoverBuild(host, kind === "stagingBuild", token);
+    if (value === undefined && startedAt && Date.now() - Date.parse(startedAt) < SETTLE_MS) {
+      throw kind === "repoId"
+        ? new HostingError("github", "GitHub may still be creating the repository. Wait a minute, then retry.")
+        : new HostingError("vercel", "Vercel may still be working on the last request. Wait a minute, then retry.");
     }
+    // Nothing was created, so the next step can safely ask again.
+    await progress({ ...(value === undefined ? {} : { [kind]: value }), pending: undefined });
+  }
+  // An ID is recorded only from a successful creation or with proof that this
+  // setup created it. A name collision never grants access to an existing resource.
+  try {
+    if (host.pending) await recover(host.pending);
     if (!host.repoId) {
       if (retry) await verifyTemplate();
+      await requireNoRepository(host);
       await once("repoId", () => generate(host));
     }
     await repositoryReady(host);
     if (!host.productionUrl) {
       await progress({ step: "production" });
-      if (!host.productionId) await once("productionId", () => createProject(host, slug));
-      await progress({ productionUrl: await configureProject(host, key, slug, false) });
+      if (!host.productionId) {
+        await requireNoProject(slug);
+        await once("productionId", () => createProject(host, slug));
+      }
+      await progress({ productionUrl: await configureProject(host, key, slug, false, siteCreatedAt) });
     }
     if (!host.stagingUrl) {
       await progress({ step: "staging" });
-      if (!host.stagingId) await once("stagingId", () => createProject(host, slug + "-staging"));
-      await progress({ stagingUrl: await configureProject(host, key, slug, true) });
+      if (!host.stagingId) {
+        await requireNoProject(slug + "-staging");
+        await once("stagingId", () => createProject(host, slug + "-staging"));
+      }
+      await progress({ stagingUrl: await configureProject(host, key, slug, true, siteCreatedAt) });
     }
     await progress({ step: "deploy" });
     if (!host.productionBuild) await once("productionBuild", token => deployGit(host, false, undefined, token));
     if (!host.stagingBuild) await once("stagingBuild", token => deployGit(host, true, undefined, token));
     return await progress({ step: "complete", state: "ready" });
   } catch (error) {
-    if (error instanceof RejectedWrite) return progress({ state: "failed", pending: undefined });
+    if (!(error instanceof HostingError)) console.warn("[hosting] setup stopped", error instanceof Error ? error.name : "unknown");
+    const problem = error instanceof HostingError ? { provider: error.provider, message: error.message } : undefined;
+    if (error instanceof RejectedWrite) return progress({ state: "failed", pending: undefined, problem });
     const ambiguous = host.pending && !host.pending.kind.endsWith("Build");
-    return progress({ state: ambiguous ? "reconcile" : "failed" });
+    return progress({ state: ambiguous ? "reconcile" : "failed", problem });
   }
 }

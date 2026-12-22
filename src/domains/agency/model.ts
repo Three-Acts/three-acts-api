@@ -141,13 +141,20 @@ export type AgencySettings = {
   clientsCanInvite: boolean;
 };
 
+export type HostingProvider = "github" | "vercel" | "cloudflare";
+/** Why setup stopped, in Source's own words. Never provider response text. */
+export type HostingProblem = { provider: HostingProvider; message: string };
+
 /** Internal only. No credentials are stored in the directory. */
 export type SiteHosting = {
   org: string; team: string; repo: string; visibility: "public" | "private";
   repoId?: number; productionId?: string; stagingId?: string;
   productionUrl?: string; stagingUrl?: string;
   state: "working" | "failed" | "ready" | "reconcile";
-  pending?: { kind: "repoId" | "productionId" | "stagingId" | "productionBuild" | "stagingBuild"; token: string };
+  pending?: { kind: "repoId" | "productionId" | "stagingId" | "productionBuild" | "stagingBuild"; token: string;
+    /** When the provider write was about to be sent. Rows without it can never prove what they created. */
+    startedAt?: string };
+  problem?: HostingProblem;
   step: "repository" | "production" | "staging" | "deploy" | "complete";
   lease?: string; expires?: number;
   productionBuild?: string; stagingBuild?: string;

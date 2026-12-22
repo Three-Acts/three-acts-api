@@ -1059,7 +1059,7 @@ test("shared sites expose only their declared editorial schema and cannot select
   assert.deepEqual(await listed("sibling"), system);
 });
 
-test("managed hosting checks all names, requires agency consent and resumes only recorded Git links", async t => {
+test("managed hosting checks all names, requires agency consent and resumes only proven Git links", async t => {
   await useAgency(t);
   setEnv(t, {
     SOURCE_MANAGED_SITES: "1", SOURCE_SHARED_CMS: "1", SOURCE_GITHUB_TOKEN: "github-only",
@@ -1091,7 +1091,7 @@ test("managed hosting checks all names, requires agency consent and resumes only
       assert.equal(auth, "Bearer github-only");
       if (pathname === "/repos/Studio/template") return Response.json({ full_name: "Studio/template", is_template: true, default_branch: "main" });
       if (pathname.endsWith("/generate")) {
-        const repo = { full_name: "Studio/" + body.name, id: 42, private: body.private, default_branch: "main" };
+        const repo = { full_name: "Studio/" + body.name, id: 42 + repos.size, private: body.private, default_branch: "main" };
         repos.set(body.name, repo);
         if (body.name === "ambiguous") throw new Error("Lost response");
         return Response.json(repo);
@@ -1105,7 +1105,7 @@ test("managed hosting checks all names, requires agency consent and resumes only
     assert.equal(auth, "Bearer vercel-only");
     if (pathname === "/v11/projects") {
       const p = { id: "prj_" + projects.size, accountId: "team_example", name: body.name,
-        link: { org: "Studio", repo: body.gitRepository.repo.split("/")[1], type: "github", repoId: 42, productionBranch: "main" } };
+        link: { org: "Studio", repo: body.gitRepository.repo.split("/")[1], type: "github", repoId: (repos.get(body.name.replace(/-staging$/, "")) as { id: number }).id, productionBranch: "main" } };
       projects.set(p.id, p);
       return Response.json(p);
     }
@@ -1184,7 +1184,9 @@ test("managed hosting checks all names, requires agency consent and resumes only
   await assert.rejects(checkBuild(current, "dpl_recovered", "reviewed"), { status: 503 });
   const ambiguous = data(await api<View>("POST", path, ama, { ...request, slug: "ambiguous" })).sites.at(-1)!;
   assert.equal(ambiguous.hosting?.state, "reconcile");
-  refused(await api("POST", path + "/ambiguous/provision", ama, { confirm: true }), 409);
+  const unproven = data(await api<View>("POST", path + "/ambiguous/provision", ama, { confirm: true })).sites.at(-1)!;
+  assert.equal(unproven.hosting?.state, "reconcile");
+  assert.equal(writes.filter(w => w.path.endsWith("/generate")).length, 2);
   const beforeDrift = writes.length;
   setEnv(t, { AGENCY_SUPABASE_URL: "https://db.example.org", AGENCY_SUPABASE_SERVICE_ROLE_KEY: "fixture" });
   const scope = { workspace: "cedar-house", site: "example-2", token: ama, method: "POST" };

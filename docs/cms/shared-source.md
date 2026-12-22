@@ -75,4 +75,15 @@ Set the following on the API production deployment. GitHub must be able to read 
 
 Source reserves the site before generating any resources. The admin receives an empty CMS, a repository and two Git-linked projects. Preview builds read public content. Only the staging project's production environment gets its own build credential. Keep Vercel system variables enabled. A staging build sends its deployment ID so Source can verify the project, Git link and requested revision. The staging URL is shareable. The live CMS publish action requires a verified primary custom domain.
 
-If setup stops, refresh the workspace and choose Retry setup. A lost deployment response is matched by its original operation ID. A lost repository or project creation response may require manual verification. For a reconcile state, confirm ownership and immutable provider IDs against the original request before an operator repairs the binding. Never infer ownership by name. Archiving a site in Source leaves external resources and the hosting binding intact.
+If setup stops, agency administrators see which provider stopped it and what to do. Fix the cause and choose Retry setup. Provider response text is never stored or shown.
+
+Source records the start time before it asks a provider to create anything. When the reply is lost, setup enters the `reconcile` state and Retry looks for the result:
+
+- **Repository**: adopted only if it has the expected owner, name and visibility, was generated from `SOURCE_WEB_TEMPLATE`, still has its single initial commit and was created between two minutes before and five minutes after the recorded start.
+- **Vercel project**: adopted only if it has the exact name and team, is linked to the recorded repository ID on `main`, has the build settings Source uses, serves no custom domain and was created in the same window.
+- **Build**: matched by its original operation ID.
+- **R2 bucket**: refused if it was created before the site.
+
+When nothing exists, Source waits a minute after the original request and creates it again. In every other case setup stays in `reconcile` and says what doesn't match. Check who owns that resource. Rename it, or delete it if nobody needs it, then retry. An attempt stored without a start time is never adopted. Neither is a resource recorded for another site.
+
+Archiving a site in Source leaves its repository, projects, bucket and hosting binding intact. The public website keeps serving its last build until someone takes it down at the hosting provider.
