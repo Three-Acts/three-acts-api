@@ -608,6 +608,40 @@ export const updateSite: Command<UpdateSiteInput, Site> = (doc, context, input) 
   return site;
 };
 
+export type DuplicateSiteInput = {
+  key: unknown;
+  /** The site to copy. */
+  siteSlug: unknown;
+  name: unknown;
+  slug: unknown;
+  /** Features the source gets from the server's configuration when it has no override. */
+  inherited?: () => SiteFeature[];
+};
+
+/** Optional settings other parts of the agency document add to a site. */
+type SiteSettings = { forms?: unknown; config?: Record<string, unknown> };
+
+/** A new, empty site with the source's setup. Content, media, addresses and secrets stay with the source. */
+export const duplicateSite: Command<DuplicateSiteInput, Site> = (doc, context, input) => {
+  const workspace = workspaceFor(doc, context, input.key);
+  if (!isAgencyAdmin(doc, context.actorId)) throw forbidden("An agency administrator must duplicate a site.");
+  const source: Site & SiteSettings = requireSite(workspace, input.siteSlug);
+  const { features } = configuredSiteFeatureSettings(source, input.inherited);
+  const copy: Site & SiteSettings = createSite(doc, context, {
+    key: workspace.key, name: input.name, slug: input.slug, projectKey: source.projectKey
+  });
+  copy.features = [...features];
+  if (source.collections) copy.collections = structuredClone(source.collections);
+  if (source.schemaVersion !== undefined) copy.schemaVersion = source.schemaVersion;
+  if (source.forms !== undefined) copy.forms = structuredClone(source.forms);
+  if (source.config !== undefined) {
+    const config = structuredClone(source.config);
+    delete config.secrets;
+    copy.config = config;
+  }
+  return copy;
+};
+
 /** A move changes membership only. Keep the site's permanent data and deployment identity. */
 export const moveSite: Command<{
   key: unknown;

@@ -13,6 +13,7 @@ import {
   createWorkspace,
   deleteProject,
   deleteWorkspace,
+  duplicateSite,
   directoryView,
   invitationAccount,
   inviteMember,
@@ -526,6 +527,31 @@ test("a restored site survives changes to its project", () => {
   shop = run(shop, admin, moveSite, { key, siteSlug: "shop", projectKey: "campaign" }).doc;
   shop = run(shop, admin, archiveSite, { key, siteSlug: "shop" }).doc;
   refused(shop, admin, deleteProject, { key, projectKey: "campaign" }, "address_taken", 409);
+});
+
+test("duplicating copies the setup without secrets, addresses or another person's say", () => {
+  const key = "cedar-house";
+  const doc = run(sample(), P.hannah.id, renameProject, { key, projectKey: "shop", name: "Retail" }).doc;
+  const source = Object.assign(cedar(doc).sites.find(({ slug }) => slug === "shop")!, {
+    collections: [{ id: "custom-shows", fields: [] }], schemaVersion: 4, previewImageUrl: "https://images.example/shop.jpg",
+    forms: { version: 2, definitions: [{ id: "contact" }] },
+    config: { version: 5, shop: { currency: "EUR" }, secrets: { RESEND_API_KEY: { cipher: "private-cipher" } } }
+  });
+  const input = { key, siteSlug: "shop", name: "Second shop", slug: "shop-two" };
+  refused(doc, P.hannah.id, duplicateSite, input, "forbidden", 403);
+  refused(doc, P.daniel.id, duplicateSite, input, "forbidden", 403);
+  refused(doc, P.ama.id, duplicateSite, { ...input, siteSlug: "missing" }, "not_found");
+  refused(doc, P.ama.id, duplicateSite, { ...input, slug: "journal" }, "address_taken");
+  const copied = run(doc, P.ama.id, duplicateSite, { ...input, inherited: () => ["analytics"] });
+  assert.deepEqual(copied.result, {
+    slug: "shop-two", name: "Second shop", createdAt: NOW, projectKey: "shop", features: ["analytics"],
+    collections: source.collections, schemaVersion: 4, forms: source.forms, config: { version: 5, shop: { currency: "EUR" } }
+  });
+  assert.ok(cedar(copied.doc).sites.some(({ slug }) => slug === "shop"));
+  assert.match(JSON.stringify(cedar(copied.doc).sites.find(({ slug }) => slug === "shop")), /private-cipher/);
+  // A plain older site has none of the optional settings.
+  const plain = run(sample(), P.ama.id, duplicateSite, { key, siteSlug: "main", name: "Copy", slug: "copy", inherited: () => [] }).result;
+  assert.deepEqual(plain, { slug: "copy", name: "Copy", createdAt: NOW, features: [] });
 });
 
 test("ownership moves only from the owner to an admin", () => {

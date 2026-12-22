@@ -6,7 +6,7 @@ import type { WorkspaceView } from "../../domains/agency/index.js";
 import { SAMPLE_PEOPLE as P, sampleAgency } from "../../domains/agency/sample.js";
 import agency from "../../routes/cms/agency/[...path].js";
 import type { ApiResponse } from "../http.js";
-import { setAgencyStoreForTests } from "./service.js";
+import { loadAgency, setAgencyStoreForTests } from "./service.js";
 import { MemoryAgencyStore } from "./store.js";
 
 const SECRET = "fixture-auth-secret";
@@ -16,7 +16,8 @@ const ama = tokenFor(P.ama);
 const hannah = tokenFor(P.hannah);
 const daniel = tokenFor(P.daniel);
 
-type View = WorkspaceView;
+type Hosting = { state: string; step: string; stagingUrl?: string; productionUrl?: string; problem?: { provider: string; message: string } };
+type View = Omit<WorkspaceView, "sites"> & { sites: (WorkspaceView["sites"][number] & { hosting?: Hosting })[] };
 type Result = { status?: number; body?: ApiResponse<View> };
 
 async function api(method: string, path: string, token: string, body?: unknown): Promise<Result> {
@@ -45,10 +46,10 @@ function refused({ status, body }: Result, expected: number, code?: string) {
   return body.error;
 }
 
-function setup(t: TestContext) {
+function setup(t: TestContext, env: Record<string, string> = {}, doc = sampleAgency()) {
   const previous = process.env;
-  process.env = { PATH: previous.PATH, NODE_ENV: "test", AGENCY_STORE: "memory", AUTH_SECRET: SECRET, CMS_AUTH_MODE: "env" };
-  setAgencyStoreForTests(new MemoryAgencyStore(sampleAgency()));
+  process.env = { PATH: previous.PATH, NODE_ENV: "test", AGENCY_STORE: "memory", AUTH_SECRET: SECRET, CMS_AUTH_MODE: "env", ...env };
+  setAgencyStoreForTests(new MemoryAgencyStore(doc));
   t.after(() => {
     setAgencyStoreForTests(undefined);
     process.env = previous;
@@ -56,7 +57,93 @@ function setup(t: TestContext) {
 }
 
 const sites = "workspaces/cedar-house/sites";
-test("site routes rename, archive and restore for the people allowed to", async t => {
+const hosted = {
+  SOURCE_MANAGED_SITES: "1", SOURCE_SHARED_CMS: "1", SOURCE_GITHUB_TOKEN: "github-token-value",
+  SOURCE_GITHUB_ORG: "Studio", SOURCE_WEB_TEMPLATE: "template", SOURCE_VERCEL_TOKEN: "vercel-token-value",
+  SOURCE_VERCEL_TEAM_ID: "team_example", SOURCE_REPO_VISIBILITY: "private",
+  SOURCE_API_ORIGIN: "https://api.example.org", R2_PUBLIC_ORIGIN: "https://media.example.org",
+  SOURCE_STAGING_KEY: "staging-master-key-for-fixtures-only"
+};
+type Kind = "repo" | "production" | "staging";
+type Repo = Record<string, unknown> & { id: number; full_name: string; commits: number };
+type Project = Record<string, unknown> & { id: string; name: string; domains: { name: string; verified: boolean }[] };
+
+/** GitHub and Vercel as documented, with one write that can go wrong. */
+function providers(t: TestContext) {
+  const state = {
+    repos: new Map<string, Repo>(), projects: new Map<string, Project>(), creates: [] as string[],
+    /** `lost`: created, but the reply never arrives. `dropped`: never created. A number: refused with that status. */
+    fail: undefined as { on: Kind; how: "lost" | "dropped" | number } | undefined,
+    reads: undefined as { host: string; status: number } | undefined,
+    bucket: undefined as string | undefined
+  };
+  const missing = () => Response.json({ message: "provider-private" }, { status: 404 });
+  const rejected = (status: number) => Response.json({ error: { message: "provider-private github-token-value vercel-token-value" } }, { status });
+  function write<T>(kind: Kind, create: () => T): Response {
+    state.creates.push(kind);
+    const how = state.fail?.on === kind ? state.fail.how : undefined;
+    if (typeof how === "number") return rejected(how);
+    if (how === "dropped") throw new Error("socket closed github-token-value");
+    const created = create();
+    if (how === "lost") throw new Error("socket closed vercel-token-value");
+    return Response.json(created, { status: 201 });
+  }
+  t.mock.method(globalThis, "fetch", async (input: URL | string, init: RequestInit) => {
+    const { hostname, pathname } = new URL(input);
+    if (hostname.endsWith(".vercel.app")) return new Response(null, { status: 404, headers: { "x-vercel-error": "DEPLOYMENT_NOT_FOUND" } });
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    if (!body && state.reads?.host === hostname) return rejected(state.reads.status);
+    if (hostname === "api.cloudflare.com") {
+      return state.bucket === undefined ? missing() : Response.json({ result: { name: "bucket", creation_date: state.bucket } });
+    }
+    if (hostname === "api.github.com") {
+      if (pathname === "/repos/Studio/template") return Response.json({ full_name: "Studio/template", is_template: true, default_branch: "main" });
+      if (pathname.endsWith("/generate")) {
+        return write("repo", () => {
+          const repo: Repo = {
+            id: 100 + state.repos.size, full_name: "Studio/" + body.name, owner: { login: "Studio" }, private: body.private,
+            visibility: body.private ? "private" : "public", fork: false, default_branch: "main",
+            template_repository: { full_name: "Studio/template" }, created_at: new Date().toISOString(), commits: 1
+          };
+          state.repos.set(body.name, repo);
+          return repo;
+        });
+      }
+      const [, , , name, rest] = pathname.split("/");
+      const repo = state.repos.get(name);
+      if (!repo) return missing();
+      if (rest === "commits") return Response.json(Array.from({ length: Math.min(repo.commits, 2) }, () => ({})));
+      return Response.json(repo);
+    }
+    assert.equal(hostname, "api.vercel.com");
+    if (pathname === "/v11/projects") {
+      return write(body.name.endsWith("-staging") ? "staging" : "production", () => {
+        const repo = body.gitRepository.repo.split("/")[1];
+        const project: Project = {
+          id: "prj_" + (state.projects.size + 1), name: body.name, accountId: "team_example", createdAt: Date.now(),
+          framework: body.framework, installCommand: body.installCommand, domains: [{ name: body.name + ".vercel.app", verified: true }],
+          link: { type: "github", org: "Studio", repo, repoId: state.repos.get(repo)!.id, productionBranch: "main" }
+        };
+        state.projects.set(body.name, project);
+        return project;
+      });
+    }
+    if (pathname === "/v13/deployments") return Response.json({ id: "dpl_" + state.creates.length, projectId: body.project });
+    if (pathname === "/v6/deployments") return Response.json({ deployments: [] });
+    const [, , , id, rest] = pathname.split("/");
+    const project = [...state.projects.values()].find(p => p.id === id || p.name === id);
+    if (!project) return missing();
+    if (rest === "env") return Response.json({ created: true });
+    if (rest === "domains") return Response.json({ domains: project.domains });
+    return Response.json(project);
+  });
+  return state;
+}
+
+const request = { name: "Launch", slug: "launch", visibility: "private", confirm: true };
+const launch = (view: View) => view.sites.find(({ slug }) => slug === "launch")!.hosting!;
+const binding = async () => (await loadAgency({ fresh: true })).doc.hosting!["cedar-house/launch"];
+test("site routes rename, archive, restore and duplicate for the people allowed to", async t => {
   setup(t);
   const journal = sites + "/journal";
   refused(await api("PATCH", journal, daniel, { name: "News" }), 403, "forbidden");
@@ -67,11 +154,15 @@ test("site routes rename, archive and restore for the people allowed to", async 
   const archived = data(await api("DELETE", journal, hannah));
   assert.equal(archived.archivedSites?.[0].name, "News");
   refused(await api("PATCH", journal, hannah, { name: "Hidden" }), 404, "not_found");
+  refused(await api("POST", journal + "/duplicate", ama, { name: "Copy", slug: "copy" }), 404, "not_found");
   refused(await api("POST", journal + "/restore", daniel, {}), 403, "forbidden");
   assert.equal(data(await api("GET", "workspaces/cedar-house", daniel)).archivedSites, undefined);
   const restored = data(await api("POST", journal + "/restore", hannah, {}));
   assert.deepEqual(restored.sites.find(({ slug }) => slug === "journal"), renamed.sites.find(({ slug }) => slug === "journal"));
   refused(await api("POST", journal + "/restore", hannah, {}), 404, "not_found");
+  refused(await api("POST", journal + "/duplicate", hannah, { name: "Copy", slug: "copy" }), 403, "forbidden");
+  const copied = data(await api("POST", journal + "/duplicate", ama, { name: "Copy", slug: "copy" }));
+  assert.deepEqual(copied.sites.at(-1), { slug: "copy", name: "Copy", projectKey: "copy" });
 });
 
 test("an archived site's payment settings still stop its workspace from being deleted", async t => {
@@ -81,4 +172,30 @@ test("an archived site's payment settings still stop its workspace from being de
   refused(await api("DELETE", "workspaces/cedar-house", ama), 409, "finance_site_active");
   delete process.env.WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_STRIPE_WEBHOOK_SECRET;
   assert.equal((await api("DELETE", "workspaces/cedar-house", ama)).status, 200);
+});
+
+test("duplicating a managed site sets up its own hosting with the copied settings", async t => {
+  const doc = sampleAgency();
+  const source = Object.assign(doc.workspaces[0].sites.find(({ slug }) => slug === "journal")!, {
+    collections: [{ id: "custom-shows", label: "Shows", fields: [] }], schemaVersion: 2, features: ["analytics"],
+    config: { version: 1, secrets: { RESEND_API_KEY: { cipher: "private-cipher" } } }
+  });
+  setup(t, hosted, doc);
+  const state = providers(t);
+  const duplicate = sites + "/journal/duplicate";
+  refused(await api("POST", duplicate, hannah, request), 403, "forbidden");
+  refused(await api("POST", duplicate, ama, { ...request, confirm: undefined }), 422);
+  assert.deepEqual(state.creates, []);
+  assert.equal(launch(data(await api("POST", duplicate, ama, request))).state, "ready");
+  assert.deepEqual(state.creates, ["repo", "production", "staging"]);
+  const stored = (await loadAgency()).doc.workspaces[0].sites.find(({ slug }) => slug === "launch")!;
+  assert.deepEqual(stored.collections, source.collections);
+  assert.deepEqual((stored as { config?: unknown }).config, { version: 1 });
+  refused(await api("PATCH", sites + "/launch", hannah, { siteUrl: "https://launch.example" }), 422, "address_managed");
+  // The hosting binding waits with an archived site and returns with it.
+  const before = await binding();
+  data(await api("DELETE", sites + "/launch", hannah));
+  refused(await api("POST", sites + "/launch/provision", ama, { confirm: true }), 409);
+  assert.equal(launch(data(await api("POST", sites + "/launch/restore", ama, {}))).state, "ready");
+  assert.deepEqual(await binding(), before);
 });

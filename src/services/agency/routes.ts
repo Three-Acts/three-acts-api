@@ -13,6 +13,7 @@ import {
   createWorkspace,
   deleteProject,
   deleteWorkspace,
+  duplicateSite,
   directoryView,
   inviteMember,
   inviteTeammate,
@@ -354,6 +355,19 @@ route("PATCH", "workspaces/:key/sites/:siteSlug", async (context) => {
     ...("siteUrl" in context.body ? { siteUrl: context.body.siteUrl } : {})
   });
   return workspaceDetailView(doc, context.person.id, context.params.key);
+});
+route("POST", "workspaces/:key/sites/:siteSlug/duplicate", async (context) => {
+  const { key, siteSlug } = context.params;
+  const { name, slug, confirm, visibility } = context.body;
+  const copy = { key, siteSlug, name, slug, inherited: () => inheritedSiteFeatures(key, siteSlug) };
+  if (managedSites()) {
+    // Refuse a bad request before asking any provider, and check names against the source's project.
+    const { projectKey } = queryAgency(context.doc, duplicateSite, context.person.id, copy);
+    const body = { name, slug, confirm, visibility, projectKey };
+    return workspaceDetailView(await provision({ ...context, body }, false, siteSlug), context.person.id, key);
+  }
+  const { doc } = await run(context, duplicateSite, copy);
+  return workspaceDetailView(doc, context.person.id, key);
 });
 route("POST", "workspaces/:key/sites/:siteSlug/restore", async (context) => {
   const { doc } = await run(context, restoreSite, { key: context.params.key, siteSlug: context.params.siteSlug });

@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
-  conflict, createSite, forbidden, invalid, isAgencyAdmin, isAgencyError, requireSlug, workspaceCapabilities,
+  conflict, createSite, duplicateSite, forbidden, invalid, isAgencyAdmin, isAgencyError, requireSlug, workspaceCapabilities,
   type AgencyDocument, type Command, type SiteHosting, type WorkspaceView
 } from "../../domains/agency/index.js";
+import { inheritedSiteFeatures } from "../features.js";
 import { RejectedWrite, recoverBuild, configureProject, createProject, deployGit, freeNames, generate, managedSites, policy, repositoryReady, verifyTemplate } from "./providers.js";
 import { managedBucketName } from "../cms/site-buckets.js";
 import { mutateAgency, queryAgency } from "./service.js";
@@ -69,7 +70,11 @@ export async function availability({ doc, person, params: { key }, body }: Reque
   return { slug, org, visibility, ...result, alternative, ...(process.env.R2_SITE_DOMAIN && { bucket: managedBucketName(slug) }) };
 }
 
-export async function provision(request: Request, retry = false) {
+/**
+ * Creates a site with its hosting, or resumes a stopped setup with `retry`.
+ * `source` names a site in the same workspace to copy the settings of.
+ */
+export async function provision(request: Request, retry = false, source?: string) {
   const { params: { key, siteSlug }, person: { id }, body } = request;
   authorize(request.doc, id, key);
   const slug = requireSlug("slug", retry ? siteSlug : body.slug);
@@ -89,7 +94,8 @@ export async function provision(request: Request, retry = false) {
     const bindings = doc.hosting ??= {};
     if (!retry) {
       if (reserved(doc, slug)) throw conflict("address_taken", "This address is reserved.", "slug");
-      createSite(doc, context, { key, slug, name: body.name, projectKey: body.projectKey });
+      if (source === undefined) createSite(doc, context, { key, slug, name: body.name, projectKey: body.projectKey });
+      else duplicateSite(doc, context, { key, siteSlug: source, slug, name: body.name, inherited: () => inheritedSiteFeatures(key, source) });
       bindings[identity] = { org, team, visibility, repo: slug, state: "working", step: "repository" };
     }
     const host = bindings[identity];
