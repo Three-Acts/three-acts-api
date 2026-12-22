@@ -1,5 +1,6 @@
 import { hasPublishWorkflow } from "./columns.js";
-import type { CmsCollection, CmsRecord, CmsRecordValue, PublishStatus } from "./types.js";
+import type { CmsCollection, CmsField, CmsRecord, CmsRecordValue, PublishStatus } from "./types.js";
+import { defaultValueForField } from "./validation.js";
 
 /** Field-by-field equality where missing, null and "" are the same empty value. */
 export function sameRecordValues(a: Record<string, CmsRecordValue>, b: Record<string, CmsRecordValue>): boolean {
@@ -7,6 +8,28 @@ export function sameRecordValues(a: Record<string, CmsRecordValue>, b: Record<st
     if ((a[key] ?? "") !== (b[key] ?? "")) return false;
   }
   return true;
+}
+
+/**
+ * Whether two stored forms of a field hold the same value. A field added since
+ * the last publish has no live value, while a save writes its empty default.
+ * The database returns a date with an offset, while a save writes it in UTC.
+ */
+export function sameFieldValue(field: CmsField, a: CmsRecordValue | undefined, b: CmsRecordValue | undefined): boolean {
+  const comparable = (value: CmsRecordValue | undefined) => {
+    if (value === undefined || value === null || value === "") return defaultValueForField(field);
+    const time = field.type === "datetime" && field.cardinality !== "multiple" ? Date.parse(String(value)) : NaN;
+    return Number.isNaN(time) ? value : time;
+  };
+  return comparable(a) === comparable(b);
+}
+
+function matchesLive(collection: CmsCollection, values: Record<string, CmsRecordValue>, live: Record<string, CmsRecordValue>): boolean {
+  const fields = new Map(collection.fields.map((field) => [field.key, field]));
+  return Object.keys({ ...values, ...live }).every((key) => {
+    const field = fields.get(key);
+    return field ? sameFieldValue(field, values[key], live[key]) : sameRecordValues({ [key]: values[key] ?? null }, { [key]: live[key] ?? null });
+  });
 }
 
 /**
@@ -34,5 +57,5 @@ export function resolveSavedStatus(
 
   if (status === "not_published") return { publishStatus: "not_published", liveValues: null };
   if (status === "queued_to_publish") return { publishStatus: "queued_to_publish", liveValues };
-  return { publishStatus: liveValues && sameRecordValues(values, liveValues) ? "published" : "draft", liveValues };
+  return { publishStatus: liveValues && matchesLive(collection, values, liveValues) ? "published" : "draft", liveValues };
 }
