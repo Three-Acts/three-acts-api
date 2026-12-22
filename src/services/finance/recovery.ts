@@ -1,11 +1,12 @@
 import type { RecoveryAttempt, RecoveryQueueResponse } from "../../contracts/site-contract.js";
+import { parseOrderItems } from "../../domains/ecommerce/mappers.js";
 import { ApiError } from "../http.js";
 import { eachSite } from "../site-worker.js";
 import { getServiceClient } from "../supabase.js";
 import { siteKey } from "../workspaces.js";
 import { hostedCheckout } from "./checkout.js";
 import { mayHaveShop } from "./lifecycle.js";
-import { missingTable } from "./unsettled.js";
+import { missingTable, overdueMs } from "./unsettled.js";
 
 type Lease = { attempt_id: string; lease_id: string };
 type Issue = Exclude<RecoveryAttempt["issue"], "late_payment" | null>;
@@ -76,9 +77,38 @@ export async function recoverPayments() {
 }
 
 const pageSize = 25;
-const overdueMs = 2 * 60 * 60 * 1000;
+
+type AttemptRow = {
+  id: string; provider: string; provider_reference: string | null; status: RecoveryAttempt["status"]; created_at: string;
+  mode: string | null; order_number: string; amount_minor: number; currency: string;
+  reported_minor: number | null; reported_currency: string | null;
+  checkout_payload: { order?: StoredOrder } | null; unpaid_order: StoredOrder | null;
+  recovery_count: number; recovery_after: string | null; recovery_issue: RecoveryAttempt["issue"];
+};
+type StoredOrder = { customer_name?: string | null; customer_email?: string | null; items?: unknown };
 
 const hasEnded = ({ status }: Pick<RecoveryAttempt, "status">) => status === "failed" || status === "expired";
+
+/** The order's own amount is no news, so a payment that only belongs elsewhere has none. */
+function reportedPayment(row: AttemptRow): RecoveryAttempt["paid"] {
+  const { reported_minor: minor, reported_currency: currency } = row;
+  if (row.recovery_issue !== "mismatch" || minor === null || !currency) return null;
+  return minor === row.amount_minor && currency === row.currency ? null : { amount: minor / 100, currency: currency.toUpperCase() };
+}
+
+function reviewed(row: AttemptRow, now: number): RecoveryAttempt {
+  const order = row.unpaid_order ?? row.checkout_payload?.order;
+  return {
+    id: row.id, provider: row.provider, reference: row.provider_reference, status: row.status, createdAt: row.created_at,
+    overdue: !hasEnded(row) && now - Date.parse(row.created_at) >= overdueMs,
+    checks: row.recovery_count, nextCheck: hasEnded(row) ? null : row.recovery_after, issue: row.recovery_issue,
+    orderNumber: row.order_number, amount: row.amount_minor / 100, currency: row.currency.toUpperCase(),
+    customerName: order?.customer_name ?? "", customerEmail: order?.customer_email ?? "",
+    items: parseOrderItems(order?.items).map(({ title, quantity }) => ({ name: title, quantity })),
+    paid: reportedPayment(row),
+    ...(row.mode === "demo" ? { test: true as const } : {})
+  };
+}
 
 /**
  * Ended attempts a person has to look at, then open ones, oldest first. An
@@ -88,17 +118,13 @@ export async function recoveryQueue(): Promise<RecoveryQueueResponse> {
   const client = getServiceClient();
   if (!client) return { available: false };
   const { data, error } = await client.from("finance_checkout_attempts")
-    .select("id,provider,provider_reference,status,created_at,recovery_count,recovery_after,recovery_issue")
+    .select("id,provider,provider_reference,status,created_at,mode,order_number,amount_minor,currency,reported_minor,reported_currency,checkout_payload,unpaid_order,recovery_count,recovery_after,recovery_issue")
     .eq("site_key", siteKey()).or("status.eq.reserved,status.eq.pending,recovery_issue.not.is.null")
     .order("late_payment_at", { nullsFirst: false }).order("created_at").order("id").limit(pageSize + 1).abortSignal(AbortSignal.timeout(5000));
   if (missingTable(error?.code)) return { available: false };
   if (error || !data) unavailable();
   const now = Date.now();
-  const attempts = data.slice(0, pageSize).map((row) => ({
-    id: row.id, provider: row.provider, reference: row.provider_reference, status: row.status, createdAt: row.created_at,
-    overdue: !hasEnded(row) && now - Date.parse(row.created_at) >= overdueMs,
-    checks: row.recovery_count, nextCheck: hasEnded(row) ? null : row.recovery_after, issue: row.recovery_issue
-  }));
+  const attempts = (data as AttemptRow[]).slice(0, pageSize).map((row) => reviewed(row, now));
   return { available: true, attempts, more: data.length > pageSize };
 }
 

@@ -410,6 +410,8 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
           if (!(error instanceof ApiError) || error.code !== "payment_mismatch") throw error;
           issue = "mismatch";
         }
+      } else if (issue) {
+        await store.flag({ ...payment, attemptId, siteKey: scope }, issue);
       }
       const answered = isSameAccount(attempt, account);
       return unpaid(await store.close(attempt, actor, {

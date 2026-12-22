@@ -10,7 +10,7 @@ Each website takes its own payments. Its code chooses the provider, and its Verc
 
 ## Set up a site
 
-1. Apply these migrations to the site's own database, in this order, after the earlier ones: `20261211100000_finance_checkout.sql`, `20261212093000_payment_recovery.sql`, `20261212111400_verified_refunds.sql`, `20261212112800_checkout_preference.sql`, `20261222084903_test_payments.sql` and `20261222093000_late_payments.sql`. On a shared installation, apply the current `schema/shared/007_shop_template.sql` once to the agency database instead. See [updating shops](cms/shared-source.md#updating-shops).
+1. Apply these migrations to the site's own database, in this order, after the earlier ones: `20261211100000_finance_checkout.sql`, `20261212093000_payment_recovery.sql`, `20261212111400_verified_refunds.sql`, `20261212112800_checkout_preference.sql`, `20261222084903_test_payments.sql`, `20261222093000_late_payments.sql` and `20261222100000_payment_review.sql`. On a shared installation, apply the current `schema/shared/007_shop_template.sql` once to the agency database instead. See [updating shops](cms/shared-source.md#updating-shops).
 2. Set the [site's prices](site-pricing.md). The provider must accept the site's currency.
 3. Check the site's address in Source. The API calls the website there. Use the address that serves the site, not one that redirects to it. The API does not follow redirects.
 4. Give the API and the website the same key, `PAYMENT_SITE_SECRET`. Source does this for websites it creates. For any other website, generate at least 32 random characters. Set them in the API with the workspace and site prefix, and in the website's Vercel project for Production only.
@@ -29,7 +29,7 @@ Use the workspace and site prefix, for example `WORKSPACE_CEDAR_HOUSE__SITE_SHOP
 | --- | --- |
 | `PAYMENT_SITE_SECRET` | The key shared with the website. Managed sites don't need it here. |
 | `PAYMENT_RETURN_ORIGIN` | Only when shoppers should return to another address than the site's own. An HTTPS address without a path. |
-| `FINANCE_RECONCILE_TOKEN` | Optional. Lets a server check this site's payments and read the review list. It can't close a payment or mark one as handled. At least 32 random bytes. |
+| `FINANCE_RECONCILE_TOKEN` | Optional. Lets a server check this site's payments. It can't read the review list, close a payment or mark one as handled. At least 32 random bytes. |
 | `PAYMENT_PROVIDER` | Not needed on a deployed site. Local work uses the simulator unless this is `website`. An isolated preview can use `mock` together with `PAYMENT_MODE=demo`. See [simulated checkout](simulated-checkout.md). |
 
 ### Test and live

@@ -136,6 +136,8 @@ export function memoryAttempts(createdAt = () => new Date().toISOString()) {
   let attempt: CheckoutAttempt | null = null;
   const counts = { reserved: 0, settled: 0, released: 0, late: 0, refunds: 0 };
   const closedBy: string[] = [];
+  /** The amounts of refused payments, as they were reported. */
+  const reported: { amountMinor: number; currency: string; issue: RefusedPayment }[] = [];
   /** What a person still has to look at. */
   let issue: RefusedPayment | "late_payment" | null = null;
   let handled = false;
@@ -194,7 +196,10 @@ export function memoryAttempts(createdAt = () => new Date().toISOString()) {
       attempt = { ...current(), payable_until: found.payableUntil };
       return found.issue ? flag(found.reference, found.issue) : attempt;
     },
-    async flag({ reference }, refused) { flag(reference, refused); },
+    async flag({ reference, amountMinor, currency }, refused) {
+      reported.push({ amountMinor, currency, issue: refused });
+      flag(reference, refused);
+    },
     async handleLatePayment() {
       handled = true;
       issue = null;
@@ -206,5 +211,5 @@ export function memoryAttempts(createdAt = () => new Date().toISOString()) {
       return (attempt = { ...current(), refunded_minor: refund.amountMinor });
     }
   };
-  return { store, counts, closedBy, taken, current, issue: () => issue };
+  return { store, counts, closedBy, reported, taken, current, issue: () => issue };
 }

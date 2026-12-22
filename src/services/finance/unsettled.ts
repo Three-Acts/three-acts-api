@@ -5,7 +5,10 @@ import { environmentPrefix, sharedCms, siteKey, withArchivedSite, withWorkspace,
 /** PostgREST and PostgreSQL codes for a table that was never installed. */
 export const missingTable = (code: string | undefined) => code === "PGRST205" || code === "42P01";
 
-/** Payments that keep a site from being archived, by what a person can do about them. */
+/** A payment that is open for longer won't end by itself. */
+export const overdueMs = 2 * 60 * 60 * 1000;
+
+/** A shop's payments that aren't final, by what a person can do about them. */
 export type Unsettled = {
   total: number;
   /** Still waiting for the shopper or the provider. */

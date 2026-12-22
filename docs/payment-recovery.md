@@ -1,6 +1,6 @@
 # Payment recovery
 
-Most payments settle when the provider's message arrives. The scheduled check covers the ones whose message was lost. The review list shows what needs a person.
+Most payments settle when the provider's message arrives. The scheduled check covers the ones whose message was lost. The review list has the payments that aren't settled yet, and those that need a person.
 
 ## Schedule the check
 
@@ -49,18 +49,23 @@ To check one site now, send `POST /api/finance/recovery` with `X-Workspace`, `X-
 
 ## Review payments
 
-In Source, open **Ecommerce → Orders → Review payments**. Workspace administrators can use it, also while the shop is off. It lists up to 25 payments: first the ended ones that need a person, then the open ones, oldest first.
+In Source, these payments are rows at the top of **Ecommerce → Orders**. Open one to see what is wrong and what you can do. Only workspace administrators see them. The API's review list has up to 25 payments, also while the shop is off: first the ended ones that need a person, then the open ones, oldest first.
 
 An ended payment (`failed` or `expired`) is on the list for one reason: the website reported money for it after it ended. Someone has to look at it, whatever its issue is. See [late payments](#late-payments).
 
-`GET /api/finance/recovery` returns `{ available: false }` for a site without a shop database, or:
+`GET /api/finance/recovery` needs a signed-in workspace administrator, because the list names customers. It returns `{ available: false }` for a site without a shop database, or:
 
 ```json
 { "available": true, "more": false, "attempts": [{
   "id": "2742e812-2cb8-44be-a003-34b64f48f4d9", "provider": "stripe", "reference": "cs_live_…",
   "status": "expired", "createdAt": "2026-12-22T08:00:00.000Z", "overdue": false,
-  "checks": 2, "nextCheck": null, "issue": "late_payment" }] }
+  "checks": 2, "nextCheck": null, "issue": "late_payment",
+  "orderNumber": "TA-1042", "amount": 25, "currency": "USD",
+  "customerName": "Ada Byron", "customerEmail": "ada@example.com",
+  "items": [{ "name": "Teapot", "quantity": 1 }], "paid": null }] }
 ```
+
+`amount` is what the order costs. `paid` is `{ amount, currency }` when the provider reported another amount or currency, and otherwise null. `test: true` marks a test payment.
 
 Use `reference` to find the payment in the provider's dashboard. It is `null` when the API never learned it. In that case search the dashboard by date and amount.
 
@@ -69,7 +74,7 @@ Use `reference` to find the payment in the provider's dashboard. It is `null` wh
 | none | The payment is open and will be checked again. | Wait. A payment page closes after 45 minutes. |
 | `unavailable` | The website or its provider didn't answer. | See [below](#when-online-payment-is-unavailable). |
 | `credentials` | The website now uses another provider, mode or account. | While the payment is open, put the old account back until it ends, or close it. |
-| `mismatch` | The provider reports another amount, currency, attempt or reference. | Compare the payment with the provider. Don't ship anything. |
+| `mismatch` | The provider reports another amount, currency, attempt or reference. `paid` has the amount if that is what differs. | Compare the payment with the provider. Don't ship anything. |
 | `late_payment` | The shopper paid the right amount after the checkout ended. | See [late payments](#late-payments). |
 
 ### Close a payment as unpaid
@@ -90,10 +95,12 @@ Do this when a payment won't end by itself, for example because its provider acc
 A payment is late when the provider reports it as paid after the API gave up on it. The stock may have been sold, so the API doesn't create an order. It keeps the provider's reference and lists the payment for review. A payment that doesn't match the ended checkout is listed the same way, with the issue `mismatch` or `credentials`. The shopper still sees that checkout expired.
 
 1. Find the payment in the provider's dashboard with its reference.
-2. Refund it there, or contact the shopper and agree on something else. The email address is at the provider. The API deletes the checkout details when a checkout ends.
-3. Mark it as handled: `POST /api/finance/resolve` with `{ "attemptId": "…", "action": "late_payment_handled" }`. The API records who did it and takes it off the list. It doesn't come back when the provider reports the same payment again.
+2. Refund it there, or contact the shopper and agree on something else. The list has their name, email and items.
+3. Mark it as handled: `POST /api/finance/resolve` with `{ "attemptId": "…", "action": "late_payment_handled" }`. The API records who did it, takes it off the list and deletes the customer's details from it. It doesn't come back when the provider reports the same payment again.
 
 A refund of a late payment isn't recorded, because there is no order. A site can't be archived until someone has handled its late payments. See [archiving a site](finance.md#archive-or-delete-a-site).
+
+When a checkout ends unpaid, the API deletes the address and the rest of the checkout details, and keeps the name, email and items in case money still arrives. The scheduled check deletes those 30 days after the checkout ended, unless a late payment still has to be handled.
 
 Both actions need a signed-in workspace administrator. `FINANCE_RECONCILE_TOKEN` can't use them. They answer `{ "attemptId", "status": "failed" | "expired" }`. Repeating one is safe. The first person stays on record.
 

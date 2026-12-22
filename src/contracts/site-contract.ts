@@ -16,7 +16,7 @@ export type SiteFeaturesResponse = {
 export type SiteFeatureSettings = { features: SiteFeature[]; override: SiteFeature[] | null; available?: SiteFeature[] };
 export type UpdateSiteFeaturesRequest = { features: SiteFeature[] | null };
 
-/** Administrator-only, intentionally excludes customer, request and provider session data. */
+/** For administrators only: it names the customer and the order. Leaves out provider session data. */
 export type RecoveryAttempt = {
   id: string;
   provider: string;
@@ -33,6 +33,18 @@ export type RecoveryAttempt = {
    * and `credentials` also mean that money was reported. None of them has an order.
    */
   issue: "credentials" | "mismatch" | "unavailable" | "late_payment" | null;
+  orderNumber: string;
+  /** What the order costs, in major units like an order's total. */
+  amount: number;
+  /** Upper case. */
+  currency: string;
+  customerName: string;
+  customerEmail: string;
+  items: { name: string; quantity: number }[];
+  /** With `mismatch`: what the provider reported, when that is another amount or currency. */
+  paid: { amount: number; currency: string } | null;
+  /** The website took this payment in test mode. */
+  test?: true;
 };
 export type RecoveryQueueResponse = { available: false } | { available: true; attempts: RecoveryAttempt[]; more: boolean };
 

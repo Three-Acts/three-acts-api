@@ -6,7 +6,7 @@ create function pg_temp.reserve(payment uuid, number text, item uuid, code uuid 
   select public.finance_reserve_checkout(payment, 'fixture/late', 'fixture', md5(number) || md5(number), repeat('a', 64), 'late:' || number, 2500, 'zar', number,
     jsonb_build_object('mode', 'live', 'customer', '{"updateProfile":false,"marketingOptIn":false}'::jsonb,
       'order', jsonb_build_object('order_number', number, 'customer_email', 'late@example.test', 'customer_name', 'Late',
-        'payment_method', 'card', 'currency', 'ZAR', 'total', 25, 'subtotal', 25, 'item_count', 1, 'items', '[]'),
+        'payment_method', 'card', 'currency', 'ZAR', 'total', 25, 'subtotal', 25, 'item_count', 1, 'items', '[]', 'customer_phone', '555'),
       'discount', case when code is not null then '{"code":"LATE","kind":"fixed_amount","amount":0,"minimumSubtotal":0}'::jsonb end),
     jsonb_build_array(jsonb_build_object('id', item, 'slug', 'late', 'unitAmountMinor', 2500, 'currency', 'zar', 'quantity', 1, 'preorder', false)), code);
 $$;
@@ -21,6 +21,9 @@ create function pg_temp.pass_time(numbers text) returns void language sql securi
   update public.finance_checkout_attempts set
     created_at = now() - interval '10 minutes', recovery_after = case when recovery_count > 0 then now() end
   where order_number like numbers;
+$$;
+create function pg_temp.ended(number text, age interval) returns void language sql security definer as $$
+  update public.finance_checkout_attempts set updated_at = now() - age where order_number = number;
 $$;
 create function pg_temp.refused(statement text, expected text) returns void language plpgsql as $$
 begin
@@ -58,7 +61,9 @@ begin
 
   -- Paid after it expired or failed: kept, never an order, stock untouched.
   perform pg_temp.reserve(expired, 'LATE-1', item);
-  perform pg_temp.settle(expired, 'late_1', 'expired');
+  row := pg_temp.settle(expired, 'late_1', 'expired');
+  if row->'unpaid_order' <> '{"customer_name":"Late","customer_email":"late@example.test","items":"[]"}'::jsonb or row->'checkout_payload' <> '{}'::jsonb
+  then raise exception 'An unpaid checkout kept too much or too little: %', row->'unpaid_order'; end if;
   if (select inventory from public.products where id = item) <> 9 then raise exception 'Expiry kept the stock'; end if;
   again := pg_temp.settle(expired, 'late_1', 'failed');
   if again->>'status' <> 'expired' or again->>'late_payment_at' is not null then raise exception 'A second unpaid result changed the first'; end if;
@@ -69,35 +74,44 @@ begin
     or row->>'provider_reference' <> 'late_1' or exists (select from public.orders where payment_attempt_id = expired)
     or (select inventory from public.products where id = item) <> 9
   then raise exception 'A late payment was not kept for review'; end if;
+  if row->'unpaid_order'->>'customer_email' <> 'late@example.test' or row->>'order_number' <> 'LATE-1' or row->>'amount_minor' <> '2500'
+  then raise exception 'A late payment lost whose order it was for'; end if;
   if pg_temp.settle(expired, 'late_1', 'paid') <> row then raise exception 'A repeated late payment changed the record'; end if;
 
   -- Handling it names the first person and stays handled when the notice repeats.
   perform pg_temp.refused(format('select public.finance_handle_late_payment(%L, %L, ''  '')', site, expired), 'PT400');
   perform pg_temp.refused(format('select public.finance_handle_late_payment(''fixture/other'', %L, ''admin@example.test'')', expired), 'PT404');
   row := public.finance_handle_late_payment(site, expired, 'admin@example.test');
+  if row->>'unpaid_order' is not null then raise exception 'A handled payment still names its customer'; end if;
   if row->>'late_payment_handled_by' <> 'admin@example.test' or row->>'late_payment_handled_at' is null or row->>'recovery_issue' is not null
   then raise exception 'Handling a late payment was not recorded'; end if;
   if public.finance_handle_late_payment(site, expired, 'second@example.test') <> row or pg_temp.settle(expired, 'late_1', 'paid') <> row
   then raise exception 'A handled late payment was reopened or reassigned'; end if;
 
   -- A refused payment is listed only once its attempt has ended, and a matching one replaces it.
+  -- An open attempt remembers the last amount that didn't match, and nothing else.
   perform pg_temp.reserve(refused, 'LATE-4', item);
-  perform public.finance_flag_payment(site, refused, 'late_4', 'mismatch');
-  if (select provider_reference is not null or recovery_issue is not null or late_payment_at is not null
-    from public.finance_checkout_attempts where id = refused) then raise exception 'An open attempt was flagged'; end if;
+  select to_jsonb(a) into row from public.finance_checkout_attempts a where id = refused;
+  perform public.finance_flag_payment(site, refused, 'late_4', 'mismatch', 2000, 'zar');
+  perform public.finance_flag_payment(site, refused, 'late_4', 'credentials', 1, 'usd');
+  perform public.finance_flag_payment('fixture/other', refused, 'late_4', 'mismatch', 1, 'usd');
+  if (select to_jsonb(a) from public.finance_checkout_attempts a where id = refused) <> row || '{"reported_minor":2000,"reported_currency":"zar"}'
+  then raise exception 'An open attempt was flagged'; end if;
   row := pg_temp.settle(refused, 'late_4', 'expired');
   perform public.finance_flag_payment('fixture/other', refused, 'late_4', 'mismatch');
   perform public.finance_flag_payment(site, refused, 'late_4', 'unavailable');
   if (select to_jsonb(a) from public.finance_checkout_attempts a where id = refused) <> row then raise exception 'An unrelated report flagged an attempt'; end if;
-  perform public.finance_flag_payment(site, refused, 'late_4', 'mismatch');
+  perform public.finance_flag_payment(site, refused, 'late_4', 'mismatch', 2100, 'zar');
+  perform public.finance_flag_payment(site, refused, 'late_4', 'mismatch', 2200, 'zar');
   perform public.finance_flag_payment(site, refused, 'late_4', 'credentials');
   select to_jsonb(a) into row from public.finance_checkout_attempts a where id = refused;
+  if row->>'reported_minor' <> '2100' then raise exception 'The amount no longer belongs to the payment under review'; end if;
   if row->>'status' <> 'expired' or row->>'recovery_issue' <> 'mismatch' or row->>'late_payment_at' is null
     or (select inventory from public.products where id = item) <> 9
   then raise exception 'A refused payment was not kept for review'; end if;
   if pg_temp.settle(refused, 'late_4', 'paid')->>'recovery_issue' <> 'late_payment' then raise exception 'A matching payment was not recognised'; end if;
   row := public.finance_handle_late_payment(site, refused, 'admin@example.test');
-  perform public.finance_flag_payment(site, refused, 'late_4', 'mismatch');
+  perform public.finance_flag_payment(site, refused, 'late_4', 'mismatch', 1, 'zar');
   if row->>'recovery_issue' is not null or (select to_jsonb(a) from public.finance_checkout_attempts a where id = refused) <> row
   then raise exception 'A handled payment was listed again'; end if;
 
@@ -125,7 +139,9 @@ begin
 
   -- The website reports money that can't be accepted: the attempt ends, and a person has to look.
   perform pg_temp.reserve(wrong, 'LATE-5', item, promo);
+  perform public.finance_flag_payment(site, wrong, 'late_5', 'mismatch', 900, 'zar');
   row := pg_temp.close(wrong, 'admin@example.test', 'late_5', 'mismatch');
+  if row->>'reported_minor' <> '900' or row->'unpaid_order'->>'customer_name' <> 'Late' then raise exception 'Closing forgot what was reported or for whom'; end if;
   if row->>'status' <> 'expired' or row->>'closed_by' <> 'admin@example.test' or row->>'recovery_issue' <> 'mismatch'
     or row->>'provider_reference' <> 'late_5' or row->>'late_payment_at' is null or exists (select from public.orders where payment_attempt_id = wrong)
     or (select inventory from public.products where id = item) <> 9 or (select times_used from public.discount_codes where id = promo) <> 0
@@ -191,12 +207,27 @@ begin
     perform pg_temp.settle(watched, (select provider_reference from public.finance_checkout_attempts where id = watched), 'expired');
   end loop;
 
+  -- Nobody paid: the customer's details go 30 days after the checkout ended. Money that
+  -- still needs a person keeps them. One shop's check leaves another's alone.
+  perform pg_temp.ended('LATE-turn-1', interval '30 days 1 minute');
+  perform pg_temp.ended('LATE-turn-2', interval '29 days 23 hours');
+  perform pg_temp.ended('LATE-paid', interval '40 days');
+  perform public.finance_claim_recovery('fixture/other');
+  if (select unpaid_order from public.finance_checkout_attempts where order_number = 'LATE-turn-1') is null
+  then raise exception 'Another shop''s check cleared these details'; end if;
+  perform public.finance_claim_recovery(site);
+  if (select array_agg(order_number order by order_number) from public.finance_checkout_attempts
+    where order_number in ('LATE-turn-1', 'LATE-turn-2', 'LATE-paid') and unpaid_order->>'customer_email' = 'late@example.test')
+    is distinct from array['LATE-paid', 'LATE-turn-2']
+  then raise exception 'Details of unpaid checkouts were kept too long or cleared too soon'; end if;
+
   -- A paid attempt is final: it can't be closed, and has no late payment.
   perform pg_temp.reserve(paid, 'LATE-3', item);
   perform pg_temp.settle(paid, 'late_3', 'paid');
   perform pg_temp.refused(format('select pg_temp.close(%L, ''admin@example.test'')', paid), 'PT409');
   perform pg_temp.refused(format('select public.finance_handle_late_payment(%L, %L, ''admin@example.test'')', site, paid), 'PT409');
   perform pg_temp.refused(format('select pg_temp.settle(%L, ''late_3'', ''expired'')', paid), 'PT409');
+  if (select unpaid_order from public.finance_checkout_attempts where id = paid) is not null then raise exception 'A paid checkout kept a second copy of its customer'; end if;
   if pg_temp.settle(paid, 'late_3', 'paid')->>'late_payment_at' is not null or (select inventory from public.products where id = item) <> 8
     or (select count(*) from public.orders where payment_attempt_id = paid) <> 1
   then raise exception 'A paid attempt changed after it was settled'; end if;
@@ -209,7 +240,7 @@ declare
 begin
   foreach role_name in array array['anon', 'authenticated', 'outside_client'] loop
     if has_function_privilege(role_name, 'public.finance_close_checkout(text,uuid,text,text,text,timestamptz)', 'EXECUTE')
-      or has_function_privilege(role_name, 'public.finance_flag_payment(text,uuid,text,text)', 'EXECUTE')
+      or has_function_privilege(role_name, 'public.finance_flag_payment(text,uuid,text,text,bigint,text)', 'EXECUTE')
       or has_function_privilege(role_name, 'public.finance_handle_late_payment(text,uuid,text)', 'EXECUTE')
     then raise exception 'Unexpected access to payment decisions for %', role_name; end if;
   end loop;

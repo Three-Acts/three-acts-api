@@ -5,7 +5,7 @@ import { authenticate, readBearer } from "../auth/sessions.js";
 import { ApiError } from "../http.js";
 import { agencyEnabled, siteKey, workspaceEnv } from "../workspaces.js";
 
-/** Checks and the review list are open to signed-in administrators and the site's service credential. */
+/** Checks are open to signed-in administrators and the site's service credential. */
 export function requireFinanceOperator(request: VercelRequest): void {
   const expected = Buffer.from(workspaceEnv("FINANCE_RECONCILE_TOKEN") ?? "");
   const actual = Buffer.from(readBearer(request) ?? "");
@@ -16,7 +16,7 @@ export function requireFinanceOperator(request: VercelRequest): void {
   requireFinanceAdministrator(request);
 }
 
-/** Closing a payment or marking it as handled is a person's decision. Returns who made it. */
+/** The review list names customers, and closing a payment or marking it as handled is a person's decision. Returns who it is. */
 export function requireFinanceAdministrator(request: VercelRequest): string {
   if (authenticate(request)?.scope !== "cms") throw new ApiError(401, "unauthorized", "Sign in as an administrator.");
   const actor = requireOperator(request, "finance");

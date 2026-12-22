@@ -15,8 +15,9 @@ begin
     if actor_id is not null or operation is distinct from 'select' or input->>'table' is distinct from 'finance_checkout_attempts' then
       raise sqlstate 'PT403' using message='Operation denied';
     end if;
-    select s.schema_name into shop from source_private.shops s where s.workspace=ws and s.site=website;
-    if not found then raise sqlstate 'PT503' using message='Shop not installed'; end if;
+    select s.schema_name into shop from source_private.shops s where s.workspace=ws and s.site=website
+      and s.position=(select max(t.position) from source_private.shop_template t);
+    if not found then raise sqlstate 'PT503' using message='Shop needs an update'; end if;
   else
     shop := source_private.shop_schema(ws,website,actor_id,session_nonce);
   end if;
