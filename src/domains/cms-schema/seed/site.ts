@@ -160,6 +160,7 @@ function pageValues(input: PageInput): Record<string, CmsRecordValue> {
     metaTitle: input.metaTitle,
     metaDescription: input.metaDescription,
     canonicalUrl: input.canonicalUrl ?? `${origin}${input.path === "/" ? "/" : input.path}`,
+    noindex: false,
     ogTitle: input.ogTitle ?? "",
     ogDescription: input.ogDescription ?? "",
     ogImage: input.ogImage ?? "",

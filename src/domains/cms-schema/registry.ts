@@ -756,6 +756,12 @@ export const collectionRegistry: CmsCollection[] = [
         type: "text",
         helpText: "Absolute URL or path. Empty uses the page path."
       },
+      {
+        key: "noindex",
+        label: "Hide this page from search engines",
+        type: "boolean",
+        helpText: "Off by default. Also leaves the page out of the sitemap. Visitors can still open it."
+      },
       { key: "ogTitle", label: "Open graph title", type: "text", helpText: "Empty falls back to the meta title." },
       {
         key: "ogDescription",
