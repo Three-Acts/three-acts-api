@@ -223,6 +223,11 @@ export function buildCredential(identity: string, project: string) {
   return createHmac("sha256", root).update(identity + ":" + project).digest("hex");
 }
 
+/** Signs payment messages between the API and a managed site's production website. */
+export function paymentCredential(site: string, productionId: string) {
+  return buildCredential(site + "/payments", productionId);
+}
+
 /** A site's own setting: saved in Source first, then its environment. */
 export function siteEnv(workspaceKey: string, site: Pick<Site, "slug" | "config">, name: string): string | undefined {
   if (name === "SHOP_PRICING" && site.config?.shop) return JSON.stringify(site.config.shop);
@@ -232,7 +237,7 @@ export function siteEnv(workspaceKey: string, site: Pick<Site, "slug" | "config"
 /** Main sites preserve legacy settings. Additional sites have independent credentials and deploy hooks. */
 export function workspaceEnv(name: string): string | undefined {
   const binding = managedHosting();
-  if (!binding && currentAgency()?.hosting?.[siteKey()] && /^(VERCEL_|STAGING_CONTENT_SECRET|PUBLISH_VERIFY_ORIGIN)/.test(name)) return;
+  if (!binding && currentAgency()?.hosting?.[siteKey()] && /^(VERCEL_|STAGING_CONTENT_SECRET|PAYMENT_SITE_SECRET|PUBLISH_VERIFY_ORIGIN)/.test(name)) return;
   if (binding) {
     switch (name) {
       case "VERCEL_API_BASE": return "https://api.vercel.com";
@@ -241,6 +246,7 @@ export function workspaceEnv(name: string): string | undefined {
       case "VERCEL_PROJECT_ID": return binding.productionId;
       case "VERCEL_STAGING_PROJECT_ID": return binding.stagingId;
       case "STAGING_CONTENT_SECRET": return binding.stagingId && buildCredential(siteKey(), binding.stagingId);
+      case "PAYMENT_SITE_SECRET": return binding.productionId && paymentCredential(siteKey(), binding.productionId);
       case "PUBLISH_VERIFY_ORIGIN": return currentSite()?.siteUrl ?? binding.productionUrl;
       case "VERCEL_DEPLOY_HOOK_URL":
       case "VERCEL_STAGING_DEPLOY_HOOK_URL": return undefined;

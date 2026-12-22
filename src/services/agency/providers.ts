@@ -1,7 +1,7 @@
 import type { HostingProvider, SiteHosting } from "../../domains/agency/index.js";
 import { bucketAvailable, ensureSiteBucket, managedBucketCreated } from "../cms/site-buckets.js";
 import { ApiError } from "../http.js";
-import { buildCredential, sharedCms } from "../workspaces.js";
+import { buildCredential, paymentCredential, sharedCms } from "../workspaces.js";
 
 type Repository = {
   id: number; full_name: string; private: boolean; is_template?: boolean; default_branch: string;
@@ -308,13 +308,17 @@ export async function configureProject(host: SiteHosting, workspace: string, slu
   await Promise.all(Object.entries(values).map(([key, value]) => setEnv(id, key, value, ["production", "preview"])));
   const npmrc = packageAccess();
   if (npmrc) await setEnv(id, "NPM_RC", npmrc, ["production", "preview"], true);
+  const secret = staging ? buildCredential(workspace + "/" + slug, id) : paymentCredential(workspace + "/" + slug, id);
+  if (!secret) throw new ApiError(503, "hosting_unavailable", "Set SOURCE_STAGING_KEY on the API.");
   if (staging) {
-    const secret = buildCredential(workspace + "/" + slug, id);
-    if (!secret) throw new ApiError(503, "hosting_unavailable", "Set SOURCE_STAGING_KEY on the API.");
     await setEnv(id, "STAGING_CONTENT_SECRET", secret, ["production"], true);
     await setEnv(id, "CONTENT_SOURCE", "staging", ["production"]);
     await setEnv(id, "CONTENT_SOURCE", "api", ["preview"]);
-  } else await setEnv(id, "CONTENT_SOURCE", "api", ["production", "preview"]);
+  } else {
+    // Previews and staging get no key, so nobody can pay there.
+    await setEnv(id, "PAYMENT_SITE_SECRET", secret, ["production"], true);
+    await setEnv(id, "CONTENT_SOURCE", "api", ["production", "preview"]);
+  }
   return origin;
 }
 

@@ -6,6 +6,7 @@ import type { AgencyDocument, SiteHosting, WorkspaceView } from "../../domains/a
 import { SAMPLE_PEOPLE as P, sampleAgency } from "../../domains/agency/sample.js";
 import agency from "../../routes/cms/agency/[...path].js";
 import type { ApiResponse } from "../http.js";
+import { withWorkspace, workspaceEnv } from "../workspaces.js";
 import { loadAgency, mutateAgency, setAgencyStoreForTests } from "./service.js";
 import { MemoryAgencyStore } from "./store.js";
 
@@ -488,6 +489,26 @@ test("a storage bucket that was there before the site is refused", async t => {
   // A new bucket passes the ownership check. This fixture has no R2 zone, so storage setup itself then stops.
   state.bucket = new Date().toISOString();
   assert.match((await retry()).problem!.message, /couldn’t be set up/);
+});
+
+test("only a site's production website gets its payment key, and the API reads the same one", async t => {
+  setup(t, hosted);
+  const state = providers(t);
+  assert.equal(launch(data(await api("POST", sites, ama, request))).state, "ready");
+  assert.equal(launch(data(await api("POST", sites, ama, { ...request, slug: "launch-two" }))).state, "ready");
+  const saved = state.env.filter(({ key }) => key === "PAYMENT_SITE_SECRET");
+  assert.deepEqual(saved.map(({ project, type, target }) => ({ project, type, target })),
+    ["launch", "launch-two"].map(project => ({ project, type: "sensitive", target: ["production"] })));
+  Object.assign(process.env, { AGENCY_SUPABASE_URL: "https://agency.example.test", AGENCY_SUPABASE_SERVICE_ROLE_KEY: "fixture" });
+  const read = (site: string) => withWorkspace({ headers: { "x-workspace": "cedar-house", "x-site": site } }, true,
+    () => workspaceEnv("PAYMENT_SITE_SECRET"), true);
+  assert.deepEqual([await read("launch"), await read("launch-two")], saved.map(({ value }) => value));
+  const values = new Set([...saved, ...state.env.filter(({ key }) => key === "STAGING_CONTENT_SECRET")].map(({ value }) => value));
+  assert.equal(values.size, 4, "every key is different");
+  assert.ok([...values].every(value => /^[0-9a-f]{64}$/.test(value)));
+  // A binding to another Vercel team is not trusted for its key either.
+  process.env.SOURCE_VERCEL_TEAM_ID = "team_other";
+  assert.equal(await read("launch"), undefined);
 });
 
 test("new sites can install the private SDK package only when the server has a token for it", async t => {
