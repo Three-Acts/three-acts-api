@@ -37,7 +37,7 @@ Creating page settings verifies the exact path again against that deployment. Up
 
 The supported capability keys are `auth`, `commerce`, `forms`, `order-history`, and `analytics`. Order history requires auth. Signed-in storefronts with commerce also select order history because checkout uses the protected order detail. A project portal can use `auth,order-history` with commerce disabled.
 
-`GET /api/cms/agency/workspaces/:key/sites/:siteSlug/features` gives an authorized workspace user `{ features, override }`. The same path accepts `PATCH { features }` from users who can manage sites in the workspace. An explicit array replaces the site override. An empty array turns off optional features, and `null` restores the site-prefixed `PLATFORM_FEATURES` environment setting or the legacy default. The legacy set is `auth,commerce,forms,order-history`. The API rejects unsupported values and enforces the saved settings on the related routes.
+`GET /api/cms/agency/workspaces/:key/sites/:siteSlug/features` gives an authorized workspace user `{ features, override, available }`, where `available` lists the features this website can turn on. The same path accepts `PATCH { features }` from users who can manage sites in the workspace. An explicit array replaces the site override. An empty array turns off optional features, and `null` restores the site-prefixed `PLATFORM_FEATURES` environment setting or the legacy default. The legacy set is `auth,commerce,forms,order-history`. The API rejects unsupported values and enforces the saved settings on the related routes.
 
 A shared installation accepts only `forms` and `analytics`.
 

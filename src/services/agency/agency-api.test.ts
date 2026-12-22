@@ -178,7 +178,9 @@ test("workspace administrators configure site features without changing sibling 
   assert.equal(siblingBefore.status, 200);
   setEnv(t, { WORKSPACE_CEDAR_HOUSE_PLATFORM_FEATURES: "forms" });
 
-  assert.deepEqual(data(await api<SiteFeatureSettings>("GET", path, daniel)), { features: ["forms"], override: null });
+  assert.deepEqual(data(await api<SiteFeatureSettings>("GET", path, daniel)), {
+    features: ["forms"], override: null, available: ["auth", "commerce", "forms", "order-history", "analytics"]
+  });
   refused(await api("GET", path, sofia), 404, "not_found");
   refused(await api("PATCH", path, sofia, { features: [] }), 404, "not_found");
   refused(await api("PATCH", path, daniel, { features: [] }), 403, "forbidden");
@@ -474,7 +476,9 @@ test("project content opt-in shares only the source's published editorial snapsh
 
   data(await api("PATCH", `${root}/projects/shop`, hannah, { name: "Retail" }));
   data(await api("POST", `${root}/sites`, hannah, { name: "Portal", slug: "portal", projectKey: "shop" }));
-  assert.deepEqual(data(await api("GET", `${root}/sites/portal/features`, hannah)), { features: [], override: [] });
+  assert.deepEqual(data(await api("GET", `${root}/sites/portal/features`, hannah)), {
+    features: [], override: [], available: ["auth", "commerce", "forms", "order-history", "analytics"]
+  });
   data(await api("PATCH", `${root}/sites/portal/features`, hannah, { features: null }));
   const query = { collectionId: "article-categories" };
   const draft = data<CmsRecord>(await call(createRecord, {
@@ -1059,6 +1063,7 @@ test("shared sites expose only their declared editorial schema and cannot select
   assert.deepEqual(await listed("blank"), system);
   assert.deepEqual(await listed("journal"), system);
   assert.deepEqual(await listed("sibling"), system);
+  assert.deepEqual(data(await api<SiteFeatureSettings>("GET", root + "/sites/blank/features", ama)).available, ["forms", "analytics"]);
   const builtins = ["articles", "authors", "article-categories", "faqs", "testimonials", "clients", "services", "case-studies", "composer-examples"];
   for (const collectionId of builtins) {
     const query = { collectionId };

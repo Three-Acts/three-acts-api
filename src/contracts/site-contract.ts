@@ -12,7 +12,8 @@ export type SiteFeaturesResponse = {
   managesShopAccounts?: boolean;
   managesAnalytics?: boolean;
 };
-export type SiteFeatureSettings = { features: SiteFeature[]; override: SiteFeature[] | null };
+/** `available` lists what this website can turn on. Older API versions leave it out. */
+export type SiteFeatureSettings = { features: SiteFeature[]; override: SiteFeature[] | null; available?: SiteFeature[] };
 export type UpdateSiteFeaturesRequest = { features: SiteFeature[] | null };
 
 /** Administrator-only, intentionally excludes customer, request and provider session data. */

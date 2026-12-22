@@ -1,10 +1,15 @@
-import { LEGACY_SITE_FEATURES, parseSiteFeatures, type SiteFeature } from "../contracts/site-contract.js";
+import { LEGACY_SITE_FEATURES, SITE_FEATURES, parseSiteFeatures, type SiteFeature } from "../contracts/site-contract.js";
 import { sharedCms, currentAgency, currentSite, currentWorkspace, environmentPrefix, MAIN_SITE_SLUG, DEFAULT_WORKSPACE } from "./workspaces.js";
 import { ApiError } from "./http.js";
 import { canManageShopAtSite, sharedShopBinding, shopFeatureConflict, unconfigured } from "./shop/project-binding.js";
 
 /** Accounts and commerce need a dedicated database. */
 export const sharedSiteFeatures: ReadonlySet<SiteFeature> = new Set(["analytics", "forms"]);
+
+/** What the current installation can turn on for a website. */
+export function availableSiteFeatures(): SiteFeature[] {
+  return SITE_FEATURES.filter((feature) => !sharedCms() || sharedSiteFeatures.has(feature));
+}
 
 function configuredEnvironmentFeatures(workspaceKey: string, siteSlug: string): string | undefined {
   return process.env[`${environmentPrefix(workspaceKey, siteSlug)}PLATFORM_FEATURES`];
