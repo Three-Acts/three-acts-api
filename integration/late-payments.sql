@@ -16,6 +16,12 @@ $$;
 create function pg_temp.close(payment uuid, actor text, reference text default null, issue text default null, site text default 'fixture/late', payable timestamptz default null) returns jsonb language sql as $$
   select public.finance_close_checkout(site, payment, actor, reference, issue, payable);
 $$;
+-- Moves the fixture's clock: attempts began ten minutes ago, and a claimed one is due again.
+create function pg_temp.pass_time(numbers text) returns void language sql security definer as $$
+  update public.finance_checkout_attempts set
+    created_at = now() - interval '10 minutes', recovery_after = case when recovery_count > 0 then now() end
+  where order_number like numbers;
+$$;
 create function pg_temp.refused(statement text, expected text) returns void language plpgsql as $$
 begin
   begin
@@ -167,6 +173,23 @@ begin
   perform pg_temp.close(watched, 'admin@example.test', payable => now());
   if exists (select from public.finance_claim_recovery(site)) then raise exception 'A closed attempt was checked after its time'; end if;
   if (select inventory from public.products where id = item) <> 9 then raise exception 'Closed attempts kept stock'; end if;
+
+  -- Closed and open attempts take turns: after three runs, nine attempts were checked once each.
+  for turn in 1..9 loop
+    watched := gen_random_uuid();
+    perform pg_temp.reserve(watched, 'LATE-turn-' || turn, item);
+    perform public.finance_record_session(site, watched, 'fixture', 'late_turn_' || turn, 2500, 'zar', null);
+    if turn <= 6 then perform pg_temp.close(watched, 'admin@example.test', payable => now() + interval '40 minutes'); end if;
+  end loop;
+  for turn in 1..3 loop
+    perform pg_temp.pass_time('LATE-turn-%');
+    perform public.finance_claim_recovery(site);
+  end loop;
+  if exists (select from public.finance_checkout_attempts where order_number like 'LATE-turn-%' and recovery_count <> 1)
+  then raise exception 'Some attempts were checked again before the others had a turn'; end if;
+  for watched in select id from public.finance_checkout_attempts where order_number like 'LATE-turn-%' loop
+    perform pg_temp.settle(watched, (select provider_reference from public.finance_checkout_attempts where id = watched), 'expired');
+  end loop;
 
   -- A paid attempt is final: it can't be closed, and has no late payment.
   perform pg_temp.reserve(paid, 'LATE-3', item);

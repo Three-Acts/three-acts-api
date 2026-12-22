@@ -4959,7 +4959,7 @@ end;
 $$;
 
 -- Unchanged except for closed attempts whose payment page may still be open.
--- They come first, because their time runs out.
+-- All of them take turns, so many closed ones can't hold up the rest.
 create or replace function {{shop}}.finance_claim_recovery(p_site_key text)
 returns table(attempt_id uuid, provider_name text, lease_id uuid)
 language sql security definer set search_path = '' as $$
@@ -4969,7 +4969,7 @@ language sql security definer set search_path = '' as $$
       and (payable_until > now() or (status in ('reserved', 'pending')
         and created_at <= now() - case when provider_reference is null
           then interval '1 hour' else interval '5 minutes' end))
-    order by payable_until, coalesce(recovery_after, created_at), id
+    order by coalesce(recovery_after, created_at), id
     limit 3 for update skip locked
   )
   update {{shop}}.finance_checkout_attempts a
