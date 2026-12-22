@@ -6,10 +6,14 @@ import { sharedHistory } from "../../services/cms/shared-store.js";
 import { getDataStore } from "../../services/cms/resolve-store.js";
 import { fieldContract, parseSharedCollections, siteCollectionRegistry } from "../../services/cms/site-registry.js";
 import { createRecord, saveRecord } from "../../services/cms/service.js";
+import { restoreSite } from "../../services/cms/site-restore.js";
 
 function invalid(): never {
   throw new ApiError(400, "validation", "Specify a valid publication, item and page range.");
 }
+
+const isRevision = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value);
 
 function identifier(value: unknown) {
   if (value === undefined) return;
@@ -23,24 +27,36 @@ function page(value: unknown, fallback: number, min: number, max: number) {
   return Number(value);
 }
 
-/** Restore one reviewed item through the usual validation and CAS path.
- * No historical schema, publication status or live snapshot is written. */
+/**
+ * Lists published versions and what is in them. A POST for one item saves its
+ * old values as a draft, through the usual validation and concurrency check.
+ * A POST without an item publishes the whole version again.
+ */
 export default withApi(["GET", "POST"], async (request, response) => {
   response.setHeader("Cache-Control", "no-store");
-  requireOperator(request, "history");
+  const actor = requireOperator(request, "history");
   if (!sharedCms()) throw new ApiError(404, "feature_disabled", "History requires the shared CMS.");
   const read = request.method === "GET";
   const input = read ? request.query : readJsonBody<Record<string, unknown>>(request);
   if (!input || typeof input !== "object" || Array.isArray(input)) invalid();
   const { revision, expectedModifiedAt, confirm } = input;
-  if (revision !== undefined && (typeof revision !== "string" ||
-    !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(revision))) invalid();
+  if (revision !== undefined && !isRevision(revision)) invalid();
   const collectionId = identifier(input.collectionId);
   const recordId = identifier(input.recordId);
   if ((recordId && !collectionId) || (collectionId && !revision)) invalid();
   const filter = { revision, collectionId, recordId };
   if (read) {
     ok(response, await sharedHistory({ ...filter, limit: page(input.limit, 25, 1, 100), offset: page(input.offset, 0, 0, 1000000) }));
+    return;
+  }
+  if (!collectionId) {
+    // Null when the website never went live.
+    const { expectedRevision } = input;
+    if (!revision || confirm !== true || !(expectedRevision === null || isRevision(expectedRevision))) invalid();
+    const restored = await restoreSite(revision, expectedRevision);
+    const { recordSitePublish } = await import("../../services/agency/service.js");
+    await recordSitePublish(actor.id);
+    ok(response, restored);
     return;
   }
   if (!revision || !collectionId || !recordId || confirm !== true ||

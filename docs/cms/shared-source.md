@@ -116,9 +116,37 @@ Each CMS record has a workspace, site, collection, ID and JSONB payload. A reque
 
 Editors can review and restore [previous changes to individual records](record-history.md) on their site. The private edit history retains up to 20 versions per editorial record and uses at most 2 MiB of the site's existing 8 MiB budget. Saving a draft leaves the live version untouched.
 
-A reviewed publication can promote the entire queue or only individually reviewed saved drafts and queued changes. The API checks the current site revision and record modification times before committing. A reviewed publication saves a private checkpoint of live values, redirects and custom collection definitions atomically with the new site revision. These are text and structured content snapshots. They exclude binary assets, deployments, credentials, drafts and transaction data. Monitor storage because each publication retains a snapshot. Administrators can use `list_versions`, `get_version` and `restore_item_version` through MCP or `GET` and `POST /api/cms/history`. Restore validates one editorial item and leaves the live copy untouched. Recreating a deleted item issues a new ID. Review references before publishing. Whole-site undo and automatic checkpoint deletion are unavailable. Maintain separate database and asset backups.
+A reviewed publication can promote the entire queue or only individually reviewed saved drafts and queued changes. The API checks the current site revision and record modification times before committing. A reviewed publication saves a private checkpoint of live values, redirects and custom collection definitions atomically with the new site revision. These are text and structured content snapshots. They exclude binary assets, deployments, credentials, drafts and transaction data. Monitor storage because each publication retains a snapshot. Administrators can use `list_versions`, `get_version` and `restore_item_version` through MCP or `GET` and `POST /api/cms/history`. Restoring one item validates it and leaves the live copy untouched. Recreating a deleted item this way issues a new ID. Review references before publishing. Checkpoints are never deleted automatically. Maintain separate database and asset backups.
 
-Run `bash integration/shared-source.sh` against a disposable local PostgreSQL installation and `npm --prefix tools/source-mcp test` for the stdio contract. The first command also covers form intake, isolation between sites, retries, limits, notifications and a database without `005_forms.sql`. It installs two shops in one database, compares each with a dedicated installation, and checks that no table, function or request crosses between them. The main API test suite covers scope changes, invitations and collection validation.
+Each version records what it was:
+
+| `event` | Meaning |
+| --- | --- |
+| `production` | Somebody published. |
+| `staging` | Somebody published to staging. A private preview build isn't a version. |
+| `automatic` | Source published it itself: the first settings of a new website. |
+| `restored` | Somebody restored an earlier version. `restoredFrom` says from when. |
+| `scheduled` | Reserved. Shared sites can't schedule publishing yet. |
+
+### Restore a whole website
+
+An administrator can put the content back to any version, including a staging one. The API publishes that as a new version, in one transaction. Rebuild the website afterwards, as after any publish.
+
+- Pages, items, site settings and redirects get the values of that version and go live. The values they replace stay in each item's edit history.
+- Items added since are unpublished, not deleted. Drafts that were never live stay drafts. Redirects added since are removed, because a redirect can't be unpublished.
+- Items deleted since come back under their own ID.
+- Collections and fields that no longer exist are skipped. A field added since keeps its live value.
+- The media library, products, orders, customers and form messages don't change.
+
+Nothing changes when the restore is refused:
+
+| Code | Meaning |
+| --- | --- |
+| `409 conflict` | Somebody published or edited in the meantime. Reload and try again. |
+| `409 files_missing` | The version uses files that were deleted since. The message says how many. |
+| `409 restore_blocked` | Another item uses an address from the version now, or its redirects clash. The message says which. |
+
+Run `bash integration/shared-source.sh` against a disposable local PostgreSQL installation and `npm --prefix tools/source-mcp test` for the stdio contract. The first command also covers published versions, restoring a whole website, form intake, isolation between sites, retries, limits, notifications and a database without `005_forms.sql`. It installs two shops in one database, compares each with a dedicated installation, and checks that no table, function or request crosses between them. The main API test suite covers scope changes, invitations and collection validation.
 
 ## Managed hosting
 
