@@ -396,7 +396,9 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
       const until = (start: number) => new Date(start + paymentWindowMs).toISOString();
       const payableUntil = until(Date.parse(attempt.created_at));
       if (!reply?.payment || !concerns(attempt, reply.payment)) {
-        return unpaid(await store.close(attempt, actor, { reference: null, issue: null, payableUntil }));
+        // An earlier check may have seen a wrong payment. Without an answer now, a person still has to look at it.
+        const issue = attempt.recovery_issue === "mismatch" ? "mismatch" : null;
+        return unpaid(await store.close(attempt, actor, { reference: null, issue, payableUntil }));
       }
       const { account, payment } = reply;
       const { reference: found, status } = payment;

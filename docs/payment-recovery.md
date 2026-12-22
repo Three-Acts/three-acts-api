@@ -81,7 +81,7 @@ Do this when a payment won't end by itself, for example because its provider acc
 - The API asks the website first. If the website reports the payment as paid, the API creates the order and answers `409 payment_paid`.
 - If the website reports a paid payment that doesn't match the checkout, for example with another amount, the API ends the checkout and releases the stock. It never creates an order from such a payment. The payment moves to the ended ones on the list, so you can refund it at the provider and mark it as handled.
 - Otherwise it ends the payment as expired, releases the stock and records who did it.
-- If the website can't answer, the payment is closed on your word.
+- If the website can't answer, the payment is closed on your word. One that an earlier check marked as a `mismatch` stays on the list until someone marks it as handled.
 - A shopper who still has the payment page open can still pay. Cancel the payment at the provider too, when it allows that. The scheduled check keeps asking until nobody can pay any more, and lists money that still arrives as a late payment.
 - If the website stays unreachable for that whole time, only the provider's own message can still report the payment. Check the provider's dashboard yourself.
 

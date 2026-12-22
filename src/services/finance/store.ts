@@ -54,6 +54,8 @@ export type CheckoutAttempt = {
   provider_reference: string | null;
   /** Set when money was reported after the attempt ended unpaid. */
   late_payment_at?: string | null;
+  /** What the last scheduled check found, or why a person must look at an ended attempt. */
+  recovery_issue?: string | null;
   /** Set when a person closed the attempt while its payment page could still take money. */
   payable_until?: string | null;
   redirect_url: string | null;

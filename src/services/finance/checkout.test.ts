@@ -440,6 +440,15 @@ test("closing an attempt whose paid payment can't be accepted releases its stock
       assert.equal(f.issue(), null);
     });
   }
+  await t.test("found by an earlier check, while the website can't answer", async (t) => {
+    const f = await fixture(t);
+    await f.start();
+    f.current().recovery_issue = "mismatch";
+    f.website.refuse = { retrieve: "provider_unavailable" };
+    f.at(placed + minutes(150));
+    assert.equal((await f.close()).status, "expired");
+    assert.equal(f.issue(), "mismatch");
+  });
   // Another attempt's payment is no answer about this one.
   const f = await fixture(t);
   await f.lostStart();
