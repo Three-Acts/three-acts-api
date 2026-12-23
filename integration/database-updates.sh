@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Runs scripts/update-database.mjs against a disposable database, as the kind of
+# role Supabase gives: no superuser. No production credentials.
+set -euo pipefail
+# Keep GitHub's masking commands out of captured test output and fixture
+# migrations out of the job summary. The deployment runs in a separate job.
+unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY
+cd "$(dirname "$0")/.."
+base="$(mktemp -d /tmp/source-updates.XXXXXX)"
+trap 'if [ -e "$base/pg/postmaster.pid" ]; then pg_ctl -D "$base/pg" -m fast -w stop >/dev/null; fi; rm -rf -- "$base"' EXIT
+export LC_ALL=C
+port="$(node -e 'const s=require("net").createServer().listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')"
+password='p@ss:w/rd#1?%'
+printf 'local all all trust\nhost all all 127.0.0.1/32 scram-sha-256\n' >"$base/hba"
+initdb -D "$base/pg" -U fixture --no-locale --encoding=UTF8 --auth=trust >"$base/log"
+cp "$base/hba" "$base/pg/pg_hba.conf"
+pg_ctl -D "$base/pg" -l "$base/log" -o "-c listen_addresses=127.0.0.1 -c port=$port -c unix_socket_directories=$base" -w start >/dev/null
+admin() { local database="$1"; shift; PGOPTIONS='-c client_min_messages=warning' psql -X -h "$base" -p "$port" -U fixture --set=ON_ERROR_STOP=1 --quiet -At "$database" "$@"; }
+admin postgres <<SQL
+create role service_role bypassrls;
+create role anon;
+create role authenticated;
+create role postgres login nosuperuser createdb createrole bypassrls password '$password';
+grant anon, authenticated, service_role to postgres;
+SQL
+as_owner() { local database="$1"; shift; PGPASSWORD="$password" PGOPTIONS='-c client_min_messages=warning' psql -X -h 127.0.0.1 -p "$port" -U postgres --set=ON_ERROR_STOP=1 --quiet -At "$database" "$@"; }
+update() { local database="$1"; shift; SUPABASE_DB_URL="postgresql://postgres:$password@127.0.0.1:$port/$database?sslmode=disable" node scripts/update-database.mjs "$@"; }
+new_agency() { admin postgres -c "create database $1 owner postgres"; as_owner "$1" -f schema/agency/agency-documents.sql -f integration/shared-fixture.sql; }
+# Everything but the record of what ran, which differs by design.
+structure() { PGPASSWORD="$password" pg_dump --schema-only --exclude-schema=source_updates -h 127.0.0.1 -p "$port" -U postgres "$1" | grep -vE '^\\(un)?restrict'; }
+fails() { local expected="$1"; shift; if "$@" >"$base/out" 2>&1; then echo "Expected a refusal: $expected"; exit 1; fi; grep -qF "$expected" "$base/out" || { cat "$base/out"; exit 1; }; }
+lacks() { if grep -qF "$1" "$base/out"; then echo "The log shows: $1"; exit 1; fi; }
+passed() { printf 'Passed %s\n' "$1"; }
+
+# A new database gets every file. A second run has nothing to do.
+new_agency fresh
+update fresh --plan >"$base/plan"
+[ "$(grep -c 'will run' "$base/plan")" -eq "$(ls schema/shared/[0-9]*.sql | wc -l)" ]
+[ "$(as_owner fresh -c "select to_regnamespace('source_updates') is null and to_regnamespace('source_private') is null")" = t ]
+update fresh >/dev/null
+[ "$(update fresh)" = 'The database is up to date. Nothing to run.' ]
+[ "$(as_owner fresh -c 'select public.source_schema_guard()')" = 8 ]
+structure fresh >"$base/fresh"
+passed 'a new database, and a second run that changes nothing'
+
+# Files somebody ran by hand are found and kept, whichever was the last.
+for last in 004 006 008; do
+  new_agency "by_hand_$last"
+  for file in schema/shared/[0-9]*.sql; do
+    name="$(basename "$file")"
+    [[ "${name%%_*}" > "$last" ]] || as_owner "by_hand_$last" -f "$file" >/dev/null
+  done
+  before="$(as_owner "by_hand_$last" -c 'select md5(string_agg(s::text,chr(10) order by workspace,slug)) from source_private.sites s')"
+  update "by_hand_$last" >"$base/out"
+  grep -q '001_source.sql was already in the database' "$base/out"
+  [ "$before" = "$(as_owner "by_hand_$last" -c 'select md5(string_agg(s::text,chr(10) order by workspace,slug)) from source_private.sites s')" ]
+  structure "by_hand_$last" | diff "$base/fresh" -
+  [ "$(update "by_hand_$last")" = 'The database is up to date. Nothing to run.' ]
+done
+passed 'databases set up by hand as far as 004, 006 and 008'
+
+# The wrong project is refused before anything changes.
+admin postgres -c 'create database another owner postgres'
+fails "This isn't the API's database" update another
+[ "$(as_owner another -c "select count(*) from pg_namespace where nspname like 'source%'")" = 0 ]
+passed 'a database that is not the API'"'"'s'
+
+# A file that fails halfway leaves nothing behind, and runs once it is right.
+mkdir "$base/files"; cp schema/shared/[0-9]*.sql "$base/files"
+printf 'begin;\ncreate table source_private.halfway (id text);\ninsert into source_private.halfway values(%s);\nselect 1/0;\ncommit;\n' "'kept secret'" >"$base/files/009_next.sql"
+fails '009_next.sql failed and was undone. line 4: ' update fresh "$base/files"
+lacks 'kept secret'
+[ "$(as_owner fresh -c "select to_regclass('source_private.halfway') is null and not exists (select from source_updates.files where name='009_next.sql')")" = t ]
+printf 'begin;\ncreate table source_private.halfway (id text);\ncommit;\n' >"$base/files/009_next.sql"
+[ "$(update fresh "$base/files")" = '009_next.sql ran.' ]
+passed 'a failing file that is undone, then corrected'
+
+# An older copy of the code never removes or repeats what a newer one added.
+[ "$(update fresh)" = 'The database is up to date. Nothing to run.' ]
+
+# A file that already ran can't change. The generated shop file can.
+printf 'begin;\ncreate table source_private.other (id text);\ncommit;\n' >"$base/files/009_next.sql"
+fails '009_next.sql changed after it ran' update fresh "$base/files"
+[ "$(as_owner fresh -c "select to_regclass('source_private.other') is null")" = t ]
+printf 'begin;\ncreate table source_private.halfway (id text);\ncommit;\n' >"$base/files/009_next.sql"
+sed -i.bak '1s/^/-- Generated again.\n/' "$base/files/007_shop_template.sql"; rm "$base/files/007_shop_template.sql.bak"
+[ "$(update fresh "$base/files")" = '007_shop_template.sql ran.' ]
+passed 'a changed file that is refused, and a new shop template'
+
+# A lock held by a customer's request only delays the update.
+printf 'begin;\nset local lock_timeout='"'"'300ms'"'"';\nalter table source_private.halfway add column more text;\ncommit;\n' >"$base/files/010_locked.sql"
+as_owner fresh -c 'begin' -c 'lock table source_private.halfway' -c 'select pg_sleep(3)' -c 'commit' >/dev/null &
+holder=$!
+sleep 1
+update fresh "$base/files" >"$base/out"
+wait "$holder"
+grep -q '010_locked.sql had to wait' "$base/out" && grep -q '010_locked.sql ran.' "$base/out"
+passed 'an update that waits for a lock'
+
+# The password and the address never reach the log.
+fails 'The database could not be read' env SUPABASE_DB_URL="postgresql://postgres:wrong-password@127.0.0.1:$port/fresh?sslmode=disable" node scripts/update-database.mjs --plan
+lacks 'wrong-password'
+passed 'a wrong password'

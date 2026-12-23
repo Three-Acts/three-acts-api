@@ -42,3 +42,50 @@ jobs:
         run: |
           export PATH="$(pg_config --bindir):$PATH"
           bash integration/shared-source.sh
+      - name: Exercise the automatic database updates
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          bash integration/database-updates.sh
+  # Vercel holds a new version back until this check passes on main, so it fails
+  # where it could have been skipped. See docs/cms/database-updates.md.
+  database:
+    name: Database updates
+    needs: [api, shared]
+    # A pull request from a fork gets no secrets.
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: database-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Stop unless every test passed
+        if: needs.api.result != 'success' || needs.shared.result != 'success'
+        run: |
+          echo "::error::The tests didn't pass, so the database was left alone."
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: List what a merge will run, without changing anything
+        if: github.event_name == 'pull_request'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: node scripts/update-database.mjs --plan
+      - name: Leave the database to a newer commit
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$GITHUB_SHA" ]; then
+            echo "::error::A newer commit is on main. Its own run updates the database."
+            exit 1
+          fi
+      - name: Update the database
+        if: github.event_name == 'push'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: node scripts/update-database.mjs
