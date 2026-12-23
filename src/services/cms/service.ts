@@ -137,13 +137,42 @@ function assertCanCreate(collection: CmsCollection): CmsCollection {
   return collection;
 }
 
+/** Each referenced collection's values, loaded once however many records name them. */
+type SlugTargets = Map<string, Promise<Set<unknown>>>;
+
+/**
+ * An author or category chosen by slug must exist before it goes live. A value
+ * that is live already stays publishable.
+ */
+async function requireSlugReferences(
+  collection: CmsCollection, values: CmsRecord["values"], liveValues: CmsRecord["values"] | null | undefined, targets: SlugTargets = new Map()
+): Promise<void> {
+  for (const field of collection.fields) {
+    const reference = "reference" in field ? field.reference : undefined;
+    const value = values[field.key];
+    if (!reference || !value || liveValues?.[field.key] === value) continue;
+    const target = siteCollectionRegistry().find(({ id }) => id === reference.collectionId);
+    if (!target || !isCollectionEnabled(target.id)) continue;
+    let known = targets.get(target.id);
+    if (!known) {
+      known = getDataStore().listRecords(target, {}).then(({ records }) => new Set(records.map((record) => record.values[reference.valueField])));
+      targets.set(target.id, known);
+    }
+    if (!(await known).has(value)) {
+      throw new CmsError("validation", `${field.label} “${String(value)}” doesn’t exist. Choose one that does, or create it first.`, { details: { field: field.key } });
+    }
+  }
+}
+
 /** Every publish entry point applies the same field rules before any batch mutation. */
-async function validateForPublish(collection: CmsCollection, { values, liveValues }: CmsRecord): Promise<void> {
+async function validateForPublish(collection: CmsCollection, { values, liveValues }: CmsRecord, targets?: SlugTargets): Promise<void> {
   await buildRecordValues(collection, values, values, { enforceRequired: true, liveValues });
+  await requireSlugReferences(collection, values, liveValues, targets);
 }
 
 async function validatePublishRecords(collection: CmsCollection, records: CmsRecord[], action: string): Promise<void> {
-  const outcomes = await Promise.allSettled(records.map((record) => validateForPublish(collection, record)));
+  const targets: SlugTargets = new Map();
+  const outcomes = await Promise.allSettled(records.map((record) => validateForPublish(collection, record, targets)));
   const refusals = outcomes.flatMap((outcome, index) => {
     if (outcome.status !== "rejected" || !isCmsError(outcome.reason) || outcome.reason.code !== "validation") return [];
     const record = records[index];
@@ -429,12 +458,20 @@ export function assertInputFields(collectionId: string, rows: unknown[]) {
   }
 }
 
+/** Anything else would be read as no fields at all, and save a blank or unchanged record. */
+function requireValuesObject(values: unknown): void {
+  if (values !== undefined && (!values || typeof values !== "object" || Array.isArray(values))) {
+    throw new CmsError("validation", "Supply an object of field values.");
+  }
+}
+
 export function createRecord(collectionId: string, values?: Partial<Record<string, CmsRecordValue>>): Promise<CmsRecord> {
   return siteWrite(() => createOnce(collectionId, values));
 }
 
 async function createOnce(collectionId: string, values?: Partial<Record<string, CmsRecordValue>>): Promise<CmsRecord> {
   const collection = assertCanCreate(assertWritable(getCollectionOrThrow(collectionId)));
+  requireValuesObject(values);
   if (collection.id === "page-settings") await requirePageRoute(values?.pagePath);
   await assertSingletonCapacity(collection, 1);
   const normalizedValues = await buildRecordValues(collection, { ...collection.createDefaults, ...values }, undefined);
@@ -596,6 +633,7 @@ async function saveOnce(collectionId: string, recordId: string, record: CmsRecor
   if (record.id !== undefined && record.id !== recordId) {
     throw new CmsError("validation", "record.id does not match the URL record id.");
   }
+  requireValuesObject(record.values);
 
   const store = getDataStore();
   const existing = await store.getRecord(collection, recordId);
@@ -612,6 +650,7 @@ async function saveOnce(collectionId: string, recordId: string, record: CmsRecor
     throw new CmsError("validation", "The website sets this page’s path. Refresh Pages to check for new routes.");
   }
   if (collection.id === "orders") requireOrderUpdateAllowed(existing.values, normalizedValues);
+  if (hasPublishWorkflow(collection) && enforceRequired) await requireSlugReferences(collection, normalizedValues, existing.liveValues);
 
   const nextRecord: CmsRecord = {
     id: existing.id,

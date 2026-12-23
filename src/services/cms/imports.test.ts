@@ -9,7 +9,7 @@ import { MemoryBlobStore, MemoryDataStore } from "./memory-store.js";
 import { setBlobStoreForTests, setDataStoreForTests } from "./resolve-store.js";
 import { Readable } from "node:stream";
 import { getDataStore } from "./resolve-store.js";
-import { findRecords, getRecord, importRecords, importUpdates, getCollectionOrThrow, isPrivateAddress, isPrivateImageHost, publishQueued, saveRecord, setImageRequesterForTests, setPublishStatus, type ImageResponse } from "./service.js";
+import { createRecord, findRecords, getRecord, importRecords, importUpdates, getCollectionOrThrow, isPrivateAddress, isPrivateImageHost, publishQueued, saveRecord, setImageRequesterForTests, setPublishStatus, type ImageResponse } from "./service.js";
 
 const ENV_KEYS = ["AUTH_SECRET", "CMS_AUTH_MODE"] as const;
 
@@ -378,4 +378,42 @@ test("an image, gallery, video or file value that can't be read is refused, neve
   await store.updateRecord(collection, { ...current, values: { ...current.values, images: "a.webp|b.webp" } });
   const renamed = await save("products", await getRecord("products", product.id), { title: "Renamed" });
   assert.deepEqual([renamed.values.title, renamed.values.images], ["Renamed", "a.webp|b.webp"]);
+});
+
+test("an unknown author or category can't be queued, while one that is already live can be republished", async (t) => {
+  setup(t);
+  const [article] = (await findRecords("articles", () => true)).filter((record) => record.liveValues);
+  const save = async (values: CmsRecord["values"], publishStatus: CmsRecord["publishStatus"] = "draft") => {
+    const current = await getRecord("articles", article.id);
+    return saveRecord("articles", article.id, { ...current, publishStatus, values: { ...current.values, ...values } });
+  };
+  for (const [field, label] of [["author", "Author"], ["category", "Category"]]) {
+    const before = String(article.values[field]);
+    await save({ [field]: "nobody-here" });
+    const refusal = new RegExp(`${label} “nobody-here” doesn’t exist`);
+    await assert.rejects(setPublishStatus("articles", [article.id], "queued_to_publish"), refusal);
+    await assert.rejects(save({}, "queued_to_publish"), refusal);
+    await save({ [field]: before });
+  }
+  // An item that is live with a value nothing has keeps publishing.
+  const store = getDataStore();
+  const collection = getCollectionOrThrow("articles");
+  const current = await getRecord("articles", article.id);
+  const orphaned = { ...current.values, author: "left-long-ago" };
+  await store.updateRecord(collection, { ...current, publishStatus: "published", values: orphaned }, undefined, { liveValuesPatch: { author: "left-long-ago" } });
+  await save({ title: "Edited" });
+  const [queued] = await setPublishStatus("articles", [article.id], "queued_to_publish");
+  assert.equal(queued.publishStatus, "queued_to_publish");
+});
+
+test("values that aren't an object are refused instead of creating or saving a blank record", async (t) => {
+  setup(t);
+  const count = async () => (await findRecords("articles", () => true)).length;
+  const before = await count();
+  const [article] = await findRecords("articles", () => true);
+  for (const values of ["abc", [1], null, 5]) {
+    await assert.rejects(createRecord("articles", values as unknown as CmsRecord["values"]), isValidation(/object of field values/), JSON.stringify(values));
+    await assert.rejects(saveRecord("articles", article.id, { ...article, values: values as unknown as CmsRecord["values"] }), isValidation(/object of field values/));
+  }
+  assert.equal(await count(), before);
 });
