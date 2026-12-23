@@ -1,4 +1,5 @@
 import { sharedStore } from "./shared-store.js";
+import { sharedSiteStore } from "./shared-site-store.js";
 import { sharedCms } from "../workspaces.js";
 import path from "node:path";
 import { MAIN_SITE_SLUG, currentSite, currentWorkspace, requireWorkspace, siteKey, workspaceEnv, workspacesEnabled } from "../workspaces.js";
@@ -53,8 +54,8 @@ function resolveBackendName(envValue: string | undefined): BackendName {
  * Loaded on demand so production bundles never evaluate it.
  */
 async function loadDevSeed() {
-  const { cloneSeedCollections } = await import("../../domains/cms-schema/seed/index.js");
-  return cloneSeedCollections();
+  const { devSeed } = await import("./dev-seed.js");
+  return devSeed();
 }
 
 const dataStores = new Map<string, CmsDataStore>();
@@ -73,7 +74,7 @@ export function resolveSiteDataDir(): string {
 export function getDataStore(): CmsDataStore {
   if (workspacesEnabled()) requireWorkspace();
   if (testDataStore) return testDataStore;
-  if (sharedCms()) return sharedStore();
+  if (sharedCms()) return sharedSiteStore(sharedStore());
   if ((isProduction() || isVercelEnvironment()) && (!workspacesEnabled() || !workspaceEnv("SUPABASE_URL") || !workspaceEnv("SUPABASE_SERVICE_ROLE_KEY"))) {
     throw new Error("Hosted sites require a dedicated database.");
   }

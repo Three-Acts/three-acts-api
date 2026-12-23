@@ -380,6 +380,7 @@ export const collectionRegistry: CmsCollection[] = [
       { key: "shippingTotal", label: "Shipping", type: "number", readOnly: true },
       { key: "total", label: "Total", type: "number", required: true, readOnly: true, helpText: "subtotal − discount + tax + shipping." },
       { key: "refundedTotal", label: "Amount refunded", type: "number", readOnly: true, helpText: "Verified refunds in the order currency." },
+      { key: "testPayment", label: "Test payment", type: "boolean", readOnly: true, helpText: "Paid in the provider’s test mode. No money was taken, and sales totals leave it out." },
       { key: "currency", label: "Currency", type: "select", required: true, readOnly: true, options: currencyOptions },
       { key: "placedAt", label: "Placed at", type: "datetime", required: true, readOnly: true },
       { key: "shippingCity", label: "Shipping city", type: "text" },
@@ -638,6 +639,7 @@ export const collectionRegistry: CmsCollection[] = [
     // Exactly one record: sitewide defaults every page falls back to.
     singleton: true,
     settingsView: "site",
+    createDefaults: { allowIndexing: true, allowStagingIndexing: false },
     description: "Sitewide SEO defaults, social metadata, and indexing. Only the published record reaches the site.",
     fields: [
       { key: "siteName", label: "Site name", type: "text", required: true },
@@ -696,6 +698,12 @@ export const collectionRegistry: CmsCollection[] = [
         type: "boolean",
         helpText: "Turn off to add noindex to every page and omit the sitemap and llms.txt. Crawlers can still read the noindex instruction."
       },
+      {
+        key: "allowStagingIndexing",
+        label: "Allow search engines to index the staging site",
+        type: "boolean",
+        helpText: "Off by default, so only the live site appears in search results. Preview builds are never indexed."
+      },
       { key: "blockAiSearch", label: "Block AI search crawlers", type: "boolean", helpText: "Ask ChatGPT Search and Claude Search to skip this site in robots.txt. Other search engines keep their own settings." },
       { key: "blockAiTraining", label: "Block AI training crawlers", type: "boolean", helpText: "Disallow GPTBot, ClaudeBot and Google-Extended in robots.txt. Google-Extended also controls some Gemini uses." },
       { key: "hideLlmsTxt", label: "Disable llms.txt", type: "boolean", helpText: "Omit the public guide to indexable pages. This file helps AI tools discover content and does not enforce crawler access." },
@@ -735,19 +743,25 @@ export const collectionRegistry: CmsCollection[] = [
         key: "metaTitle",
         label: "Meta title",
         type: "text",
-        helpText: "Inserted into the site title template. Empty uses this route’s default title."
+        helpText: "Inserted into the site title template. Empty uses the search title, then this route’s default title."
       },
       {
         key: "metaDescription",
         label: "Meta description",
         type: "textarea",
-        helpText: "Empty uses this route’s default description."
+        helpText: "Empty uses the search description, then this route’s default description."
       },
       {
         key: "canonicalUrl",
         label: "Canonical URL",
         type: "text",
         helpText: "Absolute URL or path. Empty uses the page path."
+      },
+      {
+        key: "noindex",
+        label: "Hide this page from search engines",
+        type: "boolean",
+        helpText: "Off by default. Also leaves the page out of the sitemap. Visitors can still open it."
       },
       { key: "ogTitle", label: "Open graph title", type: "text", helpText: "Empty falls back to the meta title." },
       {
@@ -763,23 +777,23 @@ export const collectionRegistry: CmsCollection[] = [
         bucket: "cms-assets",
         accept: "image/*",
         altText: false,
-        helpText: "Empty falls back to the site's default open graph image."
+        helpText: "Empty falls back to the search image, then the site's default open graph image."
       },
-      { key: "searchTitle", label: "Internal search title", type: "text", helpText: "For custom site search integrations only." },
+      { key: "searchTitle", label: "Search title", type: "text", helpText: "Used when the meta title is empty." },
       {
         key: "searchDescription",
-        label: "Internal search description",
+        label: "Search description",
         type: "textarea",
-        helpText: "For custom site search integrations only."
+        helpText: "Used when the meta description is empty."
       },
       {
         key: "searchImage",
-        label: "Internal search image",
+        label: "Search image",
         type: "image",
         bucket: "cms-assets",
         accept: "image/*",
         altText: false,
-        helpText: "For custom site search integrations only."
+        helpText: "Used when the open graph image is empty, before the site's default image."
       },
       {
         key: "schemaMarkup",

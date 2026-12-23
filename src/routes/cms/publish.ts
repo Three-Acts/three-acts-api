@@ -4,7 +4,7 @@ import { requireAuth } from "../../services/auth.js";
 import { publishQueued } from "../../services/cms/service.js";
 import { reconcileLocalSchedule } from "../../services/publishing/local-release.js";
 import { requireDestination } from "../../services/publishing/service.js";
-import { stageReviewed } from "../../services/publishing/staging.js";
+import { stagePreview, stageReviewed } from "../../services/publishing/staging.js";
 import { parseTarget } from "../../services/publishing/targets.js";
 import { agencyEnabled, isHosted } from "../../services/workspaces.js";
 
@@ -13,6 +13,7 @@ import { agencyEnabled, isHosted } from "../../services/workspaces.js";
  *
  * By default the review must match the whole queue. An explicit selected
  * review names only the saved drafts or queued versions to promote.
+ * `preview: true` puts the queue and one chosen record on staging only.
  * The matching site rebuild is a separate step in /api/deploy.
  */
 export default withApi(["POST"], async (request, response) => {
@@ -26,6 +27,15 @@ export default withApi(["POST"], async (request, response) => {
     throw new ApiError(400, "validation", "Choose a valid publishing scope.");
   }
   const target = parseTarget(body.target);
+  if (body.preview !== undefined) {
+    if (body.preview !== true || target !== "staging" || body.scope !== undefined || body.collectionId !== undefined ||
+        !Array.isArray(body.reviewed) || typeof body.version !== "string" || !body.version) {
+      throw new ApiError(400, "validation", "A preview needs the staging destination, its version and up to one reviewed item.");
+    }
+    await requireDestination(target, body.version);
+    ok(response, await stagePreview(body.reviewed));
+    return;
+  }
   if (body.scope === "selected" && (!target || typeof body.version !== "string" || !body.version)) {
     throw new ApiError(400, "validation", "Review the destination before publishing selected items.");
   }

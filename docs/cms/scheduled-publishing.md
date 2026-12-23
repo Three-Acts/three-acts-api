@@ -5,7 +5,7 @@ A scheduled publication reserves the reviewed saved versions for one destination
 ## Enable the worker
 
 1. Configure [verified publishing](verified-publishing.md) and the chosen Vercel destinations. Apply `20261218091000_selected_publication.sql`, then `20261218095000_publication_schedules.sql`, after the earlier migrations in each registered site database. Deploy the matching API and Source versions.
-2. Set `CRON_SECRET` on the API to a unique random secret of 32–512 printable, non-space ASCII characters. For example, generate a value with `openssl rand -hex 32`. Keep it in the API and the scheduling service only.
+2. Set `CRON_SECRET` on the API to a unique random secret of 32–512 printable, non-space ASCII characters. For example, generate a value with `openssl rand -hex 32`. Keep it in the API and the scheduling service only. The [payment check](../payment-recovery.md#schedule-the-check) uses the same secret.
 3. Configure a trusted scheduler to call `GET /api/cron/publish` on the production API over HTTPS every minute. Send `Authorization: Bearer <CRON_SECRET>` from secret storage. Do not include a workspace or site header. The worker reads the current registry and visits each site's dedicated database.
 4. Check for a successful response with the expected `data.sites` count. Alert on missed runs or errors. The worker records a heartbeat in each site database. If the credential is missing or the last heartbeat is over five minutes old, new schedules are refused. Existing jobs remain pending during outages and are picked up on the next successful run.
 
@@ -14,6 +14,8 @@ On [Vercel Pro or Enterprise](https://vercel.com/docs/cron-jobs/usage-and-pricin
 ```json
 "crons": [{ "path": "/api/cron/publish", "schedule": "* * * * *" }]
 ```
+
+A shop needs the [payment check](../payment-recovery.md#schedule-the-check) in the same list.
 
 ## Operation and recovery
 

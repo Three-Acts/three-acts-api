@@ -9,7 +9,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { ApiResponse } from "../http.js";
 import type { CmsCollectionSummary, CmsRecord, ListRecordsResult } from "../../domains/cms-schema/index.js";
-import { fullSchemaSql } from "../../../scripts/schema/sql.js";
+import { validateFieldValue } from "../../domains/cms-schema/index.js";
+import { fullSchemaSql, selectCheckConstraintName } from "../../../scripts/schema/sql.js";
 import { parseEditorialCollections } from "./site-registry.js";
 import type { RecordVersion } from "./versions.js";
 
@@ -81,6 +82,81 @@ test("descriptors provision single and ordered references to declared editorial 
     [{ ...lessons, fields: [{ ...course, collectionId: "articles", format: "rich-text" }] }]
   ];
   for (const input of rejected) assert.throws(() => parseEditorialCollections(JSON.stringify(input)));
+});
+
+test("media, link and select descriptors use the built-in field kinds and validation", () => {
+  const options = [{ value: "easy", label: "Easy" }, { value: "very-hard", label: "Very hard" }];
+  const fields = [
+    { key: "photo", label: "Photo", type: "image", required: true },
+    { key: "clip", label: "Clip", type: "video" },
+    { key: "brochure", label: "Brochure", type: "file" },
+    { key: "booking", label: "Booking", type: "link" },
+    { key: "level", label: "Level", type: "select", options }
+  ];
+  const parse = (list: unknown[]) => parseEditorialCollections(JSON.stringify([{ ...descriptor, fields: list }]))[0];
+  const collection = parse(fields);
+  assert.deepEqual(collection.fields.slice(2), [
+    { ...fields[0], bucket: "cms-assets", accept: "image/*" },
+    { ...fields[1], bucket: "cms-assets", accept: "video/*" },
+    { ...fields[2], bucket: "cms-assets" },
+    { ...fields[3], fragments: false },
+    fields[4]
+  ]);
+  const [, , photo, clip, brochure, booking, level] = collection.fields;
+
+  for (const value of ["https://example.com/a?b=c", "http://example.com", "mailto:hello@example.com", "tel:+27215550100", "/contact", "/contact#map"]) {
+    assert.ok(validateFieldValue(booking, value, true), value);
+  }
+  const unsafe = [
+    "javascript:alert(1)", " JaVaScRiPt:alert(1)", "java\nscript:alert(1)", "vbscript:x", "data:text/html,<script>", "file:///etc/passwd",
+    "ftp://example.com", "blob:https://example.com/1", "//evil.example", "/\\evil.example", "#top"
+  ];
+  for (const href of unsafe) {
+    assert.throws(() => validateFieldValue(booking, href, false), href);
+    for (const type of ["url", "file", "page", "section", "collection"]) {
+      assert.throws(() => validateFieldValue(booking, JSON.stringify({ type, href, destinationId: "x", collectionId: "x", recordId: "x" }), false), type + href);
+    }
+  }
+  for (const field of [photo, clip, brochure]) {
+    assert.throws(() => validateFieldValue(field, "javascript:alert(1)", false), /uploaded file/);
+    assert.throws(() => validateFieldValue(field, JSON.stringify({ src: "java\tscript:alert(1)" }), false), /uploaded file/);
+    assert.match(String(validateFieldValue(field, JSON.stringify({ src: "https://media.example.com/x" }), true)), /media\.example\.com/);
+  }
+  assert.throws(() => validateFieldValue(photo, "", true), /required/);
+  assert.equal(validateFieldValue(level, "very-hard", true), "very-hard");
+  assert.throws(() => validateFieldValue(level, "Easy", false), /configured options/);
+
+  const sql = fullSchemaSql([collection]);
+  for (const column of ["photo", "clip", "brochure", "booking", "level"]) assert.match(sql, new RegExp(`"${column}" text`));
+  assert.match(sql, /"level" in \('easy', 'very-hard'\)/);
+
+  const select = { key: "level", label: "Level", type: "select" };
+  const option = { value: "a", label: "A" };
+  const rejected = [
+    select,
+    { ...select, options: [] },
+    { ...select, options: [option, option] },
+    { ...select, options: [{ value: "Not Allowed", label: "A" }] },
+    { ...select, options: [{ value: "-a", label: "A" }] },
+    { ...select, options: [{ value: "a".repeat(41), label: "A" }] },
+    { ...select, options: [{ value: "a", label: "" }] },
+    { ...select, options: [{ ...option, color: "red" }] },
+    { ...select, options: Array.from({ length: 25 }, (_, index) => ({ value: "v" + index, label: "V" })) },
+    { ...select, type: "text", options: [option] },
+    { key: "photo", label: "Photo", type: "image", bucket: "private" },
+    { key: "photo", label: "Photo", type: "image", cardinality: "multiple" },
+    { key: "photo", label: "Photo", type: "image-gallery" },
+    { key: "photo", label: "Photo", type: "constructor" }
+  ];
+  for (const field of rejected) assert.throws(() => parse([field]), JSON.stringify(field));
+});
+
+test("long select columns keep separate constraint names within PostgreSQL's limit", () => {
+  const table = "cms_extra_" + "a".repeat(32);
+  const names = ["difficulty_for_new_students", "difficulty_for_new_teachers"].map(column => selectCheckConstraintName(table, column));
+  assert.equal(new Set(names).size, 2);
+  for (const name of names) assert.ok(name.length <= 63);
+  assert.equal(selectCheckConstraintName("site_settings", "analytics_provider"), "site_settings_analytics_provider_check");
 });
 
 test("the HTTP CMS serves a different editorial schema and published snapshot for each site", { timeout: 30_000 }, async (t) => {

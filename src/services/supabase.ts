@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { sharedShopClient } from "./shop/shared-shop.js";
 import { sharedCms, requireWorkspace, siteKey, workspaceEnv, workspacesEnabled } from "./workspaces.js";
 
 /**
@@ -9,6 +10,8 @@ import { sharedCms, requireWorkspace, siteKey, workspaceEnv, workspacesEnabled }
  * on the client: CMS writes, moderation, webhook processing, payment callbacks,
  * and validated mutations. The public API returns published snapshots.
  *
+ * On a shared installation this reaches only the current site's own shop.
+ *
  * Returns `null` when unconfigured so callers can respond cleanly instead of
  * throwing at import time.
  */
@@ -16,7 +19,8 @@ const clients = new Map<string, SupabaseClient>();
 
 export function getServiceClient(): SupabaseClient | null {
   if (workspacesEnabled()) requireWorkspace();
-  if (sharedCms()) return null; // Never send a site request to a stale dedicated credential.
+  // Never send a site request to a stale dedicated credential.
+  if (sharedCms()) return sharedShopClient();
   const key = siteKey();
   const cached = clients.get(key);
   if (cached) return cached;

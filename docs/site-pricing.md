@@ -1,6 +1,8 @@
 # Site pricing and promotions
 
-A website can use a single currency and its own rates by setting a site-prefixed `SHOP_PRICING` JSON value on the API. With the setting omitted, the original digital shop defaults apply. The API rejects incomplete policies and carts containing a different currency. A payment adapter must also support the configured currency.
+Agency and workspace admins can save these values in Source ([site settings](site-settings.md)). Saved pricing replaces the environment value described here.
+
+A website can use a single currency and its own rates by setting a site-prefixed `SHOP_PRICING` JSON value on the API. With the setting omitted, the original digital shop defaults apply. The API rejects incomplete policies and carts containing a different currency. The website's [payment provider](finance.md) must accept the currency too.
 
 For example, a shop using a zero tax rate and flat delivery fees could set this value.
 
@@ -8,7 +10,7 @@ For example, a shop using a zero tax rate and flat delivery fees could set this 
 WORKSPACE_EXAMPLE__SITE_SHOP_SHOP_PRICING={"currency":"ZAR","vatRate":0,"pricesIncludeVat":false,"shipping":{"domesticCountry":"ZA","domestic":50,"international":150,"freeOverInclVat":1000}}
 ```
 
-Use the merchant's approved values. Prices, minimums and delivery fees use major currency units with two decimal places. The API accepts a single domestic VAT rate as a fraction with up to four decimal places. International delivery uses zero VAT in this model. A store that needs other tax rules requires a corresponding server-side implementation.
+Set `freeOverInclVat` to `null` when no order total makes delivery free. `0` makes delivery free on every order. Use the merchant's approved values. Prices, minimums and delivery fees use major currency units with two decimal places. The API accepts a single domestic VAT rate as a fraction with up to four decimal places. International delivery uses zero VAT in this model. A store that needs other tax rules requires a corresponding server-side implementation.
 
 The API selects the delivery fee from the shipping country. The store cannot offer pickup when it charges delivery fees or enables `shipping.delivery`. Use the SDK quote with the customer's actual destination before checkout.
 

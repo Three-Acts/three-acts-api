@@ -1,7 +1,13 @@
+import type { WebsitePayment, WebsiteRefund } from "../../contracts/commerce/website-payments.js";
 import { ApiError } from "../http.js";
 import { getServiceClient } from "../supabase.js";
-import type { HostedSession, VerifiedRefund } from "./provider.js";
 import type { ReceiptRow } from "./receipt.js";
+
+/** A payment the website verified, for one site's attempt. */
+export type HostedSession = WebsitePayment & { siteKey: string };
+
+/** Why a payment the website reported can't be this attempt's. */
+export type RefusedPayment = "credentials" | "mismatch";
 
 export type CheckoutProduct = {
   id: string;
@@ -14,6 +20,8 @@ export type CheckoutProduct = {
 };
 
 export type CheckoutSnapshot = {
+  /** The database keeps this on the attempt and carries it to the order. */
+  mode?: "live" | "demo";
   order: Record<string, string | number | boolean | null>;
   customer: { updateProfile: boolean; marketingOptIn: boolean; marketingOptInChanged?: boolean };
   provider: { email: string; successUrl: string; cancelUrl: string; credentialFingerprint?: string };
@@ -34,6 +42,8 @@ export type CheckoutAttempt = {
   id: string;
   site_key: string;
   provider: string;
+  /** Set by the database from the reservation. Nothing settles without it. */
+  mode?: "live" | "demo" | null;
   key_hash: string;
   request_hash: string;
   principal: string;
@@ -42,6 +52,12 @@ export type CheckoutAttempt = {
   currency: string;
   status: "reserved" | HostedSession["status"];
   provider_reference: string | null;
+  /** Set when money was reported after the attempt ended unpaid. */
+  late_payment_at?: string | null;
+  /** What the last scheduled check found, or why a person must look at an ended attempt. */
+  recovery_issue?: string | null;
+  /** Set when a person closed the attempt while its payment page could still take money. */
+  payable_until?: string | null;
   redirect_url: string | null;
   order_number: string;
   checkout_payload: CheckoutSnapshot | null;
@@ -57,14 +73,27 @@ export type NewAttempt = CheckoutPlan & {
   principal: string;
 };
 
+/** `payableUntil` is null once the provider has ruled out another payment. */
+export type ClosedPayment = { reference: string | null; issue: RefusedPayment | null; payableUntil: string | null };
+
 export interface AttemptStore {
   getByKey(siteKey: string, keyHash: string): Promise<CheckoutAttempt | null>;
   getById(siteKey: string, id: string): Promise<CheckoutAttempt | null>;
   reserve(attempt: NewAttempt): Promise<CheckoutAttempt>;
   recordSession(session: HostedSession, provider: string): Promise<CheckoutAttempt>;
   releaseUncreated(attempt: CheckoutAttempt): Promise<CheckoutAttempt>;
+  /** Expires an abandoned test attempt, with or without a payment. */
+  releaseTest(attempt: CheckoutAttempt): Promise<CheckoutAttempt>;
+  /** Ends an open attempt on a person's word, with what the website last said about its payment. */
+  close(attempt: CheckoutAttempt, actor: string, found: ClosedPayment): Promise<CheckoutAttempt>;
+  /**
+   * Lists a refused payment for a person when its attempt has ended. An open
+   * attempt only remembers the amount. A paid or handled one stays as it is.
+   */
+  flag(session: HostedSession, issue: RefusedPayment): Promise<void>;
+  handleLatePayment(siteKey: string, id: string, actor: string): Promise<CheckoutAttempt>;
   settle(session: HostedSession & { status: "paid" | "failed" | "expired" }, provider: string): Promise<CheckoutAttempt>;
-  recordRefund?(session: HostedSession, provider: string, refund: VerifiedRefund): Promise<CheckoutAttempt>;
+  recordRefund(session: HostedSession, provider: string, refund: WebsiteRefund): Promise<CheckoutAttempt>;
   receipt?(attempt: CheckoutAttempt): Promise<ReceiptRow | null>;
 }
 
@@ -79,6 +108,10 @@ const reservationCartErrors = new Set([
   "The selected product changed. Review your cart and choose again."
 ]);
 
+export function alreadyPaid(): ApiError {
+  return new ApiError(409, "payment_paid", "This payment was paid, so it can’t be closed as unpaid. Its order is under Orders.");
+}
+
 function paymentStoreError(error?: { code?: string; message?: string }, rpc?: string): never {
   if (error?.code === "PT400") throw new ApiError(400, "invalid_checkout_attempt", "The checkout attempt could not be validated.");
   if (error?.code === "PT404") throw new ApiError(404, "checkout_not_found", "Payment attempt not found.");
@@ -86,6 +119,10 @@ function paymentStoreError(error?: { code?: string; message?: string }, rpc?: st
     throw new ApiError(429, "checkout_attempt_limit", "Resume or reconcile an existing payment attempt before starting another.");
   }
   if (error?.code === "PT409") {
+    if (rpc === "finance_close_checkout") throw alreadyPaid();
+    if (rpc === "finance_handle_late_payment") {
+      throw new ApiError(409, "no_late_payment", "This attempt has no late payment. Refresh the list.");
+    }
     if (rpc === "finance_reserve_checkout" && reservationCartErrors.has(error.message ?? "")) {
       throw new ApiError(409, "cart_changed", "Your cart changed before payment. Review the updated cart.");
     }
@@ -127,6 +164,18 @@ export function paymentStore(): AttemptStore {
     };
   }
 
+  function expire(attempt: CheckoutAttempt, reference: string | null) {
+    return rpc("finance_settle_checkout", {
+      p_site_key: attempt.site_key,
+      p_id: attempt.id,
+      p_provider: attempt.provider,
+      p_reference: reference,
+      p_amount_minor: attempt.amount_minor,
+      p_currency: attempt.currency,
+      p_status: "expired"
+    });
+  }
+
   return {
     getByKey: (siteKey, keyHash) => get(siteKey, "key_hash", keyHash),
     getById: (siteKey, id) => get(siteKey, "id", id),
@@ -148,15 +197,20 @@ export function paymentStore(): AttemptStore {
       ...verifiedArguments(session, provider),
       p_redirect_url: session.redirectUrl ?? null
     }),
-    releaseUncreated: (attempt) => rpc("finance_settle_checkout", {
-      p_site_key: attempt.site_key,
-      p_id: attempt.id,
-      p_provider: attempt.provider,
-      p_reference: null,
-      p_amount_minor: attempt.amount_minor,
-      p_currency: attempt.currency,
-      p_status: "expired"
+    releaseUncreated: (attempt) => expire(attempt, null),
+    releaseTest: (attempt) => expire(attempt, attempt.provider_reference),
+    close: (attempt, actor, { reference, issue, payableUntil }) => rpc("finance_close_checkout", {
+      p_site_key: attempt.site_key, p_id: attempt.id, p_actor: actor,
+      p_reference: reference, p_issue: issue, p_payable_until: payableUntil
     }),
+    async flag({ siteKey, attemptId, reference, amountMinor, currency }, issue) {
+      const { error } = await client.rpc("finance_flag_payment", {
+        p_site_key: siteKey, p_id: attemptId, p_reference: reference, p_issue: issue,
+        p_reported_minor: amountMinor, p_reported_currency: currency
+      });
+      if (error) paymentStoreError(error);
+    },
+    handleLatePayment: (siteKey, id, actor) => rpc("finance_handle_late_payment", { p_site_key: siteKey, p_id: id, p_actor: actor }),
     settle: (session, provider) => rpc("finance_settle_checkout", {
       ...verifiedArguments(session, provider),
       p_status: session.status

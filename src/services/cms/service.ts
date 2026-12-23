@@ -6,7 +6,7 @@ import { validateReleaseRedirects } from "./redirects.js";
 import { lookup as dnsLookup, type LookupAddress } from "node:dns";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
-import { isCustomFormId } from "../../contracts/forms/index.js";
+import { isCustomFormId, OTHER_FORMS_ID } from "../../contracts/forms/index.js";
 import {
   CmsError,
   MAX_ASSET_UPLOAD_BYTES,
@@ -57,16 +57,18 @@ import {
 import { hasSiteFeatureConfiguration, isCollectionEnabled, requireCollectionFeature, siteFeatures } from "../features.js";
 import { restoredPermissions } from "../../domains/forms/permissions.js";
 import { requireOrderDeletionAllowed, requireOrderUpdateAllowed } from "../finance/order-policy.js";
-import { deleteLocalOrder, saveLocalOrder } from "../shop/simulated-store.js";
+import { deleteLocalOrder, hasOrderDatabase, saveLocalOrder } from "../shop/simulated-store.js";
 import { normalizeAnswerSnapshot } from "../forms/answers.js";
+import { hasSharedInbox } from "../forms/inbox-rules.js";
+import { formsNotInstalled } from "../forms/shared-submissions.js";
 import { requirePageRoute } from "./page-routes.js";
 import { deployHookConfigured, vercelProject } from "../vercel.js";
-import { currentSite, sharedCms, workspaceEnv, workspacesEnabled } from "../workspaces.js";
+import { currentSite, sharedCms, workspacesEnabled } from "../workspaces.js";
 import { getBlobStore, getDataStore } from "./resolve-store.js";
 import { confirmAsset, createLibraryAsset, replacementReceipt, stageAsset } from "./staged-assets.js";
 import { assetUses, fileUrl, requireAvailableFiles, requireUnusedAsset } from "./asset-uses.js";
 import { validatePublicationProjection } from "./selected-publication.js";
-import { siteCollectionRegistry } from "./site-registry.js";
+import { isShopCollection, siteCollectionRegistry } from "./site-registry.js";
 import { journalCollections } from "./project-content.js";
 import { rebuildAfterWithdrawal, rebuildJournalReaders } from "./journal-rebuild.js";
 import { submissionRestore } from "./submission-restore.js";
@@ -255,15 +257,28 @@ function matchesAcceptMetadata(fileName: string, contentType: string, accept?: s
   });
 }
 
+/** The inbox has storage of its own on shared websites. A missing table must not hide the rest of the CMS. */
+async function submissionSummary(store: CmsDataStore, collection: CmsCollection): Promise<CmsCollectionSummary> {
+  const summary = { ...collection, ...(sharedCms() && { versionHistory: false }) };
+  try {
+    return {
+      ...summary,
+      ...(hasSharedInbox() && { unreadSubmissions: await store.countRecords(collection, { unread: true }) }),
+      count: await store.countRecords(collection),
+      queuedCount: 0
+    };
+  } catch (error) {
+    if (!formsNotInstalled(error)) throw error;
+    return { ...summary, count: 0, queuedCount: 0, unavailable: (error as Error).message };
+  }
+}
+
 export async function listCollections(visible: (id: string) => boolean = () => true): Promise<CmsCollectionSummary[]> {
   const store = getDataStore();
   return Promise.all(
-    siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id) && visible(id)).map(async (collection) => ({
+    siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id) && visible(id)).map(async (collection) => collection.id === FORM_SUBMISSIONS ? submissionSummary(store, collection) : ({
       ...collection,
-      ...(sharedCms() && !hasPublishWorkflow(collection) && { versionHistory: false }),
-      ...(collection.id === FORM_SUBMISSIONS && workspaceEnv("FORM_INBOX")
-        ? { unreadSubmissions: await store.countRecords(collection, { unread: true }) }
-        : {}),
+      ...(sharedCms() && !hasPublishWorkflow(collection) && !isShopCollection(collection) && { versionHistory: false }),
       count: await store.countRecords(collection),
       queuedCount: hasPublishWorkflow(collection) || (sharedCms() && collection.id === MEDIA_LIBRARY)
         ? await store.countRecords(collection, { publishStatus: "queued_to_publish" })
@@ -418,7 +433,8 @@ export async function createSystemRecord(
   id?: string,
   briefData?: string
 ): Promise<CmsRecord> {
-  const collection = getCollectionOrThrow(collectionId);
+  let collection = getCollectionOrThrow(collectionId);
+  if (collection.id === FORM_SUBMISSIONS && sharedCms()) collection = withFormOption(collection, values.form);
   await assertSingletonCapacity(collection, 1);
   const normalizedValues = await buildRecordValues(collection, values, undefined, { enforceRequired: true, allowReadOnlyInput: true });
   await assertUniqueValues(collection, [{ values: normalizedValues }]);
@@ -556,7 +572,7 @@ export async function saveRecord(
     }
     await requireAvailableFiles([normalizedValues], existing.values);
   }
-  const result = collection.id === "orders" && store.name !== "supabase"
+  const result = collection.id === "orders" && !hasOrderDatabase(store)
     ? await saveLocalOrder(store, nextRecord, revision)
     : await commitRows(store, collection, [nextRecord], () => store.updateRecord(collection, nextRecord, revision));
 
@@ -590,7 +606,7 @@ export async function deleteRecord(collectionId: string, recordId: string, repor
   const registry = siteCollectionRegistry();
   const deleted = await withTypedReferenceLock(store, registry, collection, async () => {
     await assertTypedDeleteAllowed(registry, collectionId, recordId, async (source) => (await store.listRecords(source, {})).records);
-    return collection.id === "orders" && store.name !== "supabase"
+    return collection.id === "orders" && !hasOrderDatabase(store)
       ? deleteLocalOrder(store, recordId)
       : store.deleteRecord(collection, recordId, asset?.modifiedAt);
   });
@@ -753,6 +769,17 @@ function rowError(error: unknown, index: number): unknown {
   return error;
 }
 
+/** Accept a form the website uses that has no current definition. */
+function withFormOption(collection: CmsCollection, form: unknown): CmsCollection {
+  if (!isCustomFormId(form)) return collection;
+  return {
+    ...collection,
+    fields: collection.fields.map((field) => field.key === "form" && field.type === "select" && !field.options.some(({ value }) => value === form)
+      ? { ...field, options: [...field.options, { label: form, value: form }] }
+      : field)
+  };
+}
+
 async function restoreFormSubmission(collection: CmsCollection, row: Record<string, CmsRecordValue>): Promise<Record<string, CmsRecordValue>> {
   row = { ...row, ...restoredPermissions(row), unread: "" };
   const form = row.form;
@@ -766,14 +793,9 @@ async function restoreFormSubmission(collection: CmsCollection, row: Record<stri
 
   const customFields = normalizeAnswerSnapshot(providedSnapshot);
   // A backup can retain a form removed from the site's current configuration.
-  const restoreCollection = {
-    ...collection,
-    fields: collection.fields.map((field) => field.key === "form" && field.type === "select" && !field.options.some(({ value }) => value === form)
-      ? { ...field, options: [...field.options, { label: form, value: form }] }
-      : field)
-  };
-  const values = await buildRecordValues(restoreCollection, row, undefined, { enforceRequired: true });
-  return { ...values, customFields };
+  const values = await buildRecordValues(withFormOption(collection, form), row, undefined, { enforceRequired: true });
+  const originalForm = form === OTHER_FORMS_ID && isCustomFormId(row.originalForm) ? row.originalForm : undefined;
+  return { ...values, customFields, ...(originalForm && { originalForm }) };
 }
 
 export async function importRecords(
@@ -1321,9 +1343,7 @@ export async function validatedQueue(collectionId?: string, reviewed?: ReviewedR
   if (scope === "selected" && (!Array.isArray(reviewed) || !reviewed.length)) {
     throw new CmsError("validation", "Review at least one saved change before publishing.");
   }
-  const collections = (collectionId
-    ? [getCollectionOrThrow(collectionId)]
-    : siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id))).filter(c => hasPublishWorkflow(c) || (sharedCms() && c.id === MEDIA_LIBRARY));
+  const collections = publishedCollections(collectionId);
   const store = getDataStore();
   const remaining = reviewed === undefined ? undefined : reviewedVersions(reviewed);
   const queues: PublicationQueues = {};
@@ -1351,6 +1371,55 @@ export async function validatedQueue(collectionId?: string, reviewed?: ReviewedR
     }
   }
   if (remaining?.size) throw stale();
+  await validateRelease(collections, queued);
+  return { collections, queues, queued };
+}
+
+function publishedCollections(collectionId?: string) {
+  return (collectionId
+    ? [getCollectionOrThrow(collectionId)]
+    : siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id))).filter(c => hasPublishWorkflow(c) || (sharedCms() && c.id === MEDIA_LIBRARY));
+}
+
+/**
+ * A preview holds the whole current queue plus at most one more saved record,
+ * with the same checks as publishing. `queues` names only the real queue, so
+ * the database can confirm that it hasn't changed. Other drafts stay out.
+ */
+export async function previewQueue(reviewed: ReviewedRecord[]) {
+  reviewedVersions(reviewed);
+  if (reviewed.length > 1) throw new CmsError("validation", "Preview one saved item at a time.");
+  const [chosen] = reviewed;
+  const collections = publishedCollections();
+  if (chosen && !collections.some(c => c.id === chosen.collectionId && hasPublishWorkflow(c))) {
+    throw new CmsError("validation", "This item has no website preview.");
+  }
+  const store = getDataStore();
+  const queues: PublicationQueues = {};
+  const queued = new Map<string, CmsRecord[]>();
+  for (const collection of collections) {
+    const { records } = await store.listRecords(collection, { publishStatus: "queued_to_publish" });
+    queues[collection.tableName] = records.map(({ id, modifiedAt }) => ({ id, modifiedAt }));
+    const included = [...records];
+    if (chosen?.collectionId === collection.id) {
+      const record = await store.getRecord(collection, chosen.id);
+      if (!record || record.modifiedAt !== chosen.modifiedAt) {
+        throw new CmsError("conflict", "This item changed. Refresh it before previewing.");
+      }
+      // The live version already stands for an unchanged published record.
+      if (record.publishStatus !== "published" && !records.some(({ id }) => id === record.id)) included.push(record);
+    }
+    queued.set(collection.id, included);
+    await validatePublishRecords(collection, included, "previewed");
+    if (included.length) await assertUniqueValues(collection, included);
+  }
+  await validateRelease(collections, queued);
+  return { collections, queues, queued };
+}
+
+/** Redirects, references and live slugs must still work once these records join the live content. */
+async function validateRelease(collections: CmsCollection[], queued: Map<string, CmsRecord[]>) {
+  const store = getDataStore();
   const [live, rules] = await Promise.all([
     sharedCms() ? { records: [] } : listPublishedRecords("articles", {}),
     store.listRecords(getCollectionOrThrow("redirect-rules"), {})
@@ -1365,7 +1434,6 @@ export async function validatedQueue(collectionId?: string, reviewed?: ReviewedR
       ? (await listPublishedRecords(id, {})).records
       : (await store.listRecords(collection, {})).records;
   });
-  return { collections, queues, queued };
 }
 
 export async function publishQueued(collectionId?: string, reviewed?: ReviewedRecord[], scope?: "selected"): Promise<{ published: number; revision?: string; journalRebuildFailures?: JournalRebuildFailure[] }> {
@@ -1389,6 +1457,13 @@ export async function publishQueued(collectionId?: string, reviewed?: ReviewedRe
     result = { published };
   }
 
+  const changed = result.published ? collections.filter(({ id }) => queued.get(id)?.length).map(({ id }) => id) : [];
+  const journalRebuildFailures = await finishPublish(changed);
+  return journalRebuildFailures.length ? { ...result, journalRebuildFailures } : result;
+}
+
+/** What follows once these collections went live: deleted files, and the websites that read this journal. */
+export async function finishPublish(changed: string[]): Promise<JournalRebuildFailure[]> {
   // Files deleted before this publish are due once content read after it is
   // live. Stamped once the records are promoted, so a deployment that started
   // reading during the promotions doesn't count.
@@ -1404,12 +1479,7 @@ export async function publishQueued(collectionId?: string, reviewed?: ReviewedRe
     await collectDeletedFilesQuietly(new Date(Date.parse(publishedAt) - cacheWindow).toISOString());
   }
 
-  if (result.published) {
-    const changed = collections.filter(({ id }) => queued.get(id)?.length).map(({ id }) => id);
-    const journalRebuildFailures = await rebuildJournalReaders(changed);
-    if (journalRebuildFailures.length) return { ...result, journalRebuildFailures };
-  }
-  return result;
+  return rebuildJournalReaders(changed);
 }
 
 /**

@@ -327,17 +327,23 @@ test("packaged SDK and Source use one real HTTP API across workspaces and sites"
     const owner = createRestAgencyClient(scopedFetch(null, publishToken));
     const editor = createRestAgencyClient(scopedFetch(null, alphaOnlyToken));
     const selection = [marketingSite.workspace, marketingSite.site];
-    assert.deepEqual(await editor.siteFeatures(...selection), { features: ["forms"], override: null });
+    const chosen = async (settings) => (({ features, override }) => ({ features, override }))(await settings);
+    assert.deepEqual(await chosen(editor.siteFeatures(...selection)), { features: ["forms"], override: null });
     await assert.rejects(editor.updateSiteFeatures(...selection, []), fromApi(403, "forbidden"));
     await assert.rejects(editor.siteFeatures(otherSite.workspace, otherSite.site), fromApi(404, "not_found"));
 
-    assert.deepEqual(await owner.updateSiteFeatures(...selection, []), { features: [], override: [] });
-    assert.deepEqual((await marketing.site.features()).features, []);
-    await assert.rejects(marketing.forms.submit({ form: "newsletter", email: "disabled@example.test" }),
-      fromApi(404, "feature_disabled"));
-    assert.deepEqual((await siteClient(accountSite).site.features()).features, ["auth"]);
-    assert.deepEqual(await owner.updateSiteFeatures(...selection, null), { features: ["forms"], override: null });
+    // Its form and messages keep forms on.
+    await assert.rejects(owner.updateSiteFeatures(...selection, []), fromApi(409, "capability_in_use"));
     assert.deepEqual((await marketing.site.features()).features, ["forms"]);
+
+    const more = ["auth", "commerce", "forms", "order-history"];
+    assert.deepEqual(await chosen(owner.updateSiteFeatures(...selection, more)), { features: more, override: more });
+    assert.deepEqual((await marketing.site.features()).features, more);
+    await marketing.commerce.products();
+    assert.deepEqual((await siteClient(accountSite).site.features()).features, ["auth"]);
+    assert.deepEqual(await chosen(owner.updateSiteFeatures(...selection, null)), { features: ["forms"], override: null });
+    assert.deepEqual((await marketing.site.features()).features, ["forms"]);
+    await assert.rejects(marketing.commerce.products(), fromApi(404, "feature_disabled"));
   });
 
   await t.test("shopper sessions, API pricing and orders stay with the shopper and website", async () => {

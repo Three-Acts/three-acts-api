@@ -1,5 +1,7 @@
 # Saved website preview
 
+A site with its own renderer returns a preview inside Source. Every other site can [preview on its staging website](#preview-on-the-staging-website) with no extra server or key.
+
 Source calls `POST /api/cms/preview` with its signed CMS session and the same `X-Workspace` and `X-Site` headers used to save changes. A publishing token cannot read drafts. The API reads the selected site's current working records and requests a separate Web build without modifying the public site or its publication queue.
 
 ## Configure one renderer per site
@@ -30,3 +32,21 @@ CMS entries also carry `collectionId` and `collectionLabel` from the scoped regi
 A site can have one render in progress per API process. Hosted limits also apply across instances. A busy renderer returns `429 preview_busy`. Missing or rejected credentials return `503 preview_unconfigured`. Renderer errors return `502 preview_failed` without the upstream response body.
 
 Requests are limited to 4 KiB. The snapshot is read in pages of 100 and capped at 3,000 scanned records and 3.5 MiB of JSON. An oversized snapshot returns `413 preview_failed`. The API allows 30 seconds in total, returns `504 timeout` on expiry, gives the renderer up to 25 seconds and accepts up to 3.5 MiB of JSON, 2 MiB of HTML and 4,096 page paths.
+
+## Preview on the staging website
+
+Without a renderer, `POST /api/cms/preview` returns `503 preview_unconfigured`. Use the site's existing [staging destination](client-workspaces.md#publishing-destinations) instead. It takes two requests, both used by an ordinary staging publish.
+
+1. `POST /api/cms/publish` with `{"target":"staging","preview":true,"version":"<staging version>","reviewed":[{"collectionId":"articles","id":"<id>","modifiedAt":"<saved time>"}]}`. It returns `{published, revision, preview: true}`, where `published` counts the working copies included.
+2. `POST /api/deploy` with `{"target":"staging","revision":"<revision>","version":"<staging version>"}`, then poll `GET /api/deploy-status` as usual.
+
+The preview holds the live content, everything already queued and the one item in `reviewed`. The item can be a draft, queued or not published. An unchanged published item adds nothing because its live version is already there, and an empty `reviewed` previews live content and the queue. Other drafts are never included. The server reads the queue itself, so the client doesn't send it.
+
+The preview replaces what is on staging, and anyone who has the staging address can open it. It doesn't change the queue, any item's status or the live site. The staging snapshot carries `preview: true` until the next ordinary staging publish, and the website keeps those builds out of search results whatever the site settings say.
+
+| Response | Reason |
+| --- | --- |
+| 400 `validation` | The item or a queued item is incomplete. The message and `details.records` name the fields. Also returned for more than one item, a collection without a publishing workflow, or a target other than staging. |
+| 409 `destination_unavailable` | Staging isn't ready. The message gives the setup state. |
+| 409 `conflict` | The item, queue, live content or staging setup changed, or queued items are scheduled for staging. |
+| 503 `unavailable` | The staging build credential or database migration is missing. |

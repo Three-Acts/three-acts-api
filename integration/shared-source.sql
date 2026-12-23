@@ -49,7 +49,7 @@ begin
   x:=public.source_cms('two','main','owner',null,'read',args);
   if x->'records'<>'{}'::jsonb then raise exception 'Site collision'; end if;
   x:=public.source_cms('two','main','owner',null,'commit',cmd);
-  if not public.source_schema_guard() then raise exception 'Missing database guard'; end if;
+  if public.source_schema_guard() is distinct from 8 then raise exception 'Missing database guard'; end if;
   begin
     perform public.source_history('one','main','owner',null,'history',x);
     raise exception 'Access to another site checkpoint';

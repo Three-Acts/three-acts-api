@@ -1,74 +1,145 @@
-# Hosted payments
+# Payments
 
-Commerce prices the cart in the API. An opted-in site uses Stripe Checkout for one-time card payments. The provider handles card entry. The site's persistent database owns inventory, promotion use, payment attempts and orders. For shared shops, checkout stays on the designated owner storefront.
+Each website takes its own payments. Its code chooses the provider, and its Vercel project holds the provider's keys. The API never sees a key, and Source has no field for one.
 
-## Configure an owner site
+| Part | What it does |
+| --- | --- |
+| Website | Starts payments with the provider, looks them up, and receives the provider's webhooks. |
+| API | Prices the cart, holds stock and promotions, creates the order, and decides whether a payment matches it. |
+| Source | Shows orders, test payments and refunds, and lists payments that need a person. |
 
-1. Apply the project ownership and Finance migrations to the site's database. Keep earlier migrations applied so published stock and prices have the expected schema.
-2. Enable the site’s commerce capability. Set the site-scoped variables `PAYMENT_PROVIDER=stripe`, `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`. A Stripe restricted API key needs Checkout Sessions create and read access. Keep account credentials in the API environment. Use `PAYMENT_MODE=live` with live credentials in production. For a Vercel preview, use a separate database and `PAYMENT_MODE=demo` with test credentials or explicit `PAYMENT_PROVIDER=mock`. Production rejects simulated payments.
-3. Set the site's registered HTTPS origin or `PAYMENT_RETURN_ORIGIN` to the canonical checkout website origin without a path. Success returns to `/checkout/complete?attempt=<id>` and the cart return to `/checkout?paymentCanceled=1&attempt=<id>`. Preview can use its own approved origin, provider account, database and signing secret.
-4. Register a Stripe snapshot event destination at `/api/finance/webhooks/stripe/<workspace-key>/<site-slug>` on the shared API. Use the immutable workspace key and registered site slug. Select API version `2026-11-18.endive` and events `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed` and `checkout.session.expired`. [Stripe Checkout](https://docs.stripe.com/api/checkout/sessions/create) · [Stripe webhooks](https://docs.stripe.com/webhooks)
-5. Verify the opted-in site using Stripe test credentials, a test-mode checkout and the deployed destination. Confirm the order in Source, request the endpoint with a rejected signature, and verify a failed or expired payment returns the held inventory. Hosted provider acceptance needs credentials and observed delivery through this endpoint.
+## Set up a site
 
-Catalogue currencies are USD, EUR, GBP and ZAR. The API uses two-decimal minor units and rejects a cart below the currency's common floor. Verify Stripe's supported account country, settlement currency and minimums during account provisioning. [Stripe currencies](https://docs.stripe.com/currencies)
+1. Apply these migrations to the site's own database, in this order, after the earlier ones: `20261211100000_finance_checkout.sql`, `20261212093000_payment_recovery.sql`, `20261212111400_verified_refunds.sql`, `20261212112800_checkout_preference.sql`, `20261222084903_test_payments.sql`, `20261222093000_late_payments.sql` and `20261222100000_payment_review.sql`. On a shared installation, apply the current `schema/shared/007_shop_template.sql` once to the agency database instead. See [updating shops](cms/shared-source.md#updating-shops).
+2. Set the [site's prices](site-pricing.md). The provider must accept the site's currency.
+3. Check the site's address in Source. The API calls the website there. Use the address that serves the site, not one that redirects to it. The API does not follow redirects.
+4. Give the API and the website the same key, `PAYMENT_SITE_SECRET`. Source does this for websites it creates. For any other website, generate at least 32 random characters. Set them in the API with the workspace and site prefix, and in the website's Vercel project for Production only.
+5. Choose the provider in the website and add the provider's keys there. The website's own `docs/payments.md` has the steps, the variables and the webhook address.
+6. Schedule the [payment check](payment-recovery.md#schedule-the-check). Without it, a payment whose webhook was lost keeps its stock on hold.
+7. Turn on the shop in Source. Check `GET /api/site/readiness` with the site's `X-Workspace` and `X-Site` headers.
+8. Pay with a test card, then refund it. Check the order and the refund in Source.
 
-See [Adding a payment adapter](payment-adapters.md) for provider selection, supported methods and rollout requirements.
+A website that Source created before it wrote `PAYMENT_SITE_SECRET` doesn't have the variable. [Work out its value](cms/shared-source.md#credentials-derived-from-source_staging_key) and add it by hand.
 
-## Start and read checkout
+### API settings
 
-- `POST /api/shop/quote` advertises `payment:{mode:"hosted",provider:"stripe",methods:["card"]}` for an opted-in site. Choose this flow from the server's quote. A successful quote without payment options selects [simulated checkout](simulated-checkout.md).
-- Send a UUIDv4 `Idempotency-Key` to `POST /api/shop/checkout`. Keep the key for the same shopper and payload when retrying. The API returns an existing attempt for a matching retry and rejects conflicting data or a switch to mock. The site has a limit of three open attempts per authenticated shopper or guest email. Configure the normal edge traffic controls for public checkout before exposing a live payment endpoint.
-- The hosted response provides `payment.attemptId`, `payment.status`, a Stripe redirect URL while pending when available, or an order number after verified payment. Keep the ID and key for the return. `GET /api/shop/checkout/status?attempt=<id>` requires the same key, website and shopper context. Guest status exposes a state and a receipt reference by default. Account order details require a verified order owner ID. The browser return URL carries no proof of payment.
+Use the workspace and site prefix, for example `WORKSPACE_CEDAR_HOUSE__SITE_SHOP_PAYMENT_SITE_SECRET`.
 
-## Recover a guest order number
+| Setting | Use |
+| --- | --- |
+| `PAYMENT_SITE_SECRET` | The key shared with the website. Managed sites don't need it here. |
+| `PAYMENT_RETURN_ORIGIN` | Only when shoppers should return to another address than the site's own. An HTTPS address without a path. |
+| `FINANCE_RECONCILE_TOKEN` | Optional. Lets a server check this site's payments. It can't read the review list, close a payment or mark one as handled. At least 32 random bytes. |
+| `PAYMENT_PROVIDER` | Not needed on a deployed site. Local work uses the simulator unless this is `website`. An isolated preview can use `mock` together with `PAYMENT_MODE=demo`. See [simulated checkout](simulated-checkout.md). |
 
-Site support owns guest reference recovery. Settlement schedules no application email. Provider email settings vary by site. Verify the support mailbox on the storefront’s Contact page before accepting payments.
+### Test and live
 
-1. From any browser, the guest can open **Contact** and email support from the checkout address with the payment date, amount and currency. Never request card details, bank statements, passwords, payment keys or return links.
-2. An authorised operator checks the correct storefront in Source. Match the stored checkout email, local payment date, original amount and currency. A finance operator must verify one matching paid attempt with principal `guest`, its matching provider reference and one linked order. An empty customer ID alone is insufficient because a closed account can lose that link.
-3. If a payment is pending, investigate through [payment recovery](payment-recovery.md) and advise against paying twice. Never issue a paid reference for failed or expired attempts. If matches are absent, ambiguous or contradictory, escalate privately to the site’s finance operator. Never guess or confirm another order’s existence.
-4. Verify control with a fresh challenge sent to the **stored** checkout mailbox through the site’s support process. After verification send only the order number to that address. Never trust a supplied Reply-To, include order details, or grant account access. Reuse the same case for repeats and check its resolution before replying. Replayed settlement cannot generate another order or notification.
+The website decides between test and live, and says so in every answer. The API stores the mode with each payment and refuses an answer in the other mode. A test payment can't settle a live order, and a live payment can't settle a test order.
 
-### Optional guest receipt
+- The quote returns `payment.testMode: true`, so checkout can say that no money is taken. Checkout, status and receipt answers have `payment.testPayment: true`. So do orders in Source and in the shopper's history.
+- A test payment adds nothing to a customer's order count, lifetime value or order dates, and can't verify a review.
+- It does reserve real stock and use real promotions. Correct both after testing.
+- After the website goes live, test payments that were still open close by themselves within three hours, once the [payment check](payment-recovery.md#schedule-the-check) is scheduled.
 
-Set `PAYMENT_GUEST_RECEIPT=true` on the owner site to include `payment.receipt` on a bound paid guest status read. The projection contains only line titles, quantities, line totals, currency, subtotal, discount, tax, shipping and original total. The original tab can save a text copy. If the projection is unavailable the confirmation retains its reference. Refresh the original URL in the same tab to retry. For a lost binding use Contact. No address, account or product identifiers are added.
+## How a payment runs
+
+1. The browser asks for a quote. The API asks the website which methods and currencies it takes, and remembers the answer for a minute.
+2. The browser starts checkout. The API asks the website again, reserves the stock, fixes the amount, and then asks the website to start the payment.
+3. The shopper pays on the provider's page and returns to the site. The return address proves nothing.
+4. The provider tells the website, and the website tells the API to look at that payment. The message never says what happened.
+5. The API asks the website for the payment. It settles only when the site, attempt, reference, amount, currency, provider and mode all match.
+
+Requests both ways are signed with `PAYMENT_SITE_SECRET`, and so are the website's answers. A signature is valid for five minutes, so the clocks on both sides must be right.
+
+A payment ends once, in one database transaction. Paid creates the order. Failed or expired releases the stock and the promotion. When the API can't tell what happened, the stock stays on hold.
+
+A payment page stays open for 45 minutes. The API can repeat a lost start for ten minutes, with the same attempt ID.
+
+### Requests from the browser
+
+- `POST /api/shop/quote` returns `payment: { mode: "hosted", provider, methods, testMode? }`. A successful quote without `payment` means [simulated checkout](simulated-checkout.md).
+- `POST /api/shop/checkout` needs a UUID v4 in `Idempotency-Key`. Keep the key for every retry of the same order. The answer has `payment.attemptId`, `payment.status`, and `redirectUrl` or `orderNumber`. One shopper or guest email can have three open payments per site.
+- `GET /api/shop/checkout/status?attempt=<id>` needs the same key, site and shopper. It reads the database only, so it works while the website or the provider is down.
+
+Set up the usual traffic limits for public checkout before you accept live payments.
+
+### When checkout is refused
+
+| Code | Meaning |
+| --- | --- |
+| `payment_unavailable` | The website didn't give a usable answer. See [payment recovery](payment-recovery.md#when-online-payment-is-unavailable). |
+| `unsupported_payment_method` | The website doesn't offer this method. Ask for a new quote. |
+| `invalid_payment_amount` | The total or currency is outside the provider's limits. Currencies without cents are not supported. |
+| `payment_credentials_changed` | The website changed its provider account during checkout. The API holds the stock until it knows the outcome. |
+| `payment_reconciliation_required` | The payment is more than ten minutes old and its start was lost. The API keeps checking it. |
+| `checkout_attempt_limit` | This shopper already has three open payments. |
+
+## Refunds
+
+Refund in the provider's dashboard. The provider tells the website, and the order in Source shows the returned amount. Source can't start a refund.
+
+- Each refund counts once, and only when it succeeded. If the provider later reports it as failed or cancelled, it no longer counts.
+- A refund that isn't final yet changes nothing. The provider sends another message when it finishes. The API answers the first one with 202.
+- A refund is recorded only when its message arrives. The scheduled check doesn't look for refunds. If one is missing, resend its message from the provider's dashboard.
+- The order stays paid and shows both amounts. A full refund closes fulfilment. If that refund is reversed, fulfilment opens again.
+- Refunds don't return stock, reopen a promotion or change the customer's totals. A partly or fully refunded order can't verify a new review.
+
+## Change keys, provider or account
+
+- **A new key for the same account** works at once. Payments that already have a payment page still settle. A checkout that was starting at that moment may stay in the review list until someone closes it.
+- **Another provider or account** can't answer for open payments. Archive the site, so nobody can start a checkout, and wait two hours for open payments to finish. Change the website, then restore the site.
+- **A new `PAYMENT_SITE_SECRET`** must change in the API and the website at the same time. Until both match, checkout is unavailable and messages are refused. The provider sends them again.
+
+Payments keep settling while the shop is off or its site is archived.
+
+## Archive or delete a site
+
+Archiving a site takes one step, also while its shop is selling. New checkouts stop at once, and everything is kept. Payments that were already under way still settle, through the website's messages and the [scheduled check](payment-recovery.md#schedule-the-check). Restoring the site brings the shop back as it was, with the orders that were paid in the meantime. Keep the website online until its open payments have finished, because the API asks it about them.
+
+The API answers `payments_unsettled` while a person has to act first, and says which of these it is:
+
+- Money arrived after a checkout ended. Check it in the [review list](payment-recovery.md#review-payments), then mark it as handled.
+- An administrator closed a payment, but the customer's payment page may still be open. Wait at most an hour. The API says how long. If the provider has already said that the payment failed or expired, there is nothing to wait for.
+
+Deleting a workspace is stricter, because nothing settles a payment after that. Archived sites are checked too:
+
+1. Archive every site that sells. Until then the API answers `shop_active`. A shop that is turned off counts as closed too.
+2. Wait a minute, so checkouts in progress can finish (`shop_closing`).
+3. Wait until no payment is open, and handle what needs a person (`payments_unsettled`). To handle a payment of an archived site, restore the site first.
+
+A site that never had a shop can go at once.
+
+An archived site still records a refund that its website reports. Every other request for the site answers 404 until it is restored.
+
+## Help a guest find an order
+
+The API sends no email after a payment. Check that the site's Contact page has a working mailbox before you accept payments.
+
+1. A guest writes from the address used at checkout, with the date, amount and currency. Never ask for card details, bank statements, passwords, keys or return links.
+2. Find the order in Source on the right site. The stored email, date, original amount and currency must all match one paid order.
+3. If the payment is still open, check the [review list](payment-recovery.md#review-payments) and ask the guest not to pay again. If nothing matches, or more than one order does, pass it to the person responsible for the site's payments. Never confirm that someone else's order exists.
+4. Send only the order number, and only to the email address stored with the order. Ignore any other reply address.
+
+### Guest receipt
+
+The paid status for a guest also has `payment.receipt`: line titles, quantities, line totals, currency, subtotal, discount, tax, shipping and total. It has no address, account or product IDs. Only the browser that started the checkout can read it.
 
 ## Email preferences at checkout
 
-Apply `20261212112800_checkout_preference.sql` before deploying the checkout form. For a signed-in buyer who edited the checkbox, send `marketingOptInChanged: true` and the chosen boolean `marketingOptIn`. Omit both for untouched or prefilled values. Guest checkout never changes a member’s preferences.
+When a signed-in shopper changed the checkbox, send `marketingOptInChanged: true` and the chosen `marketingOptIn`. Leave both out otherwise. A guest checkout never changes a member's preferences.
 
-The accepted reservation saves the choice once, even when payment later fails or expires. A rejected reservation changes nothing. A simulated order saves the choice on acceptance. A buyer can change it again in Profile. Retries and payment events leave later edits intact.
+The choice is saved once, when the stock is reserved, even if the payment later fails. Retries and later payment messages don't change it.
 
-## Recover attempts
+## Verify
 
-[Schedule the recovery worker and monitor open payments](payment-recovery.md) for each checkout site.
-
-A stock and promotion reservation commits before the API calls Stripe. The API submits the original facts and the same provider idempotency key on a retry. It can retry Session creation for ten minutes after reservation with the original key. The Session expires 45 minutes after reservation. Signed webhook delivery matches the site, attempt, provider reference, currency and amount. The database enforces a single terminal transition. [Stripe idempotent requests](https://docs.stripe.com/api/idempotent_requests)
-
-- Verified payment commits the order, verified customer's totals and attempt in one database transaction. Verified failure or expiry releases held inventory and promotion capacity. Provider-backed orders can advance to fulfilled or shipped. Payment state, financial fields and deletion stay protected.
-- Uncertain provider or database errors leave the reservation open. Webhooks and reconciliation continue after a site disables new checkout provided its Stripe account and signing key remain available.
-- A workspace admin can call `POST /api/finance/reconcile` with `{attemptId}`. A server operator can use a dedicated `FINANCE_RECONCILE_TOKEN` of at least 32 bytes. Send its bearer and normal workspace and site headers. If Stripe reports a known Checkout Session, pass its ID as `providerReference` when the database has none. Reconciliation retrieves that reference from Stripe and validates it against the attempt before changing anything.
-- If no reference is known after an hour, call reconciliation with the attempt ID alone. The API uses the original Stripe credential to search a bounded creation window with exact attempt/site metadata. A discovered session is handled normally. A fully paginated search confirming absence permits an atomic expiry only while the row is still reserved and unbound. If credentials changed, the search cannot be completed or its results are ambiguous, investigate using Stripe's dashboard and reconcile with the verified Session reference when known. Keep unreconciled reservations protected from a blind release. [Stripe Checkout Session listing](https://docs.stripe.com/api/checkout/sessions/list)
-- To retire a site, first turn off new commerce traffic. Keep its registry entry and credentials while reconciling all reserved and pending rows, then remove its Finance environment values and retire the registry entry. Source blocks site and workspace retirement while any configured Stripe or reconciliation credentials remain.
-- Issuing refunds, subscriptions and invoicing remain external operations.
-
-## Optional reconciliation of external card refunds
-
-Apply `20261212111400_verified_refunds.sql` before deploying. For an opted-in site set `PAYMENT_REFUNDS=true` and subscribe the existing signed Stripe destination to [refund.created, refund.updated and refund.failed](https://docs.stripe.com/api/events/types). Keep the original credentials and callback active for payments subject to refunds. Verify test-mode delivery before enabling a live environment.
-
-The adapter matches the signed [refund](https://docs.stripe.com/api/refunds/object) to its [Checkout Session by PaymentIntent](https://docs.stripe.com/api/checkout/sessions/list). Each provider refund ID counts once. Only `succeeded` counts toward returned money. A verified `failed` or `canceled` state for that ID takes precedence over a success, even when delivered first. Other statuses have no monetary effect. Investigate failed deliveries and mismatches. If a refund arrived before settlement, reconcile the original attempt and redeliver the signed refund event. A payment status lookup alone does not import refunds.
-
-The attempt remains paid. `payment.refund` reports original and returned amounts on subsequent confirmations, including when itemisation is disabled. A saved receipt reflects the status when saved. History retains original lines and total. A full refund closes fulfilment, and reversal restores its prior state. Refunds do not restock items, reopen discounts, or recalculate gross customer totals. Only `paid` orders verify new product reviews. Neither `partially_refunded` nor `refunded` qualifies because refunds lack item allocation. Existing moderation decisions remain unchanged.
-
-## Verification
-
-Run from a clean API checkout with Node 24. Disposable PostgreSQL verifies the migrations and settlement operations. The HTTP suite uses the real dispatcher and a loopback PostgREST fixture. Adapter tests inject a fixture transport.
+Use Node 24. The database checks need a local PostgreSQL installation and create their own disposable databases.
 
 ```sh
 npm ci
 npm run typecheck
-npx tsx --test 'src/services/finance/*.test.ts' integration/stripe-contract.test.mjs
+npm test
 bash integration/postgres.sh
+bash integration/shared-source.sh
 ```
 
-These fixtures cover retry, replay, signed raw webhook routing, customer isolation, rejection of forged CMS changes and stock release. Hosted acceptance also requires observed Stripe responses and the deployed callback.
+The tests run the payment engine against a stand-in website that uses the real signing code. They don't contact a provider. Before launch, pay and refund on the deployed site with test keys.

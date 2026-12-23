@@ -46,7 +46,7 @@ export async function listApprovedReviews(slug: string): Promise<ProductReview[]
  * disqualify that order because refunds are not allocated to individual lines. */
 export async function hasVerifiedPurchase(slug: string, shopper: AuthUser): Promise<boolean> {
   const orders = await listOrdersForShopper(shopper);
-  return orders.some((order) => order.paymentStatus === "paid" && order.items.some((item) => item.slug === slug));
+  return orders.some((order) => order.paymentStatus === "paid" && !order.testPayment && order.items.some((item) => item.slug === slug));
 }
 
 function reviewFail(message: string): never {

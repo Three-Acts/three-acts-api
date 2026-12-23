@@ -14,7 +14,7 @@ import {
 import { invitationAccount, invitationBlock, invitationDomainIssue, type InvitationAccount } from "./commands.js";
 import { notFound } from "./errors.js";
 import { projectKeyForSite, workspaceProjects, type ProjectView } from "./projects.js";
-import type { ActivityKind, AgencyDocument, AgencyRole, Invitation, Person, Site, SiteAccess, SiteHosting, TeamRole, Workspace, WorkspaceRole } from "./model.js";
+import type { ActivityKind, AgencyDocument, AgencyRole, ArchivedSite, Invitation, Person, Site, SiteAccess, SiteHosting, TeamRole, Workspace, WorkspaceRole } from "./model.js";
 
 /**
  * Read models the CMS renders. They never include password hashes,
@@ -45,7 +45,12 @@ export type WorkspaceView = {
   memberCount: number;
   role: WorkspaceRole;
   capabilities: WorkspaceCapabilities;
+  /** Only for people who can manage sites. Most recently archived first. */
+  archivedSites?: ArchivedSiteView[];
 };
+
+/** `archivedBy` is the person's name, while they still have an account. */
+export type ArchivedSiteView = { slug: string; name: string; siteUrl?: string; archivedAt: string; archivedBy?: string };
 
 export type InvitationView = {
   access?: SiteAccess;
@@ -157,9 +162,18 @@ function siteView(site: Site, hosting?: SiteHosting): SiteView {
   return { slug, name, projectKey: projectKeyForSite(site), ...(siteUrl ? { siteUrl } : {}), ...(previewImageUrl ? { previewImageUrl } : {}) };
 }
 
+function archivedSiteView(doc: AgencyDocument, { site, archivedAt, archivedBy }: ArchivedSite): ArchivedSiteView {
+  const person = findPerson(doc, archivedBy);
+  return {
+    slug: site.slug, name: site.name, ...(site.siteUrl ? { siteUrl: site.siteUrl } : {}),
+    archivedAt, ...(person ? { archivedBy: person.name } : {})
+  };
+}
+
 function workspaceView(doc: AgencyDocument, personId: string, workspace: Workspace): WorkspaceView {
   const sites = workspace.sites.filter((site) => canOpenSite(doc, personId, workspace, site.slug));
   const access = isAgencyAdmin(doc, personId) ? undefined : workspace.members.find((m) => m.personId === personId)?.access;
+  const capabilities = workspaceCapabilities(doc, personId, workspace);
   return {
     key: workspace.key,
     slug: workspace.slug,
@@ -170,7 +184,12 @@ function workspaceView(doc: AgencyDocument, personId: string, workspace: Workspa
       !access || access.projects.includes(key) || sites.some((site) => projectKeyForSite(site) === key)),
     memberCount: access ? 1 : workspace.members.length,
     role: workspaceRole(doc, personId, workspace) ?? "editor",
-    capabilities: workspaceCapabilities(doc, personId, workspace)
+    capabilities,
+    ...(capabilities.manageSites ? {
+      archivedSites: (workspace.archivedSites ?? [])
+        .map((entry) => archivedSiteView(doc, entry))
+        .sort((left, right) => right.archivedAt.localeCompare(left.archivedAt))
+    } : {})
   };
 }
 
@@ -229,6 +248,15 @@ export function teamView(doc: AgencyDocument, personId: string, now: string): Te
   };
 }
 
+/**
+ * Grants for archived sites are listed with the rest, so an admin sees and can
+ * clear them. A slug from an older, permanent removal can't be granted or used.
+ */
+function accessView(workspace: Workspace, access: SiteAccess): SiteAccess {
+  const known = new Set([...workspace.sites, ...(workspace.archivedSites ?? []).map(({ site }) => site)].map(({ slug }) => slug));
+  return { projects: access.projects, sites: access.sites.filter((slug) => known.has(slug)) };
+}
+
 export function membersView(doc: AgencyDocument, personId: string, key: string, now: string): MembersView {
   const workspace = doc.workspaces.find((candidate) => candidate.key === key);
   if (!workspace || !workspaceRole(doc, personId, workspace)) throw notFound("This workspace no longer exists.");
@@ -241,7 +269,7 @@ export function membersView(doc: AgencyDocument, personId: string, key: string, 
     return [{
       ...summary(person),
       role: member.role,
-      ...(capabilities.manageMembers && member.access ? { access: member.access } : {}),
+      ...(capabilities.manageMembers && member.access ? { access: accessView(workspace, member.access) } : {}),
       agency: Boolean(teamRole(doc, person.id)),
       ...(person.lastActiveAt ? { lastActiveAt: person.lastActiveAt } : {}),
       isYou: person.id === personId

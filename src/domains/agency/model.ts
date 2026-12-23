@@ -1,4 +1,5 @@
 import type { SiteFeature } from "../../contracts/site-contract.js";
+import type { SiteConfig } from "./site-config.js";
 
 /**
  * The agency document: who is on the agency team, which client workspaces
@@ -53,6 +54,15 @@ export type Project = {
   createdAt: string;
 };
 
+export type FormRecipients = {
+  default: string[];
+  /** A listed form uses only its own addresses, even when the list is empty. */
+  forms: Record<string, string[]>;
+};
+
+/** Validated form definitions and notification addresses. Returned only by the site's own forms route. */
+export type SiteForms = { version: number; definitions?: unknown[]; recipients?: FormRecipients };
+
 export type Site = {
   /** Validated, operator-managed editorial definitions, never raw SQL. */
   collections?: unknown[];
@@ -67,8 +77,19 @@ export type Site = {
   projectKey?: string;
   /** An absent override inherits the operator configuration. */
   features?: SiteFeature[];
+  /** Overrides the site's PLATFORM_FORMS and FORM_INBOX settings, each part on its own. */
+  forms?: SiteForms;
+  /** Pricing and the email sender. Only the config route returns it. */
+  config?: SiteConfig;
+  /** Its shop exists in the shared database. Set once and never removed, even while commerce is off. */
+  shop?: true;
+  /** When commerce was last turned off. Absent while it is on, and on a site that never sold anything. */
+  shopOffAt?: string;
   createdAt: string;
 };
+
+/** A site taken out of the CMS that can be restored with its content, settings and access. */
+export type ArchivedSite = { site: Site; archivedAt: string; archivedBy: string };
 
 export type Workspace = {
   /**
@@ -86,8 +107,13 @@ export type Workspace = {
   /** Absent in documents created before projects were registered. */
   projects?: Project[];
   members: WorkspaceMembership[];
-  /** Site slugs that were removed. They can't be reused, so a new site never inherits old data. */
+  /**
+   * Site slugs that were removed. They can't be reused, so a new site never
+   * inherits old data. An archived site's slug stays here until it's restored.
+   */
   retiredSiteSlugs: string[];
+  /** Absent until the first site is archived. Older removals left only a retired slug. */
+  archivedSites?: ArchivedSite[];
 };
 
 export type InvitationTarget =
@@ -133,13 +159,20 @@ export type AgencySettings = {
   clientsCanInvite: boolean;
 };
 
+export type HostingProvider = "github" | "vercel" | "cloudflare";
+/** Why setup stopped, in Source's own words. Never provider response text. */
+export type HostingProblem = { provider: HostingProvider; message: string };
+
 /** Internal only. No credentials are stored in the directory. */
 export type SiteHosting = {
   org: string; team: string; repo: string; visibility: "public" | "private";
   repoId?: number; productionId?: string; stagingId?: string;
   productionUrl?: string; stagingUrl?: string;
   state: "working" | "failed" | "ready" | "reconcile";
-  pending?: { kind: "repoId" | "productionId" | "stagingId" | "productionBuild" | "stagingBuild"; token: string };
+  pending?: { kind: "repoId" | "productionId" | "stagingId" | "productionBuild" | "stagingBuild"; token: string;
+    /** When the provider write was about to be sent. Rows without it can never prove what they created. */
+    startedAt?: string };
+  problem?: HostingProblem;
   step: "repository" | "production" | "staging" | "deploy" | "complete";
   lease?: string; expires?: number;
   productionBuild?: string; stagingBuild?: string;

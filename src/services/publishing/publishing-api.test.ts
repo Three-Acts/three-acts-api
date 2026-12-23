@@ -17,7 +17,7 @@ import { sampleAgency, SAMPLE_PEOPLE } from "../../domains/agency/sample.js";
 import { MemoryAgencyStore } from "../agency/store.js";
 import { setAgencyStoreForTests } from "../agency/service.js";
 import { hostedReturnUrls } from "../finance/checkout.js";
-import { currentSite, withWorkspace } from "../workspaces.js";
+import { currentSite, withWorkspace, workspaceEnv } from "../workspaces.js";
 import { domainSettings, reconcileAddress, syncDomainAddress } from "./domain-address.js";
 import { addDomain, domainAction, getPublishing, removeDomain, requireEnvironment, setBranch } from "./service.js";
 import { triggerDeploy } from "../vercel.js";
@@ -472,7 +472,7 @@ test("the selected HTTP publish path requires a reviewed destination and isolate
   assert.deepEqual(await getRecord(collectionId, other.id), waiting);
 });
 
-test("managed hosting keeps its pinned branch, reviewed staging snapshot and custom production gate", async t => {
+test("managed hosting keeps its pinned branch, reviewed staging snapshot and recorded production address", async t => {
   const previous = process.env;
   process.env = {
     NODE_ENV: "test", AGENCY_STORE: "memory", SOURCE_SHARED_CMS: "1",
@@ -518,12 +518,12 @@ test("managed hosting keeps its pinned branch, reviewed staging snapshot and cus
     const settings = await getPublishing();
     assert.equal(settings.prepareDeployment, true);
     assert.equal(settings.scheduling, undefined);
-    assert.deepEqual(settings.destinations, { production: null, staging: stagingUrl });
+    assert.deepEqual(settings.destinations, { production: productionUrl, staging: stagingUrl });
     const stage = settings.environments!.staging!;
     assert.ok(stage.managed);
     assert.equal(stage.branch, "main");
     assert.equal(stage.repository, "Studio/cedar");
-    await assert.rejects(requireEnvironment("production"), { code: "destination_unavailable" });
+    assert.equal((await requireEnvironment("production")).address, productionUrl);
     await assert.rejects(setBranch("staging", "other", stage.version), { code: "validation" });
     await assert.rejects(addDomain("test.example.com", "staging"), { code: "validation" });
     await assert.rejects(domainAction("cedar.vercel.app", "primary"), { code: "not_found" });
@@ -541,4 +541,107 @@ test("managed hosting keeps its pinned branch, reviewed staging snapshot and cus
     await assert.rejects(triggerDeploy("staging", git, "reviewed"), { code: "hosting_unavailable" });
     assert.equal(builds.length, 1);
   });
+});
+
+test("a managed site publishes on its own address until a custom domain is confirmed, then switches with its canonical", async t => {
+  const previous = process.env;
+  process.env = {
+    NODE_ENV: "production", AGENCY_STORE: "memory", SOURCE_SHARED_CMS: "1",
+    AGENCY_SUPABASE_URL: "https://db.example.org", AGENCY_SUPABASE_SERVICE_ROLE_KEY: "fixture",
+    SOURCE_GITHUB_ORG: "Studio", SOURCE_VERCEL_TEAM_ID: "team_fixture", SOURCE_VERCEL_TOKEN: "fixture",
+    SOURCE_STAGING_KEY: "fixture-staging-master-key-for-tests"
+  };
+  const doc = sampleAgency();
+  const productionUrl = "https://cedar.vercel.app";
+  doc.workspaces[0].sites.find(site => site.slug === "main")!.siteUrl = productionUrl;
+  doc.hosting = { "cedar-house/main": {
+    state: "ready", step: "complete", org: "Studio", team: "team_fixture", repo: "cedar", repoId: 42, visibility: "public",
+    productionId: "prj_live", stagingId: "prj_stage", productionUrl, stagingUrl: "https://cedar-staging.vercel.app"
+  } };
+  setAgencyStoreForTests(new MemoryAgencyStore(doc));
+  setDataStoreForTests(new MemoryDataStore(() => cloneSeedCollections()));
+  t.after(() => {
+    setAgencyStoreForTests(undefined);
+    setDataStoreForTests(undefined);
+    process.env = previous;
+  });
+  type Domain = { name: string; verified: boolean; redirect?: string };
+  const alias: Domain = { name: "cedar.vercel.app", verified: true };
+  let live: Domain[] = [alias];
+  let configured = false;
+  const canonicals: { project: string; value: string }[] = [];
+  const builds: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init: RequestInit) => {
+    const { pathname, hostname } = new URL(input);
+    assert.equal(hostname, "api.vercel.com");
+    const id = pathname.split("/")[3];
+    const name = id === "prj_stage" ? "cedar-staging" : "cedar";
+    if (pathname === "/v6/deployments") return Response.json({ deployments: [] });
+    if (pathname === "/v13/deployments") {
+      builds.push(JSON.parse(String(init.body)).project);
+      return Response.json({ projectId: "prj_live", id: "dpl_live" });
+    }
+    if (pathname.endsWith("/config")) return Response.json({ misconfigured: !configured });
+    if (pathname.endsWith("/env")) {
+      const { key, value } = JSON.parse(String(init.body));
+      assert.equal(key, "VITE_SITE_URL");
+      canonicals.push({ project: id, value });
+      return Response.json({ created: true });
+    }
+    if (pathname.endsWith("/verify")) return Response.json({ verified: true });
+    if (pathname.endsWith("/domains")) {
+      if (init.method === "POST") live.push({ name: JSON.parse(String(init.body)).name, verified: true });
+      return Response.json({ domains: id === "prj_stage" ? [{ name: name + ".vercel.app", verified: true }] : live });
+    }
+    if (init.method === "DELETE") {
+      live = live.filter(domain => domain.name !== pathname.split("/").at(-1));
+      return Response.json({});
+    }
+    return Response.json({ id, name, accountId: "team_fixture", link: {
+      type: "github", org: "Studio", repo: "cedar", repoId: 42, productionBranch: "main"
+    } });
+  });
+  const actor = SAMPLE_PEOPLE.hannah.id;
+  const custom = "https://www.cedar.example";
+  const inSite = <T>(work: () => Promise<T>) => withWorkspace({ headers: { "x-workspace": "cedar-house", "x-site": "main" } }, true, work, true) as Promise<T>;
+  const production = () => inSite(async () => (await getPublishing()).destinations?.production);
+  const marker = () => inSite(async () => workspaceEnv("PUBLISH_VERIFY_ORIGIN"));
+
+  const { address, git } = await inSite(() => requireEnvironment("production"));
+  assert.equal(address, productionUrl);
+  assert.equal(await marker(), productionUrl);
+  assert.equal((await inSite(() => triggerDeploy("production", git))).deploymentId, "dpl_live");
+  assert.deepEqual(builds, ["prj_live"]);
+
+  // Another alias on the project, or a redirect away from the recorded one, is never the production address.
+  live = [{ name: "cedar-other.vercel.app", verified: true }];
+  await assert.rejects(inSite(() => requireEnvironment("production")), { code: "destination_unavailable" });
+  live = [{ ...alias, redirect: "www.cedar.example" }];
+  assert.equal(await production(), null);
+
+  // A domain still waiting for DNS leaves the current address publishing.
+  live = [alias];
+  await inSite(async () => syncDomainAddress(actor, await addDomain("www.cedar.example")));
+  assert.equal(await production(), productionUrl);
+  assert.deepEqual(canonicals, []);
+
+  // Once it's valid, an administrator confirms it. Until then neither address is published to.
+  configured = true;
+  const waiting = await inSite(() => getPublishing());
+  assert.equal(waiting.destinations?.production, null);
+  assert.match(waiting.environments!.production!.issue!, /www\.cedar\.example is ready/);
+  const switched = await inSite(async () => syncDomainAddress(actor, await domainAction("www.cedar.example", "verify")));
+  assert.equal(switched.domainSettings?.siteUrl, custom);
+  assert.deepEqual(canonicals, [{ project: "prj_live", value: custom }]);
+  assert.equal(await production(), custom);
+  assert.equal(await marker(), custom);
+
+  // DNS breaking later must not silently move publishing back to the Vercel address.
+  configured = false;
+  assert.equal(await production(), null);
+  configured = true;
+  await inSite(async () => syncDomainAddress(actor, await removeDomain("www.cedar.example"), "www.cedar.example"));
+  assert.equal(await production(), productionUrl);
+  assert.equal(await marker(), productionUrl);
+  assert.deepEqual(canonicals.map(({ value }) => value), [custom, productionUrl]);
 });

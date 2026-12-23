@@ -71,19 +71,32 @@ export function siteClient() {
   });
 }
 
-/** Include Cloudflare in the existing name suggestions before any GitHub write. */
-export async function bucketAvailable(slug: string) {
-  if (!process.env.R2_SITE_DOMAIN) return true;
+/** The bucket a managed site would use, or `undefined` when Cloudflare has none by that name. */
+async function managedBucket(slug: string): Promise<Response | undefined> {
   const { R2_SITE_TOKEN: token, R2_ACCOUNT_ID: account } = process.env;
   if (!token || !account || !/^[a-f0-9]{32}$/.test(account)) unavailable();
-  const name = managedBucketName(slug);
-  if (name === process.env.R2_BUCKET || name === process.env.R2_PRIVATE_BUCKET) return false;
   const storage = siteBucket("managed/" + slug, true)!;
   const result = await fetch("https://api.cloudflare.com/client/v4/accounts/" + account + "/r2/buckets/" + storage.bucket,
     { method: "GET", redirect: "error", signal: AbortSignal.timeout(8000), headers: { authorization: "Bearer " + token } });
-  if (result.status === 404) return true;
+  if (result.status === 404) return;
   if (!result.ok) unavailable();
-  return false;
+  return result;
+}
+
+/** Include Cloudflare in the existing name suggestions before any GitHub write. */
+export async function bucketAvailable(slug: string) {
+  if (!process.env.R2_SITE_DOMAIN) return true;
+  const name = managedBucketName(slug);
+  if (name === process.env.R2_BUCKET || name === process.env.R2_PRIVATE_BUCKET) return false;
+  return !await managedBucket(slug);
+}
+
+/** When an existing managed bucket was created ("" if Cloudflare doesn't say), or `undefined` without one. */
+export async function managedBucketCreated(slug: string): Promise<string | undefined> {
+  const found = await managedBucket(slug);
+  if (!found) return;
+  const { result } = await found.json() as { result?: { creation_date?: string } };
+  return result?.creation_date ?? "";
 }
 
 async function provision({ bucket, domain }: Storage) {

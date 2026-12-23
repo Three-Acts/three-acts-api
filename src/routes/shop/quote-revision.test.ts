@@ -7,7 +7,7 @@ import { MemoryDataStore } from "../../services/cms/memory-store.js";
 import { setDataStoreForTests } from "../../services/cms/resolve-store.js";
 import { createSystemRecord, findRecords, updateSystemRecord } from "../../services/cms/service.js";
 import { createHostedCheckout } from "../../services/finance/checkout.js";
-import type { CheckoutAttempt } from "../../services/finance/store.js";
+import { memoryAttempts } from "../../services/finance/fake-website.js";
 import { ApiError } from "../../services/http.js";
 import { checkout, prepareHostedCheckout, quote, quoteDestination, validateCheckout } from "../../services/shop/checkout.js";
 import quoteRoute from "./quote.js";
@@ -143,37 +143,17 @@ test("offsetting changes and a second increase create no session until accepted,
   const { input, price, estimate } = fixture(t);
   const key = "b97977cb-bbfd-44fe-85a5-3502578fe69c";
   const calls: number[] = [];
-  let attempt: CheckoutAttempt | null = null;
-  let reserved = 0;
+  const account = { provider: "fixture", mode: "test" as const, fingerprint: "fixture" };
+  const unexpected = async () => { throw new Error("unexpected request"); };
+  const { store, counts } = memoryAttempts();
   const hosted = createHostedCheckout({
-    scope: "fixture/site",
-    store: {
-      async getByKey() { return attempt; },
-      async getById() { return attempt; },
-      async reserve(plan) {
-        reserved++;
-        attempt = {
-          id: plan.id, site_key: plan.siteKey, provider: plan.provider, key_hash: plan.keyHash, principal: plan.principal,
-          request_hash: plan.requestHash, amount_minor: plan.amountMinor, currency: plan.currency, order_number: plan.orderNumber,
-          provider_reference: null, redirect_url: null, status: "reserved", checkout_payload: plan.snapshot, created_at: new Date().toISOString()
-        };
-        return attempt;
-      },
-      async recordSession(session) {
-        assert.ok(attempt);
-        attempt = { ...attempt, status: "pending", provider_reference: session.reference, redirect_url: session.redirectUrl! };
-        return attempt;
-      },
-      async releaseUncreated() { throw new Error("unexpected release"); },
-      async settle() { throw new Error("unexpected settlement"); }
-    },
+    scope: "fixture/site", store,
     provider: {
-      id: "fixture", methods: ["card"], mode: "demo", credentialFingerprint: "fixture",
-      validReference: () => true, acceptsAmount: () => true, findSession: async () => null, verifyWebhook: () => null,
-      async retrieve() { throw new Error("unexpected refresh"); },
-      async start(request) {
-        calls.push(request.amountMinor);
-        return { ...request, status: "pending", reference: "fixture", redirectUrl: "https://example.test/payment" };
+      describe: async () => ({ ...account, methods: ["card"], currencies: { zar: { min: 1, max: 99_999_999 } } }),
+      retrieve: unexpected, find: unexpected,
+      async start({ attemptId, amountMinor, currency }) {
+        calls.push(amountMinor);
+        return { account, payment: { attemptId, amountMinor, currency, status: "pending", reference: "fixture", redirectUrl: "https://example.test/payment" } };
       }
     }
   });
@@ -188,7 +168,7 @@ test("offsetting changes and a second increase create no session until accepted,
   await price(0, 107.29);
   const third = (await changes(start(accept(input, second)))).quote;
   assert.equal(third.breakdown.total, 202.29);
-  assert.equal(reserved, 0);
+  assert.equal(counts.reserved, 0);
   assert.equal(calls.length, 0);
   const confirmed = accept(input, third);
   const result = await start(confirmed);
@@ -200,5 +180,5 @@ test("offsetting changes and a second increase create no session until accepted,
   });
   assert.deepEqual(await start(validateCheckout(confirmed)), result);
   assert.deepEqual(calls, [20229]);
-  assert.equal(reserved, 1);
+  assert.equal(counts.reserved, 1);
 });

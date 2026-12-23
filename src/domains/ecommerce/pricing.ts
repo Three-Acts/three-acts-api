@@ -47,7 +47,7 @@ export function shippingFor(options: {
   if (shippingMethod === "collection") {
     return shipping.collection;
   }
-  if (freeShippingDiscount || discountedMerchandiseInclVat >= shipping.freeOverInclVat) {
+  if (freeShippingDiscount || (shipping.freeOverInclVat !== null && discountedMerchandiseInclVat >= shipping.freeOverInclVat)) {
     return 0;
   }
   return shippingMethod === "domestic" ? shipping.domestic : shipping.international;

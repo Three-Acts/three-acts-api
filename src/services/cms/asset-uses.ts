@@ -86,7 +86,9 @@ async function scanSite(files: Map<string, string>): Promise<AssetUse[]> {
   const store = getDataStore();
   const registry = siteCollectionRegistry();
   const collections = registry.filter(collection =>
-    hasPublishWorkflow(collection) || collection.id === "redirect-rules" || collection.id === "form-submissions");
+    hasPublishWorkflow(collection) || collection.id === "redirect-rules" ||
+    // Shared websites have no upload field on submissions, so their inbox can't hold a file.
+    (collection.id === "form-submissions" && collection.fields.some(({ key }) => key === "attachment")));
   const uses: AssetUse[] = [];
   for (let i = 0; i < collections.length; i += 4) {
     await Promise.all(collections.slice(i, i + 4).map(async collection => {
@@ -176,6 +178,28 @@ export async function requireAvailableFiles(rows: CmsRecord["values"][], previou
     if (pending.length) throw new CmsError("validation", "This file is queued for deletion. Upload it again or choose another file.");
   }
   return urls;
+}
+
+/** How many files these values need that are gone, or about to go. What the site uses now is still there. */
+export async function countMissingFiles(rows: CmsRecord["values"][], current: CmsRecord["values"][]): Promise<number> {
+  const inUse = fileLinks(current);
+  const urls = [...fileLinks(rows)].filter(url => !inUse.has(url));
+  if (!urls.length) return 0;
+  const blobs = getBlobStore();
+  const files = urls.flatMap(url => {
+    const object = blobs.locate(url);
+    return object ? [{ url, object }] : [];
+  });
+  if (!files.length) return 0;
+  if (!blobs.exists) throw new CmsError("unavailable", "Could not verify the files in this version.");
+  const exists = blobs.exists.bind(blobs);
+  const pending = new Set((await getDataStore().listFileDeletions()).map(({ url }) => url));
+  let missing = 0;
+  for (let index = 0; index < files.length; index += 20) {
+    const present = await Promise.all(files.slice(index, index + 20).map(({ url, object }) => !pending.has(url) && exists(object)));
+    missing += present.filter(found => !found).length;
+  }
+  return missing;
 }
 
 /** Probe only known objects in this site's own store. Never fetch an editor-provided URL. */

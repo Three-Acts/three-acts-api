@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
-import { isCustomFormId, type CustomFormId, type FormDefinition, type FormFieldDefinition } from "../../contracts/forms/index.js";
+import { isCustomFormId, OTHER_FORMS_ID, type CustomFormId, type FormDefinition, type FormFieldDefinition } from "../../contracts/forms/index.js";
 import { ApiError } from "../http.js";
-import { workspaceEnv } from "../workspaces.js";
+import { currentSite, workspaceEnv } from "../workspaces.js";
 
 const formProperties = new Set(["id", "label", "fields", "enabled"]);
 const fieldProperties = new Set(["key", "label", "type", "required", "options"]);
 const optionProperties = new Set(["value", "label"]);
 const reservedKeys = new Set(["email", "name", "website", "form", "fields", "revision", "prototype"]);
 
+export type StoredFormDefinition = Omit<FormDefinition, "revision"> & { enabled?: boolean };
 type ConfiguredForm = { enabled: boolean; definition: FormDefinition };
 
 export function isObject(value: unknown): value is Record<string, unknown> {
@@ -73,13 +74,14 @@ function formFields(input: unknown): FormFieldDefinition[] {
 }
 
 export function parseSiteForms(raw: string): ConfiguredForm[] {
-  if (raw.length > 65_536) throw new Error("PLATFORM_FORMS is too large.");
+  if (raw.length > 65_536) throw new Error("The form definitions are too large.");
   const input: unknown = JSON.parse(raw);
-  if (!Array.isArray(input) || input.length > 16) throw new Error("PLATFORM_FORMS must contain up to 16 forms.");
+  if (!Array.isArray(input) || input.length > 16) throw new Error("Define up to 16 forms.");
   const ids = new Set<CustomFormId>();
   return input.map((value) => {
     const { id, label, fields, enabled } = strictObject(value, formProperties, "Form definition");
     if (!isCustomFormId(id) || ids.has(id)) throw new Error("Each form must use a unique custom- slug of up to 48 characters.");
+    if (id === OTHER_FORMS_ID) throw new Error(id + " is reserved for forms without a definition.");
     ids.add(id);
     if (enabled !== undefined && typeof enabled !== "boolean") throw new Error("Form enabled must be true or false.");
     const definition = { id, label: requiredLabel(label), fields: formFields(fields) };
@@ -90,7 +92,8 @@ export function parseSiteForms(raw: string): ConfiguredForm[] {
 
 let cached: { raw: string; forms: ConfiguredForm[] } | undefined;
 function siteForms(): ConfiguredForm[] {
-  const raw = workspaceEnv("PLATFORM_FORMS");
+  const stored = currentSite()?.forms?.definitions;
+  const raw = stored ? JSON.stringify(stored) : workspaceEnv("PLATFORM_FORMS");
   if (raw === undefined) return [];
   if (cached?.raw === raw) return cached.forms;
   try {
@@ -100,6 +103,16 @@ function siteForms(): ConfiguredForm[] {
   } catch {
     throw new ApiError(503, "forms_unconfigured", "The website's custom forms are unavailable.");
   }
+}
+
+/** Every form with a definition, including disabled ones. */
+export function definedFormIds(): string[] {
+  return siteForms().map(({ definition }) => definition.id);
+}
+
+/** The definitions in use, in the shape an administrator edits. */
+export function editableFormDefinitions(): StoredFormDefinition[] {
+  return siteForms().map(({ enabled, definition: { id, label, fields } }) => ({ id, label, fields, ...(enabled ? {} : { enabled }) }));
 }
 
 export function requireFormDefinition(id: unknown): FormDefinition {

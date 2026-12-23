@@ -2,6 +2,8 @@
 
 The Media Library uploads images, video and documents for use in published content. Those objects use the site's public storage prefix and the CDN configured by `R2_PUBLIC_ORIGIN`. The Sensitive checkbox obscures an asset in Source previews.
 
+On shared sites, replacing a file keeps every published link to it working. The replacement joins the publish queue, and the next publish points the old address at the new file. This covers images, videos and documents such as PDF and CSV. A replacement must be the same kind: an image for an image, a video for a video, a document for a document. `POST /api/site/media` takes up to 100 `paths` from the website build and returns the approved replacements as `files`, keyed by the old path, with the content `revision`.
+
 **Private files** in Source's Assets area use a dedicated bucket and the authenticated editor's current site. Editors can upload, download and remove files. These files have no published record, do not enter the Media Library or a collection picker, and cannot be selected for public delivery by their ID.
 
 ## Configure a site

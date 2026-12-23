@@ -233,7 +233,7 @@ test("a member's demo receipt keeps its origin across restart, cancellation and 
   });
   assert.equal((await getOrderForShopper("LEGACY", user))?.simulated, undefined);
   setDataStoreForTests(new FileDataStore({ dir }));
-  process.env.PAYMENT_PROVIDER = "stripe";
+  process.env.PAYMENT_PROVIDER = "website";
   const detail = await getOrderForShopper(order.orderNumber, user);
   assert.equal(detail?.status, "cancelled");
   assert.equal(detail?.simulated, true);

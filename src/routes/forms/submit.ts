@@ -1,8 +1,11 @@
 import { getAuthSecret } from "../../services/auth/config.js";
 import { submissionPermissions } from "../../domains/forms/permissions.js";
-import { inboxRule, notifyResponder } from "../../services/forms/inbox.js";
+import { inboxRule } from "../../services/forms/inbox-rules.js";
+import { notifyRecipients, notifyResponder } from "../../services/forms/inbox.js";
+import { limitOpenForms } from "../../services/forms/open-forms.js";
+import { sharedReceipt } from "../../services/forms/shared-submissions.js";
 import { limitRequest } from "../../services/request-limit.js";
-import { isHosted } from "../../services/workspaces.js";
+import { isHosted, sharedCms } from "../../services/workspaces.js";
 import { createHmac, randomUUID } from "node:crypto";
 import { isCustomFormId } from "../../contracts/forms/index.js";
 import { isCmsError } from "../../domains/cms-schema/index.js";
@@ -52,24 +55,32 @@ function isRateLimited(email: string): boolean {
   return false;
 }
 
+const explained = new Set(["submission_conflict", "forms_not_installed"]);
+
 /** Provider failures can include the private row in SQL diagnostics. */
 async function storeSubmission<T>(write: () => Promise<T>): Promise<T> {
   try {
     return await write();
   } catch (error) {
-    if (error instanceof ApiError && error.code === "submission_conflict") throw error;
+    if (error instanceof ApiError && explained.has(error.code)) throw error;
     throw new ApiError(503, "forms_unavailable", "The submission could not be saved. Try again in a few minutes.");
   }
 }
 
 function assertRateLimit(email: string): void {
-  if (!isHosted() && isRateLimited(email)) {
+  if (!isHosted() && email && isRateLimited(email)) {
     throw new ApiError(429, "rate_limited", "Too many submissions from this email address. Try again in a few minutes.");
   }
 }
 
 /** Both a retry after publication and a concurrent insert must match the exact stored receipt. */
 async function hasReceipt(id: string, submissionId: string): Promise<boolean> {
+  // A visitor can't read a shared inbox. The database compares the receipt itself.
+  if (sharedCms()) {
+    const receipt = await sharedReceipt(id, submissionId);
+    if (receipt === "conflict") throw new ApiError(409, "submission_conflict", "Use a new submission key for changed answers.");
+    return receipt === "duplicate";
+  }
   try {
     const previous = await getRecord("form-submissions", id);
     if (previous.values.submissionId !== submissionId) {
@@ -95,6 +106,8 @@ async function hasReceipt(id: string, submissionId: string): Promise<boolean> {
  *   map from `validateSubmission` for a client to show inline.
  * - Rate limit: more than 5 submissions from the same email within a rolling
  *   10-minute window -> 429 `rate_limited`.
+ * - A site in the shared database also accepts custom forms with no stored
+ *   definition, under tighter limits (see `services/forms/open-forms.ts`).
  * - A client-generated UUID identifies one submission. The database primary
  *   key arbitrates concurrent retries. The receipt binds the original body.
  */
@@ -121,13 +134,14 @@ export default withApi(["POST"], async (request, response) => {
     if (await storeSubmission(() => hasReceipt(id, submissionId))) return received();
   }
 
-  async function save(email: string, values: Parameters<typeof createSystemRecord>[1], briefData?: string) {
+  async function save(email: string, values: Parameters<typeof createSystemRecord>[1], options: { briefData?: string; open?: boolean } = {}) {
+    if (options.open) await limitOpenForms(request);
     await limitRequest(request, "forms", email, 5);
     assertRateLimit(email);
     const rule = inboxRule(values.form);
     const created = await storeSubmission(async () => {
       try {
-        await createSystemRecord("form-submissions", { ...values, submissionId, unread: rule ? "yes" : "" }, "not_published", id, briefData);
+        await createSystemRecord("form-submissions", { ...values, submissionId, unread: rule ? "yes" : "" }, "not_published", id, options.briefData);
         return true;
       } catch (error) {
         if (!supplied || !(await hasReceipt(id, submissionId))) throw error;
@@ -135,6 +149,7 @@ export default withApi(["POST"], async (request, response) => {
       }
     });
     if (created && rule?.recipient) await notifyResponder(rule.recipient, id);
+    if (created && rule?.recipients) await notifyRecipients(rule.recipients, id, values);
     received();
   }
 
@@ -144,14 +159,14 @@ export default withApi(["POST"], async (request, response) => {
   }
   if (isObject(body) && isCustomFormId(body.form)) {
     const submission = await validateCustomSubmission(body);
-    await save(submission.email, {
+    await save(submission.email ?? "", {
       form: submission.id,
       formRevision: submission.revision,
       submittedBy: submission.name || "Form respondent",
-      email: submission.email,
+      email: submission.email ?? "",
       customFields: submission.snapshot,
       submittedAt: new Date().toISOString()
-    });
+    }, { open: submission.open });
     return;
   }
 
@@ -177,5 +192,5 @@ export default withApi(["POST"], async (request, response) => {
     attachment: "",
     briefName: value.brief?.name ?? "",
     submittedAt: new Date().toISOString()
-  }, value.brief?.data);
+  }, { briefData: value.brief?.data });
 }, "required", "forms");

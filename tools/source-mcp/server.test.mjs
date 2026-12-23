@@ -26,7 +26,16 @@ test("stdio tools bind a fixed host and session, and reject ambiguous paths", as
   assert.equal((await run("update_site_schema", { ...args, ...update })).isError, false);
   assert.deepEqual(calls[2], ["PATCH", "/api/cms/agency/workspaces/studio/sites/shop/schema", "Bearer fixture", update]);
   assert.equal((await run("read_site_schema", { ...args, workspace: "../escape" })).isError, true);
-  for (const entry of [{ id: "articles" }, { id: "articles", label: "Articles", fields: [] }]) {
+  const field = { key: "level", label: "Level", type: "select" };
+  const fields = [
+    { ...field, helpText: "How hard it is.", options: [{ value: "easy", label: "Easy" }] },
+    ...["image", "file", "video", "link"].map(type => ({ key: type + "Field", label: type, type }))
+  ];
+  const typed = { ...args, expectedVersion: 3, collections: [{ id: "custom-books", label: "Books", fields }] };
+  assert.equal((await run("update_site_schema", typed)).isError, false);
+  assert.deepEqual(calls.pop()[3].collections[0].fields, fields);
+  const badOption = { id: "custom-books", label: "Books", fields: [{ ...field, options: [{ value: "Not allowed", label: "Easy" }] }] };
+  for (const entry of [badOption, { id: "articles" }, { id: "articles", label: "Articles", fields: [] }]) {
     assert.equal((await run("update_site_schema", { ...args, expectedVersion: 2, collections: [entry] })).isError, true);
   }
   assert.equal(calls.length, 3);

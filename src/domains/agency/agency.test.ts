@@ -13,6 +13,7 @@ import {
   createWorkspace,
   deleteProject,
   deleteWorkspace,
+  duplicateSite,
   directoryView,
   invitationAccount,
   inviteMember,
@@ -25,16 +26,19 @@ import {
   notificationsView,
   readInvitation,
   removeMember,
-  removeSite,
+  archiveSite,
   removeTeammate,
   renameProject,
   resendInvitation,
+  restoreSite,
   revokeInvitation,
+  setSiteFeatures,
   setWorkspaceAccess,
   slugify,
   teamView,
   transferOwnership,
   updateSettings,
+  updateSite,
   updateWorkspace,
   workspaceCapabilities,
   type AgencyDocument,
@@ -82,11 +86,13 @@ test("roles resolve to the capabilities in the spec's matrix", () => {
   assert.equal(agencyCapabilities(doc, P.hannah.id).viewTeam, false);
 
   assert.equal(workspaceCapabilities(doc, P.ama.id, workspace).delete, true);
+  assert.equal(workspaceCapabilities(doc, P.ama.id, workspace).manageCollections, true);
+  assert.equal(workspaceCapabilities(doc, P.tom.id, workspace).manageCollections, false);
   assert.deepEqual(workspaceCapabilities(doc, P.hannah.id, workspace), {
-    open: true, manageSites: true, manageMembers: true, editorAccess: true, invite: true, editSettings: true, delete: false
+    open: true, manageSites: true, manageCollections: false, manageMembers: true, editorAccess: true, invite: true, editSettings: true, delete: false
   });
   assert.deepEqual(workspaceCapabilities(doc, P.daniel.id, workspace), {
-    open: true, manageSites: false, manageMembers: false, invite: false, editSettings: false, delete: false
+    open: true, manageSites: false, manageCollections: false, manageMembers: false, invite: false, editSettings: false, delete: false
   });
   assert.equal(workspaceCapabilities(doc, P.sofia.id, workspace).open, false);
   assert.equal(workspaceCapabilities(doc, P.tom.id, workspace).open, true);
@@ -365,7 +371,7 @@ test("sites: admins add and remove them, slugs are never reused, websites must b
   assert.deepEqual(created.result.features, []);
   doc = created.doc;
   assert.equal(notificationsView(doc, P.cameron.id)[0].kind, "site_added");
-  doc = run(doc, P.hannah.id, removeSite, { key: "cedar-house", siteSlug: "spring-launch" }).doc;
+  doc = run(doc, P.hannah.id, archiveSite, { key: "cedar-house", siteSlug: "spring-launch" }).doc;
   refused(doc, P.hannah.id, createSite, { key: "cedar-house", name: "Spring again", slug: "spring-launch" }, "address_taken");
   const local = applyCommand(doc, createSite, { ...context(P.hannah.id), allowLocalHttp: true }, { key: "cedar-house", name: "Local", slug: "local", siteUrl: "http://localhost:4321" });
   assert.equal(local.result.siteUrl, "http://localhost:4321");
@@ -430,6 +436,145 @@ test("recreating a project cannot revive grants from memberships or invitations"
   assert.equal(canOpenSite(accepted.doc, P.daniel.id, workspace, "shop"), false);
   assert.equal(canOpenSite(accepted.doc, accepted.result.id, workspace, "shop"), false);
   assert.deepEqual(workspace.members.find(m => m.personId === accepted.result.id)?.access, { projects: ["news"], sites: ["main"] });
+});
+
+test("site details: admins rename and readdress, and Source keeps managed addresses", () => {
+  const target = { key: "cedar-house", siteSlug: "journal" };
+  let doc = sample();
+  refused(doc, P.daniel.id, updateSite, { ...target, name: "News" }, "forbidden");
+  refused(doc, P.sofia.id, updateSite, { ...target, name: "News" }, "not_found");
+  refused(doc, P.hannah.id, updateSite, { ...target, name: " " }, "required", 422);
+  refused(doc, P.hannah.id, updateSite, { ...target, siteUrl: "http://news.example" }, "invalid", 422);
+  refused(doc, P.hannah.id, updateSite, { ...target, siteSlug: "missing", name: "News" }, "not_found");
+  const renamed = run(doc, P.hannah.id, updateSite, { ...target, name: " News ", siteUrl: "https://news.example/" });
+  assert.equal(renamed.result.name, "News");
+  assert.equal(renamed.result.siteUrl, "https://news.example");
+  assert.equal(renamed.result.slug, "journal");
+  doc = run(renamed.doc, P.hannah.id, updateSite, { ...target, siteUrl: null }).doc;
+  assert.equal(cedar(doc).sites.find(({ slug }) => slug === "journal")?.siteUrl, undefined);
+  doc.hosting = { "cedar-house/journal": { org: "org", team: "team", repo: "journal", visibility: "private", state: "ready", step: "complete" } };
+  refused(doc, P.hannah.id, updateSite, { ...target, name: "Other", siteUrl: "https://news.example" }, "address_managed", 422);
+  assert.equal(run(doc, P.hannah.id, updateSite, { ...target, name: "Managed" }).result.name, "Managed");
+});
+
+test("archiving keeps everything for a restore, reserves the slug and shows only to site admins", () => {
+  const key = "cedar-house";
+  const target = { key, siteSlug: "journal" };
+  const doc = sample();
+  Object.assign(cedar(doc).sites.find(({ slug }) => slug === "journal")!, { collections: [{ id: "custom-a" }], schemaVersion: 3, forms: { version: 1 } });
+  doc.hosting = { "cedar-house/journal": { org: "org", team: "team", repo: "journal", visibility: "private", state: "ready", step: "complete" } };
+  refused(doc, P.daniel.id, archiveSite, target, "forbidden");
+  refused(doc, P.hannah.id, restoreSite, target, "not_found");
+  const archived = run(doc, P.hannah.id, archiveSite, target).doc;
+  assert.deepEqual(archived.hosting, doc.hosting);
+  assert.equal(canOpenSite(archived, P.cameron.id, cedar(archived), "journal"), false);
+  const [view] = directoryView(archived, P.hannah.id);
+  assert.deepEqual(view.archivedSites, [
+    { slug: "journal", name: "Journal", siteUrl: "https://journal.cedarhouse.example", archivedAt: NOW, archivedBy: "Hannah Reid" }
+  ]);
+  const unknown = structuredClone(archived);
+  cedar(unknown).archivedSites![0].archivedBy = "person-who-left";
+  delete cedar(unknown).archivedSites![0].site.siteUrl;
+  assert.deepEqual(directoryView(unknown, P.hannah.id)[0].archivedSites, [{ slug: "journal", name: "Journal", archivedAt: NOW }]);
+  assert.equal(view.sites.some(({ slug }) => slug === "journal"), false);
+  assert.equal("archivedSites" in directoryView(archived, P.daniel.id)[0], false);
+  refused(archived, P.hannah.id, createSite, { key, name: "Journal", slug: "journal" }, "address_taken");
+  refused(archived, P.hannah.id, createProject, { key, name: "Journal", slug: "journal" }, "address_taken");
+  refused(archived, P.daniel.id, restoreSite, target, "forbidden");
+  const restored = run(archived, P.hannah.id, restoreSite, target);
+  assert.deepEqual(restored.result, cedar(doc).sites.find(({ slug }) => slug === "journal"));
+  assert.deepEqual(cedar(restored.doc).retiredSiteSlugs, []);
+  assert.deepEqual(directoryView(restored.doc, P.hannah.id)[0].archivedSites, []);
+  // Removals from before archiving left only a slug. It stays reserved and can't be restored.
+  cedar(doc).retiredSiteSlugs.push("old");
+  refused(doc, P.hannah.id, restoreSite, { key, siteSlug: "old" }, "not_found");
+});
+
+test("access to an archived site stays visible, is kept only while selected, and can't be newly granted", () => {
+  const key = "cedar-house";
+  const admin = P.hannah.id;
+  const grant = (doc: AgencyDocument, personId: string, sites: string[]) =>
+    run(doc, admin, assignSiteAccess, { key, personId, access: { projects: [], sites } }).doc;
+  const access = (doc: AgencyDocument, personId: string) => membersView(doc, admin, key, NOW).members.find(({ id }) => id === personId)?.access;
+  let doc = grant(grant(sample(), P.daniel.id, ["journal", "shop"]), P.lena.id, ["shop"]);
+  doc = run(doc, admin, archiveSite, { key, siteSlug: "journal" }).doc;
+  assert.deepEqual(access(doc, P.daniel.id)?.sites, ["journal", "shop"]);
+  const kept = grant(doc, P.daniel.id, ["journal", "main"]);
+  assert.deepEqual(access(kept, P.daniel.id)?.sites, ["journal", "main"]);
+  const back = run(kept, admin, restoreSite, { key, siteSlug: "journal" }).doc;
+  assert.equal(canOpenSite(back, P.daniel.id, cedar(back), "journal"), true);
+  const cleared = run(grant(doc, P.daniel.id, ["main"]), admin, restoreSite, { key, siteSlug: "journal" }).doc;
+  assert.equal(canOpenSite(cleared, P.daniel.id, cedar(cleared), "journal"), false);
+  refused(doc, admin, assignSiteAccess, { key, personId: P.lena.id, access: { projects: [], sites: ["journal"] } }, "invalid", 422);
+  refused(doc, admin, inviteMember, { key, email: "new@cedarhouse.example", role: "editor", access: { projects: [], sites: ["journal"] } }, "invalid", 422);
+  cedar(doc).members.find(({ personId }) => personId === P.daniel.id)!.access!.sites.push("gone");
+  assert.deepEqual(access(doc, P.daniel.id)?.sites, ["journal", "shop"]);
+});
+
+test("a restored site survives changes to its project", () => {
+  const key = "cedar-house";
+  const admin = P.hannah.id;
+  let doc = run(sample(), admin, createProject, { key, slug: "campaign", name: "Campaign" }).doc;
+  doc = run(doc, admin, moveSite, { key, siteSlug: "journal", projectKey: "campaign" }).doc;
+  doc = run(doc, admin, archiveSite, { key, siteSlug: "journal" }).doc;
+  assert.equal(run(doc, admin, restoreSite, { key, siteSlug: "journal" }).result.projectKey, "campaign");
+  const without = run(doc, admin, deleteProject, { key, projectKey: "campaign" }).doc;
+  assert.equal(cedar(without).archivedSites?.[0].site.projectKey, undefined);
+  // A new project with the old key never pulls the site in.
+  const again = run(without, admin, createProject, { key, slug: "campaign", name: "Other" }).doc;
+  assert.equal(run(again, admin, restoreSite, { key, siteSlug: "journal" }).result.projectKey, undefined);
+  // An imported document can miss the project entirely.
+  const imported = structuredClone(doc);
+  cedar(imported).projects = [];
+  assert.equal(run(imported, admin, restoreSite, { key, siteSlug: "journal" }).result.projectKey, undefined);
+  cedar(imported).projects = [{ key: "journal", name: "Journal", createdAt: NOW }];
+  refused(imported, admin, restoreSite, { key, siteSlug: "journal" }, "address_taken", 409);
+
+  // Detaching would give the archived site a key that another project already uses.
+  let shop = run(sample(), admin, renameProject, { key, projectKey: "shop", name: "Retail" }).doc;
+  shop = run(shop, admin, createProject, { key, slug: "campaign", name: "Campaign" }).doc;
+  shop = run(shop, admin, moveSite, { key, siteSlug: "shop", projectKey: "campaign" }).doc;
+  shop = run(shop, admin, archiveSite, { key, siteSlug: "shop" }).doc;
+  refused(shop, admin, deleteProject, { key, projectKey: "campaign" }, "address_taken", 409);
+});
+
+test("duplicating copies the setup without its shop, addresses or another person's say", () => {
+  const key = "cedar-house";
+  const doc = run(sample(), P.hannah.id, renameProject, { key, projectKey: "shop", name: "Retail" }).doc;
+  const source = Object.assign(cedar(doc).sites.find(({ slug }) => slug === "shop")!, {
+    collections: [{ id: "custom-shows", fields: [] }], schemaVersion: 4, previewImageUrl: "https://images.example/shop.jpg",
+    forms: { version: 2, definitions: [{ id: "contact" }] },
+    config: { version: 5, shop: { currency: "EUR" }, email: { from: "shop@cedar.example" } }, shopOffAt: NOW
+  });
+  const input = { key, siteSlug: "shop", name: "Second shop", slug: "shop-two" };
+  refused(doc, P.hannah.id, duplicateSite, input, "forbidden", 403);
+  refused(doc, P.daniel.id, duplicateSite, input, "forbidden", 403);
+  refused(doc, P.ama.id, duplicateSite, { ...input, siteSlug: "missing" }, "not_found");
+  refused(doc, P.ama.id, duplicateSite, { ...input, slug: "journal" }, "address_taken");
+  const copied = run(doc, P.ama.id, duplicateSite, { ...input, inherited: () => ["analytics"] });
+  assert.deepEqual(copied.result, {
+    slug: "shop-two", name: "Second shop", createdAt: NOW, projectKey: "shop", features: ["analytics"],
+    collections: source.collections, schemaVersion: 4, forms: source.forms, config: { version: 5, shop: { currency: "EUR" }, email: { from: "shop@cedar.example" } }
+  });
+  assert.ok(cedar(copied.doc).sites.some(({ slug }) => slug === "shop"));
+  // A plain older site has none of the optional settings.
+  const plain = run(sample(), P.ama.id, duplicateSite, { key, siteSlug: "main", name: "Copy", slug: "copy", inherited: () => [] }).result;
+  assert.deepEqual(plain, { slug: "copy", name: "Copy", createdAt: NOW, features: [] });
+});
+
+test("a shop belongs to one site", () => {
+  const key = "cedar-house";
+  const target = { key, siteSlug: "shop", features: ["analytics", "auth", "commerce"] };
+  // Only a completed installation marks the site, and turning commerce off keeps the mark.
+  assert.equal(cedar(run(sample(), P.hannah.id, setSiteFeatures, target).doc).sites.find(({ slug }) => slug === "shop")!.shop, undefined);
+  let doc = run(sample(), P.hannah.id, setSiteFeatures, { ...target, shopInstalled: true }).doc;
+  refused(doc, P.daniel.id, setSiteFeatures, { ...target, shopInstalled: true }, "forbidden", 403);
+  const copy = run(doc, P.ama.id, duplicateSite, { key, siteSlug: "shop", name: "Copy", slug: "copy" }).result;
+  assert.equal(copy.shop, undefined);
+  assert.deepEqual(copy.features, ["analytics"]);
+  doc = run(doc, P.hannah.id, setSiteFeatures, { ...target, features: [] }).doc;
+  doc = run(doc, P.hannah.id, archiveSite, { key, siteSlug: "shop" }).doc;
+  assert.equal(run(doc, P.hannah.id, restoreSite, { key, siteSlug: "shop" }).result.shop, true);
 });
 
 test("ownership moves only from the owner to an admin", () => {

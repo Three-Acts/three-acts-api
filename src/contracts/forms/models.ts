@@ -80,6 +80,29 @@ export type CustomFormSubmission = {
   website?: string;
 };
 
+type OpenFieldScalar = string | number | boolean | null;
+
+/**
+ * A form written in the website's own code with no definition stored in
+ * Source. Sites in the shared database keep the answers as they were sent.
+ * Leave out `revision`. Once a definition exists for the ID, its rules apply.
+ */
+export type OpenFormSubmission = {
+  form: CustomFormId;
+  email?: string;
+  name?: string;
+  fields: Record<string, OpenFieldScalar | OpenFieldScalar[]>;
+  website?: string;
+};
+
+export const openFormLimits = { fields: 40, answerLength: 5000, bytes: 16 * 1024 } as const;
+
+/**
+ * Groups submissions once a site has received 32 form names with no
+ * definition. The name that was sent stays on the record as `originalForm`.
+ */
+export const OTHER_FORMS_ID: CustomFormId = "custom-other-forms";
+
 export type SubmitFormResponse = {
   received: true;
   submissionId: string;

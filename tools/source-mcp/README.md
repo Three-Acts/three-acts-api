@@ -21,13 +21,13 @@ Keep session tokens out of chat, arguments, source control and tool inputs. Rene
 
 ## Workflows
 
-Use immutable workspace keys and site slugs. Use `list_collections` to find writable field keys, settings views and queue counts. A new website has no custom collections. Follow the [schema example](../../docs/cms/shared-source.md) to define them.
+Use immutable workspace keys and site slugs. Use `list_collections` to find writable field keys, settings views and queue counts. A new website has no custom collections. Follow the [schema example](../../docs/cms/shared-source.md) to define them. The schema tools need an agency owner or administrator. Client workspace administrators are refused.
 
 1. Read an item using `get_item`. For a partial edit send `update_item` with only changed fields and the exact previous `modifiedAt` under `expectedModifiedAt`. A conflict requires re-reading the item and reviewing the new values. Editorial edits preserve the previous live copy. Data collections, including media and redirects, take effect immediately.
 2. Import arrays of field maps. With `match`, updates use a unique field and commit one at a time. Check results before retrying a failed batch. Export pages use `nextOffset`. Exclude computed and read-only fields before reimporting. Prefer individual timestamp-checked edits when other people are editing.
 3. Add page metadata only for paths returned by the website manifest. Page tools edit Source metadata. The website repository owns the routes. Upload public assets as raw base64, without a data URL prefix. Direct storage uses a signed R2 PUT. The bridge accepts up to 4 MiB and direct storage up to 100 MiB. Hosted request limits apply to the entire encoded message. Use stdio for larger direct uploads.
 4. Set the status to `queued_to_publish`. Read `review_queue`, inspect the values and pass the exact returned `reviewed` list to `publish_site` for the same scope. Explicitly select a configured staging or production destination. Staging needs the full site queue. Pass the returned revision to `deploy_site` and poll `get_deployment_status` with the baseline and trigger time. A successful trigger alone does not verify the live build.
-5. On shared sites an administrator can read publication checkpoints and restore one item. The current schema and references must be compatible. Use the current timestamp for an existing item, or explicit null to recreate a deleted item with a new ID. Review and publish separately. Checkpoints exclude unpublished drafts, binary files and website code.
+5. On shared sites an administrator can read published versions, staging builds included, and restore one item. Restoring a whole website is done in Source. The current schema and references must be compatible. Use the current timestamp for an existing item, or explicit null to recreate a deleted item with a new ID. Review and publish separately. Versions exclude unpublished drafts, binary files and website code.
 
 ## Tool directory
 

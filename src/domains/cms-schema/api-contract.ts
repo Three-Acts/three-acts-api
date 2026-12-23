@@ -23,7 +23,7 @@ import type { AssetUploadResult, CmsRecord, CmsRecordValue, ListRecordsOptions, 
  *   GET    /api/cms/schedules                                     -> { schedules: PublicationSchedule[] }
  *   GET    /api/cms/schedules?id=:id                              -> { items: ScheduledItem[] }
  *   POST   /api/cms/schedules                body SchedulePublicationBody -> { schedules: PublicationSchedule[] }
- *   POST   /api/cms/publish                                       body PublishBody        -> { published: number }
+ *   POST   /api/cms/publish                                       body PublishBody        -> { published: number, revision?: string, preview?: true }
  *   GET    /api/cms/people                                        -> SitePerson[]
  *   GET    /api/cms/people/:personId                              -> SitePerson
  *   DELETE /api/cms/people/:personId                              -> { deleted: true }
@@ -110,7 +110,8 @@ export type RestoreVersionBody = { versionId: string; expectedModifiedAt: string
 export type ImportRecordsBody = import("./types.js").ImportRecordsOptions & { rows: Array<Record<string, CmsRecordValue>>; match?: string };
 export type ImportPeopleBody = { people: SitePersonImport[] };
 export type InvitePeopleBody = { ids: string[] };
-export type PublishBody = { scope?: "selected"; version?: string; target?: PublishTarget; collectionId?: string; reviewed?: ReviewedRecord[] };
+/** `preview` stages live content, the current queue and up to one `reviewed` record of any status. Staging only. */
+export type PublishBody = { scope?: "selected"; preview?: true; version?: string; target?: PublishTarget; collectionId?: string; reviewed?: ReviewedRecord[] };
 export type SchedulePublication = { target: PublishTarget; version: string; scheduledAt: string; reviewed: ReviewedRecord[] };
 export type ScheduledItem = ReviewedRecord & { title: string; collectionLabel: string };
 export type SchedulePublicationBody = SchedulePublication | { cancel: string };

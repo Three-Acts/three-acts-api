@@ -8,7 +8,7 @@ import { articlePublicationTime, publicSnapshot, type NewRecordRow, type Publica
 import { supportsVersions, versionValues, type RecordVersion, type VersionQuery } from "./versions.js";
 
 /** Two writes in one clock tick must still produce distinct optimistic versions. */
-function nextModifiedAt(record: CmsRecord): string {
+export function nextModifiedAt(record: CmsRecord): string {
   const previous = Date.parse(record.modifiedAt);
   return new Date(Math.max(Date.now(), Number.isFinite(previous) ? previous + 1 : 0)).toISOString();
 }
@@ -207,11 +207,12 @@ export class RecordCollectionEngine {
     if (rows.some((row) => row.id && this.records.some(({ id }) => id === row.id))) throw new Error("Duplicate record ID.");
     validateUniqueFieldValues(this.collection, inserted, this.records);
     this.checkRoutes(inserted);
-    if (this.collection.id === "articles") {
+    // A record inserted as published is live at once, as in the Supabase store.
+    if (hasPublishWorkflow(this.collection)) {
       for (const record of inserted) {
         if (record.publishStatus !== "published") continue;
         record.liveValues = { ...record.values };
-        this.publicationTimes.set(record.id, now);
+        if (this.collection.id === "articles") this.publicationTimes.set(record.id, now);
       }
     }
     this.records.unshift(...inserted);

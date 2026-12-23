@@ -1,23 +1,62 @@
-# Adding a hosted payment adapter
+# Payment providers
 
-Stripe is the shipping adapter. An EFT adapter in the [checkout tests](../src/services/finance/checkout.test.ts) exercises another payment method with a local transport. PayFast and Peach Payments still require their own implementations and sandbox acceptance.
+A provider's adapter is code in the website that uses it. Stripe comes with the SDK. An agent can write another adapter in a website. Nothing changes in the API or in Source.
 
-## What a website controls
+The website's `docs/payments.md` explains how to choose a provider, set its keys and write an adapter. This page explains what the API relies on, and what we know about PayFast and Peach Payments.
 
-- Choose an installed adapter with the site's `PAYMENT_PROVIDER`. Optionally narrow and order its methods with `PAYMENT_METHODS`, for example `card` on Stripe. The API rejects unknown or duplicate methods.
-- Build custom payment controls from `client.commerce.quote(input)`. Use the returned `payment.methods` in order. The optional `payment.provider` is a public identifier for presentation. On a failed quote, stop and offer a retry.
-- Send the selected `paymentMethod` with `client.commerce.startCheckout(order, { idempotencyKey })`. Keep one UUID v4 for retries of that exact request, site and account. Store the attempt ID and key through the redirect. Use `client.commerce.getCheckoutStatus(attemptId, { idempotencyKey })` on return. Let the API confirm settlement.
-- The existing contract covers single-cart payments with an HTTPS redirect and two-decimal currencies. A flow requiring a browser form POST, embedded client secret, subscription or invoice needs a corresponding typed action and lifecycle before use. Keep provider credentials and settlement decisions on the server.
+## What the API relies on
 
-## What the API controls
+The messages are defined in [website-payments.ts](../src/contracts/commerce/website-payments.ts). The API gives the website 3 seconds to describe itself, 15 to start a payment, 10 to look one up and 25 to search for one.
 
-1. Implement [HostedPaymentProvider](../src/services/finance/provider.ts) with a stable ID, actual credential mode, supported methods, valid amounts and references, and an opaque credential fingerprint. Register a factory in [registry.ts](../src/services/finance/registry.ts) and list its credential keys for retirement checks. Read credentials from the site-scoped factory callback. Advertise only methods the provider account supports.
-2. Start from the immutable reservation facts. Use the attempt ID as the provider idempotency key, include the site and attempt in verifiable metadata, and validate any returned redirect against approved HTTPS origins. This engine uses a ten-minute creation retry window, a 45-minute checkout lifetime and a one-hour discovery delay. A different lifecycle requires explicit handling in the engine and recovery process.
-3. Route authenticated callbacks to a fixed adapter ID, preserving the provider's original payload. Verify the signature, account, environment, timestamps and canonical provider facts before returning a session. A delayed transfer remains pending until verification. Return null from `findSession` only after definitive evidence of absence. Throw on ambiguous results so stock stays held.
-4. Test replay, cross-site responses, unknown references, lost provider responses, paid and expired callbacks, refunds if supported, and provider changes with an open reservation. Run the provider sandbox end to end before live use. Keep the original adapter, credentials, mode and callback available until all previous attempts settle. The API selects recovery using the stored provider and refuses to retry a reservation through a different adapter.
+| The adapter must | Otherwise |
+| --- | --- |
+| Return the same payment when `start` repeats an attempt ID | A shopper could pay twice. |
+| Close the payment page at `expiresAt`, 45 minutes after checkout | A shopper can pay after the stock was released. It becomes a [late payment](payment-recovery.md#late-payments). |
+| Report a payment's status, amount, currency and attempt ID from the provider in `retrieve` | The API refuses the payment, and the stock stays on hold. |
+| Report a payment that ended unpaid as `failed` or `expired` | The stock stays on hold until an administrator closes the payment. |
+| Return `null` from `find` only when the provider has proved that no payment exists, and throw when unsure | Stock is released for a payment that someone may still make. |
+| Leave a refund out until it is final, and subscribe to the message that says so | The refund isn't recorded. |
 
-## Repeat the two-site checkout pilot
+The API checks what it can: the account, the attempt, the reference, the amount and the currency. It can't tell whether an adapter reports a wrong status, so test every outcome in the provider's sandbox: paid, declined, abandoned, a repeated start, a lost answer, a late message and a refund.
 
-After SDK contract generation, run `./node_modules/.bin/tsx --test src/commerce/hosted-sites.test.ts` in the SDK. The card and ZAR EFT website clients use identical quote, start and status operations against a local fixture. The fixture drops a response, delays notification, replays an event, expires a checkout and changes the selected provider. Neither return URL controls settlement.
+One payment per cart, on the provider's own HTTPS page, in a currency with two decimals. Embedded forms, subscriptions and invoices need changes to the contract first.
 
-Pair it with `./node_modules/.bin/tsx --test src/services/finance/checkout.test.ts src/services/finance/stripe.test.ts` in the API. These exercise the real payment engine and the signed Stripe adapter using local transports. The EFT fixture is illustrative. Only an installed and verified adapter can serve a live site.
+## PayFast and Peach Payments
+
+Neither has an adapter. We reviewed their official documentation on 22 December 2026, without a test account.
+
+The API now keeps a payment that arrives late, and an administrator can close one that never ends. That makes a provider without a closing time possible, but every late payment is work for a person: refund it or agree on something with the shopper. It doesn't replace a lookup. Without one, the API can't learn that a payment was made or that none exists.
+
+### PayFast
+
+PayFast documents how to sign its form and its notifications.
+
+| Finding | What it means now |
+| --- | --- |
+| The browser posts a signed form to start a payment. There is no session on the server. | `start` must return an address, so the website needs a page of its own that posts the form. |
+| No closing time is documented. A shopper could pay after the stock was released. | The payment is kept as a late payment. Someone has to refund it or arrange it with the shopper. |
+| For a one-time payment only `COMPLETE` is documented. Failed and abandoned payments send nothing. | Nothing ends an abandoned payment. Its stock stays on hold until an administrator closes it. |
+| The transaction query needs PayFast's own payment ID, which doesn't exist until someone pays. | `start` has no reference to return, and `retrieve` can't look up an open payment. |
+| The transaction history lists merchant IDs. Its sandbox use, and how soon a payment appears, are not documented. | `find` can't prove that there is no payment. It must throw. |
+
+Late payments solve the second row only. Don't take PayFast live until it can be asked about an unpaid payment, or until the shop accepts closing abandoned payments by hand.
+
+Sources: [custom integration](https://developers.payfast.co.za/docs), [API reference](https://developers.payfast.co.za/api).
+
+### Peach Payments
+
+Checkout V2 creates a session on the server and signs its webhooks, which suits the API better.
+
+| Finding | What it means now |
+| --- | --- |
+| `merchantTransactionId` holds 16 characters. An attempt ID has 36. | The adapter needs another field that both the status and the webhook return. We haven't confirmed one. |
+| The status lookup needs the `checkoutId`. A session whose creation answer was lost can't be found. | `find` must throw. An administrator closes the payment. |
+| No closing time and no way to cancel are documented for V2. | A payment can arrive late. It is kept for a person to handle. |
+| The status page doesn't define expired or declined results, and the webhook page lists `000.000.000` as pending while other pages don't. | The adapter can't tell reliably which payments ended. Get the list of codes from Peach in writing. |
+| Peach recommends Peach Orchestration's Hosted Checkout for new integrations. | Review that product before writing an adapter for V2. |
+
+Sources: [Hosted Checkout V2](https://developer.peachpayments.com/docs/v2-checkout-hosted), [create a checkout](https://developer.peachpayments.com/reference/post_v2-checkout), [checkout status](https://developer.peachpayments.com/reference/get_v2-checkout-checkoutid-status), [webhooks](https://developer.peachpayments.com/docs/checkout-webhooks).
+
+### Next step
+
+Ask each provider in writing how long a payment page stays open, whether it can be paid late, and how to look up a payment by our reference. Ask for a sandbox account too.

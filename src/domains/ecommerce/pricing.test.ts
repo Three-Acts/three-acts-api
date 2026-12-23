@@ -122,6 +122,13 @@ describe("shippingFor", () => {
     );
   });
 
+  it("never becomes free by amount without a threshold, but a free delivery discount still applies", () => {
+    const shipping = { ...shopConfig.shipping, domestic: 80, freeOverInclVat: null };
+    const order = { shippingMethod: "domestic" as const, discountedMerchandiseInclVat: 1_000_000 };
+    assert.equal(shippingFor({ ...order, freeShippingDiscount: false }, shipping), 80);
+    assert.equal(shippingFor({ ...order, freeShippingDiscount: true }, shipping), 0);
+  });
+
   it("is free even for a $1 cart, because the domestic/international rates are themselves $0", () => {
     assert.equal(shippingFor({ shippingMethod: "domestic", discountedMerchandiseInclVat: 1, freeShippingDiscount: false }), 0);
     assert.equal(shippingFor({ shippingMethod: "international", discountedMerchandiseInclVat: 1, freeShippingDiscount: false }), 0);

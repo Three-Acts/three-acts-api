@@ -10,11 +10,12 @@ export function supportsVersions(collection: CmsCollection): boolean {
 
 // These fields are writable in some contexts but replaying them alongside a
 // description, price or redirect would rewind business operations or routing.
+export const redirectCounters = ["hits", "lastHitAt"];
 const protectedFields: Record<string, readonly string[]> = {
   products: ["inventory", "availability"],
   "discount-codes": ["timesUsed"],
   "page-settings": ["pagePath"],
-  "redirect-rules": ["hits", "lastHitAt"]
+  "redirect-rules": redirectCounters
 };
 
 /** Reapply the current registry on reads so retired fields cannot be restored. */

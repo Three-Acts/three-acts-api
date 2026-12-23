@@ -10,7 +10,6 @@ Use matching candidate checkouts for all four repositories. Install SDK and API 
 cd three-acts-api
 npm run test:integration
 THREE_ACTS_BROWSER=1 npm run test:integration
-THREE_ACTS_VERCEL_BRIDGE=1 node --import tsx --test integration/stripe-contract.test.mjs
 bash integration/postgres.sh
 ```
 
@@ -27,7 +26,6 @@ The browser command uses the Chrome installation and the Playwright dependency f
 - Source publishing through its REST backend, a scoped deployment hook and polling against a loopback Vercel-compatible fixture.
 - Scoped forms, account registration and update, protected orders, API-priced quotes, checkout with mock payments and stock updates. An opted-in project shares authenticated customer and order records across its assigned websites. Website bearer scopes and unlinked websites remain separate.
 - API-selected marketing, account-only and transactional builds. Chrome exercises account and checkout interactions against the built HTML and live local API. The generated marketing HTML and sitemap remain available after the API stops.
-- Signed Stripe webhook routing, raw request bodies and checkout status through the API entry point. The Vercel bridge command repeats this through the installed Vercel Node helper.
 - Disposable PostgreSQL grants, migration order, site schema generation, draft and live snapshots, Finance reservations, idempotent settlement and order protection.
 
 Fixtures use loopback ports and disposable data. Provider responses and mock payments verify application contracts. Hosted deployment and live-provider acceptance use separate verification.

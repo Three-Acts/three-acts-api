@@ -222,6 +222,8 @@ describe("toSiteSettings", () => {
     assert.equal(restricted.hideLlmsTxt, true);
     const legacy = toSiteSettings({ ...record, values: { allowIndexing: true } });
     assert.equal(legacy.hideLlmsTxt, false);
+    assert.equal(legacy.allowStagingIndexing, false);
+    assert.equal(toSiteSettings(withValues(record, { allowStagingIndexing: true })).allowStagingIndexing, true);
   });
 
   it("returns an empty schemaMarkup array on blank or invalid JSON", () => {
@@ -239,6 +241,10 @@ describe("toPageSettings", () => {
     assert.equal(page.pagePath, record.values.pagePath);
     assert.equal(page.metaTitle, record.values.metaTitle);
     assert.ok(Array.isArray(page.schemaMarkup));
+    assert.equal(toPageSettings(withValues(record, { noindex: true }))!.noindex, true);
+    const older = { ...record.values };
+    delete older.noindex;
+    assert.equal(toPageSettings({ ...record, values: older })!.noindex, false);
   });
 });
 

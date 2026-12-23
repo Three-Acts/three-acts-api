@@ -1,4 +1,5 @@
 import { ApiError } from "./http.js";
+import { currentSite } from "./workspaces.js";
 
 export type EmailMessage = {
   to: string;
@@ -23,16 +24,34 @@ export const escapeHtml = (value: string) =>
  * `EMAIL_FROM`). Returns `unconfigured` when no provider is set, so each
  * caller decides what that means (the agency hands over a link; site account
  * emails are simply not sent). A provider that is set but broken throws.
+ *
+ * This is the agency's own sender, for invitations and editor accounts. Email
+ * from a client's site goes through `sendSiteEmail`.
  */
-export async function sendEmail(message: EmailMessage, timeoutMs = 10_000): Promise<"email" | "unconfigured"> {
+export async function sendEmail(
+  message: EmailMessage, timeoutMs = 10_000, from = process.env.EMAIL_FROM?.trim()
+): Promise<"email" | "unconfigured"> {
   const provider = process.env.EMAIL_PROVIDER?.trim().toLowerCase();
   if (!provider) return "unconfigured";
   if (provider !== "resend") throw new ApiError(503, "email_unconfigured", `EMAIL_PROVIDER "${provider}" isn't supported. Use resend.`);
 
   const apiKey = process.env.RESEND_API_KEY?.trim();
-  const from = process.env.EMAIL_FROM?.trim();
   if (!apiKey || !from) throw new ApiError(503, "email_unconfigured", "Set RESEND_API_KEY and EMAIL_FROM to send email.");
+  return deliver(message, { apiKey, from }, timeoutMs);
+}
 
+/** Whether `sendSiteEmail` would try to send. */
+export function siteEmailConfigured(): boolean {
+  return Boolean(process.env.EMAIL_PROVIDER?.trim());
+}
+
+/** Sends on behalf of the current site through the agency's account, under the sender saved for the site when there is one. */
+export async function sendSiteEmail(message: EmailMessage, timeoutMs = 10_000): Promise<"email" | "unconfigured"> {
+  const sender = currentSite()?.config?.email;
+  return sendEmail(sender ? { ...message, replyTo: message.replyTo ?? sender.replyTo } : message, timeoutMs, sender?.from);
+}
+
+async function deliver(message: EmailMessage, { apiKey, from }: { apiKey: string; from: string }, timeoutMs: number): Promise<"email"> {
   let response: Response;
   try {
     response = await fetch("https://api.resend.com/emails", {

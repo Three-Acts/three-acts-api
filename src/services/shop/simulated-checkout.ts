@@ -7,7 +7,7 @@ import { createSystemRecord, getRecord } from "../cms/service.js";
 import { ApiError } from "../http.js";
 import { getServiceClient } from "../supabase.js";
 import { siteKey } from "../workspaces.js";
-import { cartChanged, commitLocalSimulation, keyConflict, localReceipt, nextLocalOrderNumber, serializeSimulation, type Simulation } from "./simulated-store.js";
+import { cartChanged, commitLocalSimulation, hasOrderDatabase, keyConflict, localReceipt, nextLocalOrderNumber, serializeSimulation, type Simulation } from "./simulated-store.js";
 
 type Values = Record<string, CmsRecordValue>;
 type Plan = {
@@ -124,7 +124,7 @@ export async function simulatedCheckout(
   const principal = user?.scope === "shop" ? [user.id, user.customerId] : "guest";
   const requestHash = createHmac("sha256", key).update(JSON.stringify([scope, principal, request])).digest("hex");
   const store = getDataStore();
-  if (store.name === "supabase") {
+  if (hasOrderDatabase(store)) {
     const plan = () => prepare(`${shopConfig.orderNumberPrefix}-${randomUUID()}`);
     return response(await databaseCheckout(scope, keyHash, requestHash, plan), request);
   }

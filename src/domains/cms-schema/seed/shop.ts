@@ -690,7 +690,7 @@ const integrationDefs: ProductDef[] = [
     price: 79,
     short: "An example of a hosted payment integration using Stripe.",
     description:
-      "The API includes a Stripe adapter for `HostedPaymentProvider` sessions. The site selects and configures its adapter separately. Checkout shows the methods available for each order.",
+      "The SDK includes a Stripe adapter. Each website chooses and configures its own payment provider. Checkout shows the methods available for each order.",
     tags: "stripe,payments",
     popularity: 3,
     createdDaysAgo: 300,
@@ -704,7 +704,7 @@ const integrationDefs: ProductDef[] = [
     price: 69,
     short: "A PayFast concept for developers. Hosted checkout would require a new adapter and sandbox testing.",
     description:
-      "This sample illustrates the local `PaymentProvider.charge` interface. Hosted checkout uses `HostedPaymentProvider` sessions, redirects and verified callbacks.\n\nPayFast still needs an implementation and sandbox acceptance. See `docs/payment-adapters.md` in the API. This listing does not enable PayFast at checkout.",
+      "This sample illustrates the local `PaymentProvider.charge` interface. Hosted checkout uses the adapter in the website, redirects and verified callbacks.\n\nPayFast still needs an adapter and sandbox acceptance. See `docs/payment-adapters.md` in the API. This listing does not enable PayFast at checkout.",
     images: 1,
     tags: "payfast,payments",
     popularity: 1,

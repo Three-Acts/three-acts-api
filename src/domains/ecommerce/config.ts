@@ -58,6 +58,7 @@ export type ShopPricing = {
     domestic: number;
     international: number;
     collection: number;
-    freeOverInclVat: number;
+    /** Null never makes delivery free by amount. */
+    freeOverInclVat: number | null;
   };
 };
