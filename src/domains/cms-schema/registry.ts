@@ -477,7 +477,7 @@ export const collectionRegistry: CmsCollection[] = [
           { label: "Free shipping", value: "free_shipping" }
         ]
       },
-      { key: "amount", label: "Amount", type: "number", helpText: "Percent off for percentage codes, currency amount for fixed codes, 0 for free shipping." },
+      { key: "amount", label: "Amount", type: "number", helpText: "Percent off for percentage codes, 0 for free shipping. A fixed amount comes off the subtotal before VAT." },
       { key: "minimumSubtotal", label: "Minimum subtotal", type: "number", helpText: "Cart subtotal required before the code applies. 0 for none." },
       { key: "usageLimit", label: "Usage limit", type: "number", helpText: "Total redemptions allowed. 0 for unlimited." },
       { key: "timesUsed", label: "Times used", type: "number" },
