@@ -54,3 +54,14 @@ test("only a rejected catalogue, edition, stock or discount reservation is safe 
     await assert.rejects(reserve(), { code: "payment_conflict" });
   }
 });
+
+test("a shopper at the unfinished payment limit is told what to do", async (t) => {
+  const original = process.env;
+  process.env = { SUPABASE_URL: "https://database.example.test", SUPABASE_SERVICE_ROLE_KEY: "fixture" };
+  t.after(() => { process.env = original; });
+  t.mock.method(globalThis, "fetch", async () => Response.json({ code: "PT429", message: "limit" }, { status: 429 }));
+  await assert.rejects(paymentStore().reserve({} as NewAttempt), {
+    status: 429, code: "checkout_attempt_limit",
+    message: "You have three unfinished payments. Finish one of them, or try again in an hour."
+  });
+});
