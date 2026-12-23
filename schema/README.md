@@ -122,7 +122,7 @@ if the API's service role cannot see the new table.
 
 For an existing extension, review an explicit migration before adding,
 renaming or removing database columns. Include saved snapshots when fields
-are renamed or removed, including at file-backed sites. The generator uses
+are renamed or removed, or change between one value and a list, including at file-backed sites. The generator uses
 `create table if not exists` and recreates the publish functions from the
 descriptor. It cannot infer storage changes inside an existing table.
 Unset the environment variable to remove the collection from the API.

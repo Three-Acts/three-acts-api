@@ -247,6 +247,16 @@ function isUnreadableMedia(type: "image" | "image-gallery" | "video" | "file", r
   return items.some((item) => Array.isArray(item) || (typeof item !== "string" && (typeof item !== "object" || !parse(item))));
 }
 
+/** What `read` finds in a list or group, or a refusal that names the field. */
+function named<T>(field: CmsField, read: () => T, message?: string): T {
+  try {
+    return read();
+  } catch (error) {
+    if (!isCmsError(error)) throw error;
+    throw validationError(field, message ?? `${field.label}: ${error.message}`);
+  }
+}
+
 /**
  * Validates and normalizes a single field's incoming value: select values
  * must be one of the configured options, numbers/booleans must coerce
@@ -268,9 +278,9 @@ export function validateFieldValue(
     throw validationError(field, `${field.label} must be text.`);
   }
   if (field.cardinality === "multiple") {
-    const items = parseMultipleValue(raw);
+    const items = named(field, () => parseMultipleValue(raw), `${field.label} must be a list, such as ["${field.type === "reference" ? "an item’s ID" : "one"}"].`);
     if (enforceRequired && ((field.required && !items.length) || (field.minItems !== undefined && items.length < field.minItems) || (field.maxItems !== undefined && items.length > field.maxItems))) throw validationError(field, `${field.label} has an invalid item count.`);
-    const ids = field.type === "object" ? items.map(item => parseObjectValue(item)?.id) : [];
+    const ids = field.type === "object" ? named(field, () => items.map(item => parseObjectValue(item)?.id)) : [];
     if (ids.some(id => !id) || new Set(ids).size !== ids.length) throw validationError(field, `${field.label} has duplicate item identities.`);
     const single = { ...field, cardinality: "single" as const, required: field.itemRequired } as CmsField;
     const normalized = items.map((item, index) => {
@@ -285,7 +295,7 @@ export function validateFieldValue(
     return JSON.stringify(normalized);
   }
   if (field.type === "object") {
-    const item = parseObjectValue(raw);
+    const item = named(field, () => parseObjectValue(raw));
     if (!item) { if (enforceRequired && field.required) throw validationError(field, `${field.label} is required.`); return ""; }
     const values: Record<string, CmsRecordValue> = {};
     for (const child of field.fields) {

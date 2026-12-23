@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assertTypedDeleteAllowed, newReferences, typedReferenceDetails, validateReferences } from "./references.js";
 import type { CmsCollection, CmsField, CmsRecord } from "./types.js";
-import { requireLoadableImages } from "./validation.js";
+import { requireLoadableImages, validateFieldValue } from "./validation.js";
 
 const course = (key: string, cardinality: "single" | "multiple" = "single") =>
   ({ key, label: key, type: "reference", collectionId: "courses", cardinality }) as CmsField;
@@ -47,5 +47,22 @@ test("a live copy in an old shape still counts as a use, and blocks no other del
     assert.deepEqual([use.targetId, use.live, use.working, others.length], [used, true, false, 0], live);
     await assertTypedDeleteAllowed([lessons], "courses", unused, () => [record]);
     await assert.rejects(assertTypedDeleteAllowed([lessons], "courses", used, () => [record]), /Used by “Lesson” in/);
+  }
+});
+
+test("a value that isn't a list or a group is refused by field", () => {
+  const group = (cardinality: "single" | "multiple") => ({ key: "block", label: "Block", type: "object", cardinality, fields: [course("course")] }) as CmsField;
+  const cases: Array<[CmsField, string, RegExp]> = [
+    [course("Related", "multiple"), crypto.randomUUID(), /^Related must be a list, such as \["an item’s ID"\]\.$/],
+    [course("Related", "multiple"), "{}", /^Related must be a list/],
+    [group("multiple"), JSON.stringify(["x"]), /^Block: /],
+    [group("single"), "x", /^Block: /]
+  ];
+  for (const [field, raw, message] of cases) {
+    assert.throws(() => validateFieldValue(field, raw, false), (error: { message: string; details?: unknown }) => {
+      assert.match(error.message, message);
+      assert.deepEqual(error.details, { field: field.key });
+      return true;
+    });
   }
 });

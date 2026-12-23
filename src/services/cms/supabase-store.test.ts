@@ -258,3 +258,13 @@ test("an ID that no record can have reads as not found, not as a server error", 
   await assert.rejects(store("42P01").getRecord(collection, "Alpha"), { code: "42P01" });
   await assert.rejects(store("42P01").deleteRecord(collection, "Alpha"), { code: "42P01" });
 });
+
+test("a delete the database can't check says what to publish first", async () => {
+  const store = new SupabaseDataStore(() => createClient("https://cms-provider.invalid", "local-test-key", {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: async (_, init) => init?.method === "DELETE"
+      ? new Response(JSON.stringify({ code: "22P02", message: "invalid input syntax for type json", details: null, hint: null }), { status: 400, headers: { "content-type": "application/json" } })
+      : new Response(JSON.stringify({ id: "a", publish_status: "draft", created_at: timestamp, updated_at: timestamp }), { headers: { "content-type": "application/json" } }) }
+  }));
+  await assert.rejects(store.deleteRecord(collection, "a"), { code: "conflict", message: /Publish the items that use that field again, then delete this one/ });
+});

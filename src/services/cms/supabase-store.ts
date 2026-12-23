@@ -439,7 +439,11 @@ export class SupabaseDataStore implements CmsDataStore {
     if (expectedModifiedAt !== undefined) deletion = deletion.eq(sys.modifiedAt, expectedModifiedAt);
     const { data, error } = await deletion.select(sys.id);
     if (error?.code === "PT409") throw new CmsError("conflict", error.message);
-    if (error?.code === "22P02" && !(await this.getRecord(collection, recordId))) return false;
+    if (error?.code === "22P02") {
+      if (!(await this.getRecord(collection, recordId))) return false;
+      // The database's own reference check can't read a live copy from before its field became a list.
+      throw new CmsError("conflict", "An item that can link here was published before its link field became a list. Publish the items that use that field again, then delete this one.");
+    }
     if (error) throw error;
     if (expectedModifiedAt !== undefined && !data?.length && await this.getRecord(collection, recordId)) {
       throw new CmsError("conflict", "This record changed while it was being checked. Reload and try again.");

@@ -264,7 +264,7 @@ export function diffSnapshots(previous: SchemaSnapshot, next: SchemaSnapshot): S
       if (!prevDef || !nextDef) continue; // unreachable, satisfies strict narrowing
 
       if (prevDef.cardinality !== nextDef.cardinality) {
-        statements.push(`-- WARNING: cardinality changed for "${tableName}"."${column}"; review existing values before applying.`);
+        statements.push(`-- WARNING: cardinality changed for "${tableName}"."${column}"; convert the existing values and the published copies in published_data before applying (docs/cms/composable-fields.md).`);
       }
 
       if (prevDef.type !== nextDef.type) {
