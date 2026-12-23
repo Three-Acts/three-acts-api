@@ -26,11 +26,12 @@ type Outcome =
   | { status: "deploying"; deployment: Build }
   | { status: "published" };
 
-/** The items and fields that stopped a publication, so the owner knows what to fix. */
+/** What stopped a publication, so the owner knows what to fix. */
 function refusedItems(error: unknown): string | undefined {
   if (!isCmsError(error) || error.code !== "validation") return;
   const records = (error.details as { records?: { title: string; message: string }[] } | undefined)?.records;
-  if (!records?.length) return;
+  // A check on the release as a whole names no records; its message does.
+  if (!records?.length) return `${error.message.replace(/\.$/, "")}. Fix this and schedule again.`;
   const named = records.slice(0, 3).map(({ title, message }) => `${title}: ${message.replace(/\.$/, "")}`).join("; ");
   const more = records.length > 3 ? `; and ${records.length - 3} more` : "";
   const one = records.length === 1;

@@ -9,7 +9,7 @@ import type { AgencyDocument } from "../../domains/agency/index.js";
 import { SAMPLE_PEOPLE, sampleAgency } from "../../domains/agency/sample.js";
 import { setAgencyStoreForTests } from "../agency/service.js";
 import { MemoryAgencyStore } from "../agency/store.js";
-import type { CmsRecord, ReviewedRecord } from "../../domains/cms-schema/index.js";
+import { CmsError, type CmsRecord, type ReviewedRecord } from "../../domains/cms-schema/index.js";
 import { issueSession } from "../auth/sessions.js";
 import { MemoryDataStore } from "../cms/memory-store.js";
 import { setDataStoreForTests } from "../cms/resolve-store.js";
@@ -128,6 +128,7 @@ for (const directory of ["configured", "agency"] as const) test(`the worker uses
     [prefix + "LOCAL_STAGING_ORIGIN"]: provider
   };
   const store = new MemoryDataStore(() => ({ [collectionId]: [
+    record("clash", "draft"),
     ...["cancel", "revoked", "stale", "moved", "stage", "story", "unconfirmed"].map(id => record(id, "draft")),
     record("other", "queued_to_publish")
   ], authors: [{ ...record("unloadable", "queued_to_publish"), values: { name: "Sam Writer", slug: "sam", bio: "Writes.", avatar: "images/sam.jpg" } }] }));
@@ -273,4 +274,13 @@ for (const directory of ["configured", "agency"] as const) test(`the worker uses
   await tick();
   assert.equal(unloadable.status, "failed");
   assert.equal(unloadable.message, "1 item can't be published. Sam Writer: Avatar needs an uploaded image or an address starting with https:// or /. Fix this and schedule again.");
+
+  // A check on the release as a whole names no records, and still says what is wrong.
+  const clash = { ...unloadable, id: randomUUID(), status: "scheduled", message: undefined,
+    reviewed: [{ collectionId, id: "clash", modifiedAt }] };
+  jobs.push(clash);
+  store.publishSelected = async () => { throw new CmsError("validation", "Slug must be unique. “story” is already in use."); };
+  await tick();
+  assert.equal(clash.status, "failed");
+  assert.equal(clash.message, "Slug must be unique. “story” is already in use. Fix this and schedule again.");
 });
