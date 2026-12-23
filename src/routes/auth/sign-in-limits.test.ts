@@ -247,3 +247,21 @@ test("only quotes that carry a discount code are limited, and the refusal says w
   assert.equal(await answered(320, async () => (await quote("203.0.113.5")).status), 320);
   assert.equal((await post("/api/shop/discounts/validate", { code: "" }, "203.0.113.5", siteHeaders)).status, 400);
 });
+
+test("checkout can't be used to guess codes after quotes are refused", async (t) => {
+  const { post, siteHeaders } = await hosted(t);
+  const order = (ip: string, discountCode?: string) => post("/api/shop/checkout", {
+    lines: [{ slug: "missing", quantity: 1 }], customer: { name: "Sam", email: "sam@example.test" },
+    shipping: { name: "Sam", address: "1 Main Road", city: "Cape Town", postalCode: "8001", country: "ZA", method: "domestic" },
+    paymentMethod: "card", discountCode
+  }, ip, siteHeaders);
+  const open = await order("203.0.113.5", "GUESS");
+  assert.notEqual(open.status, 429);
+  await answered(320, async () => (await post("/api/shop/quote", { discountCode: "GUESS" }, "203.0.113.5", siteHeaders)).status);
+  const refused = await order("203.0.113.5", "GUESS");
+  assert.equal(refused.status, 429);
+  assert.match(refused.body.error.message, /Remove the discount code/);
+  // Without the code, or from elsewhere, checkout answers as it did before.
+  assert.equal((await order("203.0.113.5")).status, open.status);
+  assert.equal((await order("198.51.100.7", "GUESS")).status, open.status);
+});

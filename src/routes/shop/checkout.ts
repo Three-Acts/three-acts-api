@@ -1,6 +1,7 @@
 import { activeShopUser } from "../../services/auth/sessions.js";
 import { hostedCheckout, websitePaymentsSelected } from "../../services/finance/checkout.js";
 import { ApiError, json, readJsonBody, withApi } from "../../services/http.js";
+import { limitDiscountGuesses } from "../../services/request-limit.js";
 import { checkout, prepareHostedCheckout, validateCheckout } from "../../services/shop/checkout.js";
 import { requireShopWriteOwner } from "../../services/shop/project-shop.js";
 
@@ -18,6 +19,7 @@ export default withApi(["POST"], async (request, response) => {
     throw new ApiError(401, "unauthorized", "Sign in again to continue the checkout.");
   }
 
+  await limitDiscountGuesses(request, input.discountCode);
   if (hosted) {
     const result = await hostedCheckout().start(input, user, idempotencyKey,
       (id) => prepareHostedCheckout(input, user, id));
