@@ -11,7 +11,8 @@ const domain = { ...site, name: z.string().max(253).regex(/^(?:[a-z0-9](?:[a-z0-
 
 export function publishing({ request, read, change }) {
   read("get_publishing", "Inspect domains, verification, destinations and publishing readiness.", site, a => request(a, cms + "/publishing"));
-  read("review_queue", "Read the queue. reviewed always lists every queued item: pass it unchanged to publish_site after inspecting the values. " +
+  read("review_queue", "Read the queue. The first page (offset 0) has reviewed, which lists every queued item. " +
+    "After inspecting all pages, pass that list unchanged to publish_site, which refuses it if anything changed since. " +
     "items are paged (limit, offset, nextOffset), and long values appear as previews under shortenedValues; " +
     "read get_item or set includeValues for the stored text.",
     { ...site, collectionId: id.optional(), limit: page.limit, offset: page.offset, includeValues: z.boolean().optional() }, async a => {
@@ -25,7 +26,8 @@ export function publishing({ request, read, change }) {
       const offset = a.offset ?? 0, end = offset + (a.limit ?? 50);
       // The identities come first, so a client that cuts off a long answer keeps them.
       return { total: items.length, collections,
-        reviewed: items.map(({ collectionId, id, modifiedAt }) => ({ collectionId, id, modifiedAt })),
+        // Only the first page: a later read could approve a version that was on no page.
+        ...(!offset && { reviewed: items.map(({ collectionId, id, modifiedAt }) => ({ collectionId, id, modifiedAt })) }),
         offset, nextOffset: end < items.length ? end : null,
         items: items.slice(offset, end).map(item => a.includeValues ? item : brief(item)) };
     });

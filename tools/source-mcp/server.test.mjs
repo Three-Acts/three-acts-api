@@ -319,6 +319,15 @@ test("publish tools answer briefly and never pass a shortened value off as the r
   assert.equal(full.nextOffset, 2);
   assert.equal(full.reviewed.length, 30);
 
+  // Another editor changes an item from page 1 between the reads. A later page
+  // must not hand out a list that approves the version nobody inspected.
+  records[0].modifiedAt = "changed";
+  const later = await ok("review_queue", { limit: 2, offset: 2 });
+  assert.ok(!("reviewed" in later), "page 2 returned a reviewed list");
+  assert.equal(later.total, 30);
+  assert.equal(queue.reviewed[0].modifiedAt, "m0");
+  records[0].modifiedAt = "m0";
+
   const list = await ok("list_items", { collectionId: "articles" });
   assert.equal(calls.at(-1).query.limit, "10");
   assert.ok(list.text.length < 10000, "list_items was " + list.text.length);
