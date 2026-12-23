@@ -63,6 +63,19 @@ A payment page stays open for 45 minutes. The API can repeat a lost start for te
 
 Set up the usual traffic limits for public checkout before you accept live payments.
 
+### Unpaid checkouts hold stock
+
+Stock is reserved when a checkout starts, before anyone pays. The limit of three open payments goes by the email address a guest types, so someone who makes up addresses can reserve every unit of a product without paying. Traffic limits don't prevent this, because a few requests are enough.
+
+A hold ends by itself when the payment page closes after 45 minutes and the provider's message or the [payment check](payment-recovery.md#schedule-the-check) reports it. A checkout that never got a payment page is released by the check after an hour. Without the check it stays held.
+
+A workspace administrator can release a hold sooner:
+
+- Source offers **Close as unpaid** under **Ecommerce → Orders** once a payment has been open for two hours.
+- Before that, send `POST /api/finance/resolve` with `{ "attemptId": "…", "action": "close_unpaid" }` for each one. `GET /api/finance/recovery` lists them, 25 at a time. See [close a payment as unpaid](payment-recovery.md#close-a-payment-as-unpaid).
+
+Closing doesn't stop the same person from starting again.
+
 ### When checkout is refused
 
 | Code | Meaning |
