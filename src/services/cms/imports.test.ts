@@ -9,7 +9,7 @@ import { MemoryBlobStore, MemoryDataStore } from "./memory-store.js";
 import { setBlobStoreForTests, setDataStoreForTests } from "./resolve-store.js";
 import { Readable } from "node:stream";
 import { getDataStore } from "./resolve-store.js";
-import { findRecords, getRecord, importRecords, importUpdates, isPrivateAddress, isPrivateImageHost, saveRecord, setImageRequesterForTests, type ImageResponse } from "./service.js";
+import { findRecords, getRecord, importRecords, importUpdates, getCollectionOrThrow, isPrivateAddress, isPrivateImageHost, publishQueued, saveRecord, setImageRequesterForTests, setPublishStatus, type ImageResponse } from "./service.js";
 
 const ENV_KEYS = ["AUTH_SECRET", "CMS_AUTH_MODE"] as const;
 
@@ -264,4 +264,32 @@ test("private hosts and addresses are recognised", () => {
   for (const address of ["93.184.216.34", "2606:4700:4700::1111", "172.32.0.1"]) {
     assert.equal(isPrivateAddress(address), false, address);
   }
+});
+
+test("a canonical URL follows Source's rule, and a stored bad one blocks nothing else", async (t) => {
+  setup(t);
+  const [about, home] = await Promise.all(["/about", "/"].map(async (path) =>
+    (await findRecords("page-settings", (record) => record.values.pagePath === path))[0]));
+  const save = async (values: CmsRecord["values"]) => {
+    const current = await getRecord("page-settings", about.id);
+    return saveRecord("page-settings", about.id, { ...current, values: { ...current.values, ...values }, publishStatus: "draft" }, current.modifiedAt);
+  };
+  for (const bad of ["javascript:alert(1)", "about", "www.example.com/about", "data:text/html,x", "https://", "https://a b", " https://example.com/"]) {
+    await assert.rejects(save({ canonicalUrl: bad }), isValidation(/^Canonical URL needs a full address \(https:\/\/…\) or a path starting with “\/”\.$/), bad);
+  }
+  await assert.rejects(save({ canonicalUrl: "/a b" }), isValidation(/^Canonical URL can’t contain spaces\.$/));
+  await assert.rejects(importUpdates("page-settings", "pagePath", [{ pagePath: "/about", canonicalUrl: "about" }]), isValidation(/Canonical URL/));
+  for (const good of ["", "/about", "https://example.com/about", "HTTP://example.com"]) {
+    assert.equal((await save({ canonicalUrl: good })).values.canonicalUrl, good);
+  }
+
+  // Saved before the rule existed.
+  const collection = getCollectionOrThrow("page-settings");
+  const stored = await getRecord("page-settings", about.id);
+  await getDataStore().updateRecord(collection, { ...stored, values: { ...stored.values, canonicalUrl: "about" } });
+  assert.equal((await save({ metaTitle: "Edited" })).values.canonicalUrl, "about");
+  await setPublishStatus("page-settings", [about.id, home.id], "queued_to_publish");
+  await publishQueued("page-settings");
+  assert.equal((await getRecord("page-settings", about.id)).liveValues?.canonicalUrl, "about");
+  await assert.rejects(save({ canonicalUrl: "still-bad" }), isValidation(/Canonical URL/));
 });

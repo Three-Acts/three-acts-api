@@ -26,6 +26,7 @@ import {
   referencingFields,
   referenceUses,
   requireLoadableImages,
+  validateCanonicalUrl,
   type ReferenceUse,
   validateStockAvailability,
   validateUniqueFieldValues,
@@ -211,6 +212,7 @@ async function buildRecordValues(
   if (enforceRequired && !allowReadOnlyInput && hasPublishWorkflow(collection)) {
     for (const field of collection.fields) issues.attempt(() => requireLoadableImages(field, values[field.key], liveValues?.[field.key]), undefined);
   }
+  if (!allowReadOnlyInput) issues.attempt(() => validateCanonicalUrl(collection, values, existingValues), undefined);
   issues.throwIfAny();
   await checkReferences(getDataStore(), collection, values);
   if (collection.id === MEDIA_LIBRARY && existingValues) trackAssetReplacement(existingValues, values);

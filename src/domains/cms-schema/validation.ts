@@ -122,6 +122,22 @@ export function requireLoadableImages(field: CmsField, value: CmsRecordValue, li
   }
 }
 
+/**
+ * The same rule as Source's page settings. The website drops a page from its
+ * sitemap when its canonical address is anything else. A value already stored
+ * stays saveable until it changes.
+ */
+export function validateCanonicalUrl(collection: CmsCollection, values: CmsRecord["values"], existingValues?: CmsRecord["values"]) {
+  const field = collection.id === "page-settings" ? collection.fields.find((item) => item.key === "canonicalUrl") : undefined;
+  const url = field ? String(values.canonicalUrl ?? "") : "";
+  if (!field || !url || url === existingValues?.canonicalUrl) return;
+  if (url.startsWith("/")) {
+    if (/\s/.test(url)) throw validationError(field, `${field.label} can’t contain spaces.`);
+  } else if (!/^https?:\/\/[^\s]+$/i.test(url)) {
+    throw validationError(field, `${field.label} needs a full address (https://…) or a path starting with “/”.`);
+  }
+}
+
 export function defaultValueForField(field: CmsField): CmsRecordValue {
   if (field.cardinality === "multiple") return "[]";
   if (field.type === "boolean") return false;
