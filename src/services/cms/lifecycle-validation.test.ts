@@ -238,3 +238,36 @@ test("a slug that cannot be one part of a web address is refused before it can g
     await setPublishStatus("authors", [fine.id], "queued_to_publish");
   }
 });
+
+test("values the database would refuse get a field message instead of an outage", async (t) => {
+  setDataStoreForTests(new MemoryDataStore());
+  t.after(() => setDataStoreForTests(undefined));
+  const author = (patch: Record<string, unknown>) => createRecord("authors", { name: "Ada", slug: "ada", bio: "Bio", ...patch } as Record<string, CmsRecordValue>);
+  const refused = (field: string, pattern: RegExp) => (error: unknown) => isValidation(error) && pattern.test((error as Error).message) && (error as CmsError & { details: { field: string } }).details.field === field;
+
+  await assert.rejects(author({ name: "a\u0000b" }), refused("name", /characters that can’t be saved/));
+  await assert.rejects(author({ bio: "a\ud800b" }), refused("bio", /characters that can’t be saved/));
+  await assert.rejects(author({ slug: "s".repeat(5000) }), refused("slug", /too long/));
+  await assert.rejects(createRecord("articles", { publishedAt: "+099999-01-01T00:00:00Z" }), refused("publishedAt", /valid date/));
+  await assert.rejects(createRecord("articles", { publishedAt: "0000-01-01T00:00:00Z" }), refused("publishedAt", /valid date/));
+  await author({ name: "Emoji 🎉", slug: "s".repeat(2000) });
+});
+
+test("writes that would be silently changed or invented are refused", async (t) => {
+  setDataStoreForTests(new MemoryDataStore());
+  t.after(() => setDataStoreForTests(undefined));
+  const date = (publishedAt: string) => createRecord("articles", { publishedAt });
+  for (const impossible of ["2026-02-30", "2026-04-31T10:00:00Z", "2/30/2026", "30 Feb 2026", "February 30, 2026", "1", "March 5"]) {
+    await assert.rejects(date(impossible), /valid date/, impossible);
+  }
+  for (const [given, stored] of [["2028-02-29", "2028-02-29"], ["3/5/2026", "2026-03-05"], ["5 March 2026", "2026-03-05"], ["2026", "2026-01-01"], ["2026-03-05T23:00:00-05:00", "2026-03-06"]]) {
+    assert.match(String((await date(given)).values.publishedAt), /^\d{4}-/, given);
+    if (/[TZ-]/.test(given)) assert.ok(String((await date(given)).values.publishedAt).startsWith(stored), given);
+  }
+  await assert.rejects(createRecord("articles", { title: { a: 1 } as unknown as string }), /Title must be text/);
+  await assert.rejects(createRecord("articles", { title: ["a"] as unknown as string }), /Title must be text/);
+  await assert.rejects(createRecord("products", { price: "0x10" }), /must be a number/);
+  for (const row of [null, "abc", 5, []]) {
+    await assert.rejects(importRecords("authors", [{ name: "Ok" }, row] as unknown as Array<Record<string, CmsRecordValue>>), /Import row 2: .*column/, JSON.stringify(row));
+  }
+});

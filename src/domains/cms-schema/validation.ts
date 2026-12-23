@@ -127,6 +127,40 @@ export function defaultValueForField(field: CmsField): CmsRecordValue {
   return "";
 }
 
+/** Postgres refuses a NUL and half of an emoji pair, which would look like an outage. */
+const UNSTORABLE_TEXT = /\0|\p{Surrogate}/u;
+/** Unique values are indexed, and the database refuses an index entry over about 2,700 bytes. */
+const MAX_INDEXED_BYTES = 2000;
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+/** The calendar day written in a date, when it's in a form we can read: year, month and day. */
+function writtenDay(text: string): [number, number, number] | null {
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(text);
+  if (iso) return [Number(iso[1]), Number(iso[2]), Number(iso[3])];
+  const slashed = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\b/.exec(text);
+  if (slashed) return [Number(slashed[3]), Number(slashed[1]), Number(slashed[2])];
+  const year = /\b\d{4}\b/.exec(text)?.[0];
+  const named = /\b(\d{1,2})\s+([a-z]{3,})/i.exec(text);
+  const day = named ?? /\b([a-z]{3,})\.?\s+(\d{1,2})\b(?!:)/i.exec(text);
+  const month = day ? MONTHS.indexOf(day[named ? 2 : 1].slice(0, 3).toLowerCase()) : -1;
+  return year && month >= 0 ? [Number(year), month + 1, Number(day![named ? 1 : 2])] : null;
+}
+
+/**
+ * A date as ISO UTC, or null when it isn't a real one. `Date.parse` alone rolls
+ * 30 February into March and reads "1" as a day in 2001.
+ */
+function parseDateTime(text: string): string | null {
+  const parsed = Date.parse(text);
+  // Either a full year, or day, month and year written out.
+  if (Number.isNaN(parsed) || !/\d{4}|\d+\D+\d+\D+\d+/.test(text)) return null;
+  const day = writtenDay(text);
+  if (day && day[2] > new Date(Date.UTC(day[0], day[1], 0)).getUTCDate()) return null;
+  const iso = new Date(parsed).toISOString();
+  // Years outside 0001 to 9999 aren't stored by the database.
+  return /^(?!0000)\d{4}-/.test(iso) ? iso : null;
+}
+
 /**
  * Validates and normalizes a single field's incoming value: select values
  * must be one of the configured options, numbers/booleans must coerce
@@ -137,6 +171,13 @@ export function defaultValueForField(field: CmsField): CmsRecordValue {
  * `enforceRequired` is set (saving as published / queued to publish).
  */
 export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforceRequired: boolean): CmsRecordValue {
+  if (typeof raw === "string") {
+    if (UNSTORABLE_TEXT.test(raw)) throw validationError(field, `${field.label} contains characters that can’t be saved. Delete them or type the text again.`);
+    if (isUniqueField(field) && slugBytes(raw) > MAX_INDEXED_BYTES) throw validationError(field, `${field.label} is too long. Make it shorter.`);
+  }
+  if (["text", "textarea", "slug", "asset", "select", "datetime"].includes(field.type) && field.cardinality !== "multiple" && raw !== null && typeof raw === "object") {
+    throw validationError(field, `${field.label} must be text.`);
+  }
   if (field.cardinality === "multiple") {
     const items = parseMultipleValue(raw);
     if (enforceRequired && ((field.required && !items.length) || (field.minItems !== undefined && items.length < field.minItems) || (field.maxItems !== undefined && items.length > field.maxItems))) throw validationError(field, `${field.label} has an invalid item count.`);
@@ -269,7 +310,8 @@ export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforce
         return 0;
       }
       const num = typeof raw === "number" ? raw : Number(raw);
-      if (typeof raw === "boolean" || typeof raw === "object" || !Number.isFinite(num)) {
+      // Number() would also read "0x10" as 16.
+      if (typeof raw === "boolean" || typeof raw === "object" || !Number.isFinite(num) || (typeof raw === "string" && /^\s*[+-]?0[xob]/i.test(raw))) {
         throw validationError(field, `${field.label} must be a number.`);
       }
       // Inspect CSV text as well. Number() can silently drop a fractional tail.
@@ -319,11 +361,11 @@ export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforce
         }
         return "";
       }
-      const parsed = Date.parse(text);
-      if (Number.isNaN(parsed)) {
+      const parsed = parseDateTime(text);
+      if (parsed === null) {
         throw validationError(field, `${field.label} must be a valid date/time.`);
       }
-      return new Date(parsed).toISOString();
+      return parsed;
     }
     default:
       return raw ?? "";

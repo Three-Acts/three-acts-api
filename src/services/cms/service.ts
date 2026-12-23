@@ -811,6 +811,8 @@ function assertImportRows(rows: unknown): asserts rows is Array<Record<string, C
   if (rows.length > MAX_IMPORT_ROWS) {
     throw new CmsError("validation", `Import is limited to ${MAX_IMPORT_ROWS} rows per request.`);
   }
+  const bad = rows.findIndex((row) => !row || typeof row !== "object" || Array.isArray(row));
+  if (bad >= 0) throw new CmsError("validation", `Import row ${bad + 1}: Give each column a name and a value.`, { details: { row: bad + 1 } });
 }
 
 /** Names the row so a long import can be fixed without guessing. */
