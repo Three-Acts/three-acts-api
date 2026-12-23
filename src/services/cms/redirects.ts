@@ -1,8 +1,10 @@
+import { isSafeRedirectTarget } from "../../domains/cms-schema/redirects.js";
 import {
   CmsError, isPermanentRedirectCode, validateArticleRoutes, type CmsRecord, type SlugRedirectBody
 } from "../../domains/cms-schema/index.js";
 import { isCollectionEnabled } from "../features.js";
 import { currentSite } from "../workspaces.js";
+import { siteWrite } from "./shared-store.js";
 import { siteCollectionRegistry } from "./site-registry.js";
 import { createSystemRecord, findRecords, getRecord, listPublishedRecords, updateSystemRecord } from "./service.js";
 
@@ -50,7 +52,11 @@ function owner(collectionId: string, recordId: string) {
   return `slug:${collectionId}:${encodeURIComponent(recordId)}`;
 }
 
-export async function createSlugRedirect(collectionId: string, recordId: string, request: SlugRedirectBody) {
+export function createSlugRedirect(collectionId: string, recordId: string, request: SlugRedirectBody) {
+  return siteWrite(() => slugRedirectOnce(collectionId, recordId, request));
+}
+
+async function slugRedirectOnce(collectionId: string, recordId: string, request: SlugRedirectBody) {
   const prefix = sitePrefixes().get(collectionId);
   if (!prefix || !safeSlug(request?.liveSlug) || !safeSlug(request.slug) || request.liveSlug === request.slug) {
     throw new CmsError("validation", "Choose a page with a new, valid slug.");
@@ -137,6 +143,8 @@ export function publicRedirects(records: CmsRecord[], collections: Record<string
       }
       if (pages.get(targetUrl) !== link.page) continue;
     }
+    // Rules still being filled in, and unsafe ones stored earlier, are never served.
+    if (!sourcePath.trim() || !targetUrl.trim() || !isSafeRedirectTarget(targetUrl)) continue;
     const statusCode = statusCodeFrom(record.values.statusCode);
     redirects.push({ sourcePath, targetUrl, statusCode, permanent: isPermanentRedirectCode(statusCode) });
   }

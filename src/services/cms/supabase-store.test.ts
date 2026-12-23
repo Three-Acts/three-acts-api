@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createClient } from "@supabase/supabase-js";
 import { collectionRegistry, type CmsRecord } from "../../domains/cms-schema/index.js";
 import { SupabaseDataStore } from "./supabase-store.js";
+import { translateShopRequest } from "../shop/shared-shop.js";
 import { fullSchemaSql, snapshotSupportSql } from "../../../scripts/schema/sql.js";
 import { diffSnapshots, snapshotOf } from "../../../scripts/schema/diff.js";
 
@@ -225,4 +226,24 @@ test("Supabase no-limit queries read beyond server response caps with stable pag
   const liveRecords = await store.listLiveRecords(collection, {});
   assert.equal(liveRecords.records.length, 1003);
   assert.equal(liveRecords.records.at(-1)?.values.title, "Live 1002");
+});
+
+test("search text reaches PostgREST as one quoted value per field, and shared shops read it the same way", async () => {
+  const { store, requests } = fixture();
+  const search = 'Tea (50%), "a_b" \\ .x:y';
+  await store.listRecords(collection, { search, limit: 1 });
+  const url = requests[0].url;
+  const filter = url.searchParams.get("or")!;
+  assert.match(filter, /^\(.*\)$/s);
+
+  // PostgREST's grammar: a quoted value ends at an unescaped quote, then a comma or the end.
+  const items = [...filter.slice(1, -1).matchAll(/([^,()."]+)\.ilike\."((?:\\.|[^"\\])*)"(?:,|$)/gs)];
+  assert.equal(items.map(([text]) => text).join(""), filter.slice(1, -1), "nothing falls outside the quoted values");
+  assert.ok(items.length > 1);
+  const pattern = '%Tea (50\\%), "a\\_b" \\\\ .x:y%';
+  for (const [, , quoted] of items) assert.equal(quoted.replace(/\\(.)/gs, "$1"), pattern);
+
+  const call = translateShopRequest("GET", url, new Headers(), undefined);
+  const where = call.input.where as Array<{ or: Array<{ value: string }> }>;
+  assert.deepEqual(where[0].or.map(({ value }) => value), items.map(() => pattern));
 });

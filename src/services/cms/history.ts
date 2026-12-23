@@ -1,6 +1,7 @@
 import { CmsError, hasPublishWorkflow, sameRecordValues, type CmsRecord, type VersionPage } from "../../domains/cms-schema/index.js";
 import { assertRestorableAssets } from "./asset-uses.js";
 import { getDataStore } from "./resolve-store.js";
+import { siteWrite } from "./shared-store.js";
 import { getCollectionOrThrow, getRecord, saveRecord, siteSettingsAnalyticsDisabled, withoutAnalyticsSettings } from "./service.js";
 import { supportsVersions, versionValues, type RecordVersion, type VersionQuery } from "./versions.js";
 
@@ -36,7 +37,13 @@ export async function listRecordVersions(collectionId: string, recordId: string,
   return { versions: page, hasMore: page.length < versions.length };
 }
 
-export async function restoreRecordVersion(
+export function restoreRecordVersion(
+  collectionId: string, recordId: string, versionId: string, expectedModifiedAt: string
+): Promise<CmsRecord> {
+  return siteWrite(() => restoreOnce(collectionId, recordId, versionId, expectedModifiedAt));
+}
+
+async function restoreOnce(
   collectionId: string, recordId: string, versionId: string, expectedModifiedAt: string
 ): Promise<CmsRecord> {
   if (typeof versionId !== "string" || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(versionId) ||

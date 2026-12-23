@@ -1,9 +1,11 @@
 import { approvedFile, fileAliases, queueReplacement } from "./media-replacements.js";
 import { isDeepStrictEqual } from "node:util";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { setTimeout as wait } from "node:timers/promises";
 import { createClient } from "@supabase/supabase-js";
 import { CmsError, columnForField, hasPublishWorkflow, type CmsCollection, type CmsRecord, type ListRecordsOptions, type PublishStatus } from "../../domains/cms-schema/index.js";
 import { ApiError } from "../http.js";
-import { requestScope, type Scope } from "../workspaces.js";
+import { currentWorkspace, requestScope, sharedCms, type Scope } from "../workspaces.js";
 import { RecordCollectionEngine, type StoredRecord } from "./collection-engine.js";
 import { isShopCollection, siteCollectionRegistry } from "./site-registry.js";
 import { shopError } from "../shop/shared-shop.js";
@@ -64,8 +66,98 @@ function trimEditHistory(state: Snapshot) {
   }
 }
 
+const changedDuringOperation = "The website changed during this operation. Refresh and try again.";
+
 function conflict(): never {
-  throw new CmsError("conflict", "The website changed during this operation. Refresh and try again.");
+  throw new CmsError("conflict", changedDuringOperation);
+}
+
+/**
+ * The website moved on between this request's read and its commit, so nothing
+ * was saved. It says nothing about the item being written: `siteWrite` runs the
+ * operation again on the new content, which finds a real conflict if there is one.
+ */
+export class SiteCollision extends CmsError {
+  constructor() {
+    super("conflict", changedDuringOperation);
+  }
+}
+
+/** What the database raises, before changing anything, when the website moved on. Other refusals stay conflicts. */
+const collisions = new Set(["Site changed during review", "Site changed during staging", "Published content changed"]);
+
+// Source gives up on a write after 20 seconds. No attempt starts after 10, so
+// one that uses its full database timeout still answers in time.
+const WRITE_DEADLINE_MS = 10_000;
+const WRITE_ATTEMPTS = 20;
+
+function siteBusy(): never {
+  throw new ApiError(503, "busy", "The site is busy. Try again.");
+}
+
+/** Per website in this process: the last write waiting to retry. */
+const turns = new Map<string, Promise<void>>();
+
+/** Retries in one process go one at a time, so they don't collide with each other. */
+async function inTurn<T>(site: string, deadline: number, work: () => Promise<T>): Promise<T> {
+  const previous = turns.get(site);
+  let done!: () => void;
+  const mine = new Promise<void>((resolve) => { done = resolve; });
+  const tail = previous ? previous.then(() => mine) : mine;
+  turns.set(site, tail);
+  try {
+    if (previous) {
+      const timer = new AbortController();
+      const free = await Promise.race([
+        previous.then(() => true),
+        wait(Math.max(0, deadline - Date.now()), false, { signal: timer.signal }).catch(() => false)
+      ]);
+      timer.abort();
+      if (!free) siteBusy();
+    }
+    return await work();
+  } finally {
+    done();
+    void tail.then(() => { if (turns.get(site) === tail) turns.delete(site); });
+  }
+}
+
+/** The write this code is running inside: the commits made before it began, and whether it holds the site's turn. */
+const writing = new AsyncLocalStorage<{ commits: number; turn: boolean }>();
+
+/**
+ * Runs a whole content operation, and runs it again from a new snapshot when
+ * another write reached the website first. Every check in `operation` therefore
+ * sees the content that is committed.
+ *
+ * `operation` must make at most one commit, and keep uploads, rebuilds and other
+ * outside effects out. Nothing is run again after a commit, or after a failure
+ * that may have committed (a timeout or a lost response).
+ */
+export async function siteWrite<T>(operation: (attempt: number) => Promise<T>): Promise<T> {
+  // Without a selected website there is no shared snapshot to collide on.
+  if (!sharedCms() || !currentWorkspace()) return operation(0);
+  const store = sharedStore();
+  const outer = writing.getStore();
+  // Part of a larger write that hasn't committed yet: that one is run again.
+  if (outer && outer.commits === store.commits) return operation(0);
+  const { workspace, site } = requestScope();
+  const key = `${workspace.key}/${site.slug}`;
+  const deadline = Date.now() + WRITE_DEADLINE_MS;
+  for (let attempt = 0; ; attempt += 1) {
+    const commits = store.commits;
+    const turn = !outer?.turn && (attempt > 0 || turns.has(key));
+    const run = () => writing.run({ commits, turn: turn || Boolean(outer?.turn) }, () => operation(attempt));
+    try {
+      return await (turn ? inTurn(key, deadline, () => { store.discard(); return run(); }) : run());
+    } catch (error) {
+      if (!(error instanceof SiteCollision) || store.commits !== commits) throw error;
+      if (attempt + 1 >= WRITE_ATTEMPTS || Date.now() >= deadline) siteBusy();
+      store.discard();
+      // Spreads out writers in other processes.
+      await wait(Math.random() * Math.min(20 * 2 ** attempt, 400));
+    }
+  }
 }
 
 function unavailable(): never {
@@ -109,7 +201,10 @@ async function rpc<T>(operation: string, input: object = {}, shop?: ShopRelease)
     input: { ...input, ...shop, collections: site.collections ?? [] }
   }).abortSignal(AbortSignal.timeout(8000));
   if (error?.code === "PT404") throw new ApiError(404, "not_found", "Site or version unavailable.");
-  if (error?.code === "PT409") conflict();
+  if (error?.code === "PT409") {
+    if (collisions.has(error.message)) throw new SiteCollision();
+    conflict();
+  }
   if (error?.code === "PT403") throw new ApiError(403, "forbidden", "Site access was revoked.");
   if (error?.code === "PT413") throw new ApiError(413, "site_full", "The shared site reached its content limit.");
   if (shop && error) throw shopError(error) === error ? new CmsError("unavailable", "Could not confirm publication. Refresh the queue and check the site database.") : shopError(error);
@@ -129,17 +224,25 @@ export async function sharedRevision() {
 
 // One coherent, bounded snapshot per request, including validation reads across
 // collections. Only changed rows cross the wire on commit. A concurrent edit to
-// any collection invalidates the snapshot, including its reference checks.
+// any collection invalidates the snapshot, including its reference checks, and
+// `siteWrite` runs the operation again on a new one.
 class SharedStore implements CmsDataStore {
   readonly name = "shared";
   private snapshot?: Promise<Snapshot>;
   private pending: Promise<void> = Promise.resolve();
+  /** How many times this request has saved. */
+  commits = 0;
 
   constructor(private readonly scope: Scope, private readonly actor: string | undefined) {}
 
   private read() {
     if (this.scope !== requestScope() || this.actor !== this.scope.editor?.id) unavailable();
     return this.snapshot ??= rpc<Snapshot>("read");
+  }
+
+  /** Forgets the snapshot, so the next read sees the website as it is now. */
+  discard() {
+    this.snapshot = undefined;
   }
 
   async replacements(reviewed?: ReadonlySet<string>) {
@@ -185,6 +288,7 @@ class SharedStore implements CmsDataStore {
           generation: before.generation, put, remove, deletions: after.deletions, publish: Boolean(release), event, restoredFrom
         }, shop);
         if (saved.generation !== before.generation + 1 || !saved.revision) unavailable();
+        this.commits += 1;
         this.snapshot = Promise.resolve({ ...after, generation: saved.generation, revision: saved.revision });
         return { result, revision: saved.revision, publishedAt: saved.publishedAt, shopItems: saved.published ?? 0 };
       }
@@ -264,7 +368,7 @@ class SharedStore implements CmsDataStore {
     const { content, shop } = shopRelease(queues, liveRevision, selected);
     const expectedShopItems = shop ? queueSize(shop.queues) : 0;
     const { result, revision, shopItems } = await this.mutate(state => {
-      if (liveRevision !== undefined && state.revision !== liveRevision) conflict();
+      if (liveRevision !== undefined && state.revision !== liveRevision) throw new SiteCollision();
       let media: Set<string> | undefined;
       const engines = Object.entries(content).map(([table, expected]) => {
         const c = registry.find(item => item.tableName === table);
@@ -307,20 +411,25 @@ class SharedStore implements CmsDataStore {
     if (!saved.publishedAt) unavailable();
     return { result: saved.result, revision: saved.revision, publishedAt: saved.publishedAt };
   }
-  async queueFileDeletions(urls: string[], requestedAt: string) {
-    await this.mutate(state => {
+  // Changes to the deletion queue depend on nothing else that was read, so they
+  // are safe to apply again after another write.
+  private bookkeeping(change: (state: Snapshot) => void) {
+    return siteWrite(async () => { await this.mutate(change); });
+  }
+  queueFileDeletions(urls: string[], requestedAt: string) {
+    return this.bookkeeping(state => {
       const unique = new Set(urls);
       state.deletions = [...state.deletions.filter(item => !unique.has(item.url)), ...Array.from(unique, url => ({ url, requestedAt }))];
     });
   }
-  async markFileDeletionsPublished(at: string) {
-    await this.mutate(state => { state.deletions = markPublished(state.deletions, at); });
+  markFileDeletionsPublished(at: string) {
+    return this.bookkeeping(state => { state.deletions = markPublished(state.deletions, at); });
   }
   async listFileDeletions(query?: FileDeletionQuery) {
     return selectFileDeletions((await this.read()).deletions, query);
   }
-  async dropFileDeletions(entries: QueuedFileDeletion[]) {
-    await this.mutate(state => {
+  dropFileDeletions(entries: QueuedFileDeletion[]) {
+    return this.bookkeeping(state => {
       const times = new Map(entries.map(entry => [entry.url, entry.requestedAt]));
       state.deletions = state.deletions.filter(entry => times.get(entry.url) !== entry.requestedAt);
     });

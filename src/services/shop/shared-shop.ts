@@ -81,8 +81,9 @@ function readAlternatives(text: string): Condition {
   if (!/^\(.+\)$/s.test(text)) unsupported("a filter group");
   return { or: splitList(text.slice(1, -1)).map((item) => {
     const [, column, filter] = /^([^.(]+)\.(.*)$/s.exec(item) ?? unsupported("a nested filter group");
-    // An escaped comma belongs to the value. Other escapes are the pattern's own.
-    return readFilter(column, filter.replaceAll("\\,", ","));
+    const [, operator, quoted] = /^((?:not\.)?[a-z]+\.)(".*")$/s.exec(filter) ?? [];
+    // Outside quotes, an escaped comma belongs to the value. Other escapes are the pattern's own.
+    return readFilter(column, operator ? operator + unquote(quoted) : filter.replaceAll("\\,", ","));
   }) };
 }
 

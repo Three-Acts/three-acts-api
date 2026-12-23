@@ -18,7 +18,7 @@ One deployment serves platform and legacy enquiries under `/api/*`. Use `@three-
 | `GET /api/site/features` | `{ features, managesShopAccounts?, managesAnalytics? }` for the resolved website. A linked order portal reports `managesShopAccounts: false`. A site with analytics explicitly disabled reports `managesAnalytics: false`. The API enforces capabilities on the applicable routes. |
 | `GET /api/content/collections/:collectionId/records` | Reads published editorial snapshots as `{records,total}`. Supports `limit` (1–500), `offset`, `sortKey` and `sortDirection` (`asc` or `desc`). |
 | `GET /api/content/project/collections/:collectionId/records` | Reads a configured project-wide published collection using the same query and response contract. The project and source site come from the API registry. |
-| `GET /api/content/redirects` | Reads independent and linked rules as `{redirects}`. Linked rules follow the live destination and exclude pending targets, withdrawn pages and sources that are in use again. |
+| `GET /api/content/redirects` | Reads independent and linked rules as `{redirects}`. Linked rules follow the live destination and exclude pending targets, withdrawn pages and sources that are in use again. Rules missing a path or with an unsafe destination are left out. New or changed paths that a website could never serve are refused when saved. |
 
 For an article rename, include its current live slug in the `previousSlugs` JSON array stored as text on that article. The API preserves earlier aliases, drops the new slug from the list and rejects unrelated paths. Omit the current live slug to decline the new redirect. The SDK exposes the published array on `Article.previousSlugs`. Web compiles these addresses with the article in the same revision and verifies both generated files before writing the release marker. Install `20261212105857_article_redirects.sql` on each site before enabling the updated API.
 
@@ -30,7 +30,7 @@ Build ordinary editorial pages from these public snapshots. Make authenticated a
 
 An authorised editor can request `GET /api/cms/collections/page-settings/records?pageRoutes=1&limit=1`. Alongside the usual records, `pageRoutes` returns the live build's UTC timestamp, canonical origin, site title template and public defaults as `{builtAt,canonicalOrigin,titleTemplate,routes:[{path,title,description}]}`. Discovery reads only `/three-acts-pages.json` on the site's configured `PUBLISH_VERIFY_ORIGIN`. The built canonical origin must match `PUBLISH_CANONICAL_ORIGIN` when configured, otherwise the verified serving origin. Discovery returns null if unconfigured and 503 for an unreachable, invalid, oversized (over 256 KiB) or wrong-site manifest. Ordinary record reads remain independent.
 
-Creating page settings verifies the exact path again against that deployment. Updates cannot change the path. CSV import uses `match: "pagePath"` to update existing settings only. To hand off a new path, deploy the website route first and then initialise its settings in Source.
+Creating page settings verifies the exact path again against that deployment. Updates cannot change the path. CSV import uses `match: "pagePath"` to update existing settings only. To hand off a new path, deploy the website route first and then initialise its settings in Source. Rows save one at a time. If some are refused, the error says which rows were saved and which were not, and `details` lists them as `saved` and `unsaved`; importing the same file again is safe.
 
 
 ### Website capability settings

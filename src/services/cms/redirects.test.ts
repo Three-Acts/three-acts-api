@@ -162,3 +162,28 @@ test("a pending article link leaves the original page live until the exact artic
   await publishQueued(undefined, [{ collectionId: "articles", id: item.id, modifiedAt: draft.modifiedAt }], "selected");
   assert.deepEqual(await liveRedirects(), [rule("blog/post", "/blog/renamed")]);
 });
+
+test("a redirect that can never apply is refused, and blank or unsafe rules stay out of the public list", async (t) => {
+  const store = new MemoryDataStore();
+  setDataStoreForTests(store);
+  t.after(() => setDataStoreForTests(undefined));
+  const add = (sourcePath: string, targetUrl: string) => createRecord(redirects, { sourcePath, targetUrl });
+
+  for (const target of ["//evil.example", "/\\evil.example", "/ok\r\nSet-Cookie: a=b", "/a\u0001b", "about", "javascript:alert(1)", "/two words", "/$1", "https://user:pw@host.test/", "https:///x"]) {
+    await assert.rejects(add("from-here", target), /Target URL/, JSON.stringify(target));
+  }
+  for (const source of ["/", "api/hello", "/sitemap.xml", "a b", "page?id=1", "été", "a//b", "a/../b", "https://old.example/x"]) {
+    await assert.rejects(add(source, "/new"), /Source path/, JSON.stringify(source));
+  }
+  // Source adds an empty rule first and fills it in afterwards.
+  await createRecord(redirects);
+  await add("half-done", "");
+  await add("/finished/", "https://example.test/x?y=1#z");
+  // Stored before these checks: still editable, never served.
+  const [old] = await store.insertRecords(collectionRegistry.find(({ id }) => id === redirects)!, [{ publishStatus: "published", values: { sourcePath: "kept", targetUrl: "//evil.example", statusCode: "301" } }]);
+  await saveRecord(redirects, old.id, { ...old, values: { ...old.values, notes: "Looked at" } }, old.modifiedAt);
+
+  const served = (await liveRedirects()).map(({ sourcePath }) => sourcePath);
+  assert.ok(served.includes("/finished/"));
+  for (const hidden of ["", "half-done", "kept"]) assert.ok(!served.includes(hidden), JSON.stringify(hidden));
+});

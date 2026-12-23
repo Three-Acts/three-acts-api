@@ -293,3 +293,34 @@ test("a canonical URL follows Source's rule, and a stored bad one blocks nothing
   assert.equal((await getRecord("page-settings", about.id)).liveValues?.canonicalUrl, "about");
   await assert.rejects(save({ canonicalUrl: "still-bad" }), isValidation(/Canonical URL/));
 });
+
+test("a partly applied update import says which rows were saved and which were not", async (t) => {
+  setup(t);
+  const store = getDataStore();
+  const pages = await findRecords("page-settings", () => true);
+  const [first, second, third] = ["/", "/about", "/contact"].map((path) => pages.find((page) => page.values.pagePath === path)!);
+  const update = store.updateRecord.bind(store);
+  store.updateRecord = async (collection, record, expected) => record.id === second.id ? "conflict" : update(collection, record, expected);
+  const rows = [first, second, third].map((page) => ({ pagePath: page.values.pagePath, metaTitle: `New title ${page.values.pagePath}` }));
+
+  await assert.rejects(importUpdates("page-settings", "pagePath", rows), (error: unknown) => {
+    assert.ok(error instanceof CmsError);
+    assert.equal(error.code, "conflict");
+    assert.match(error.message, /^2 of 3 items were updated\. Not updated: row 2 \(.*changed.*\)\. Import the file again/);
+    assert.deepEqual(error.details, { saved: [{ row: 1, id: first.id }, { row: 3, id: third.id }], unsaved: [{ row: 2, id: second.id, message: "This record was changed elsewhere. Reload and try again." }] });
+    return true;
+  });
+  assert.equal((await getRecord("page-settings", third.id)).values.metaTitle, "New title /contact");
+
+  // An outage stops the import, and the row it struck may or may not be saved.
+  store.updateRecord = async (collection, record, expected) => {
+    if (record.id === second.id) throw new CmsError("unavailable", "The website database is unavailable.");
+    return update(collection, record, expected);
+  };
+  await assert.rejects(importUpdates("page-settings", "pagePath", rows), (error: unknown) => {
+    assert.ok(error instanceof CmsError);
+    assert.equal(error.code, "unavailable");
+    assert.match(error.message, /^1 of 3 items were updated\. Not updated: rows 2, 3\. Row 2 may have been saved/);
+    return true;
+  });
+});

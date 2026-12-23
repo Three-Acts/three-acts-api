@@ -1,7 +1,7 @@
 import { assetFileUrls, trackAssetReplacement } from "../../domains/cms-schema/asset-uses.js";
 import { referencedAssetUrls } from "./asset-references.js";
 import { randomUUID } from "node:crypto";
-import { validateRouteChanges } from "../../domains/cms-schema/redirects.js";
+import { validateRedirectPaths, validateRouteChanges } from "../../domains/cms-schema/redirects.js";
 import { validateReleaseRedirects } from "./redirects.js";
 import { lookup as dnsLookup, type LookupAddress } from "node:dns";
 import { request as httpsRequest } from "node:https";
@@ -28,6 +28,7 @@ import {
   requireLoadableImages,
   validateCanonicalUrl,
   type ReferenceUse,
+  validateSlugSegment,
   validateStockAvailability,
   validateUniqueFieldValues,
   validateReferences,
@@ -70,6 +71,7 @@ import { requirePageRoute } from "./page-routes.js";
 import { deployHookConfigured, vercelProject } from "../vercel.js";
 import { currentSite, sharedCms, workspacesEnabled } from "../workspaces.js";
 import { getBlobStore, getDataStore } from "./resolve-store.js";
+import { siteWrite } from "./shared-store.js";
 import { confirmAsset, createLibraryAsset, replacementReceipt, stageAsset } from "./staged-assets.js";
 import { assetUses, fileUrl, requireAvailableFiles, requireUnusedAsset } from "./asset-uses.js";
 import { validatePublicationProjection } from "./selected-publication.js";
@@ -208,11 +210,15 @@ async function buildRecordValues(
     values[field.key] = issues.attempt(() => validateFieldValue(field, protectedRaw, enforceRequired), protectedRaw);
   }
 
-  if (enforceRequired && !allowReadOnlyInput) issues.attempt(() => validateStockAvailability(collection, values), undefined);
-  if (enforceRequired && !allowReadOnlyInput && hasPublishWorkflow(collection)) {
-    for (const field of collection.fields) issues.attempt(() => requireLoadableImages(field, values[field.key], liveValues?.[field.key]), undefined);
+  if (enforceRequired && !allowReadOnlyInput) {
+    issues.attempt(() => validateStockAvailability(collection, values), undefined);
+    issues.attempt(() => validateSlugSegment(collection, values, liveValues), undefined);
+    if (hasPublishWorkflow(collection)) {
+      for (const field of collection.fields) issues.attempt(() => requireLoadableImages(field, values[field.key], liveValues?.[field.key]), undefined);
+    }
   }
   if (!allowReadOnlyInput) issues.attempt(() => validateCanonicalUrl(collection, values, existingValues), undefined);
+  if (collection.id === "redirect-rules" && !allowReadOnlyInput) issues.attempt(() => validateRedirectPaths(values, existingValues), undefined);
   issues.throwIfAny();
   await checkReferences(getDataStore(), collection, values);
   if (collection.id === MEDIA_LIBRARY && existingValues) trackAssetReplacement(existingValues, values);
@@ -415,7 +421,11 @@ export function assertInputFields(collectionId: string, rows: unknown[]) {
   }
 }
 
-export async function createRecord(collectionId: string, values?: Partial<Record<string, CmsRecordValue>>): Promise<CmsRecord> {
+export function createRecord(collectionId: string, values?: Partial<Record<string, CmsRecordValue>>): Promise<CmsRecord> {
+  return siteWrite(() => createOnce(collectionId, values));
+}
+
+async function createOnce(collectionId: string, values?: Partial<Record<string, CmsRecordValue>>): Promise<CmsRecord> {
   const collection = assertCanCreate(assertWritable(getCollectionOrThrow(collectionId)));
   if (collection.id === "page-settings") await requirePageRoute(values?.pagePath);
   await assertSingletonCapacity(collection, 1);
@@ -435,10 +445,20 @@ export async function createRecord(collectionId: string, values?: Partial<Record
  * required fields enforced (a system create is always a complete record, not
  * an editor's in-progress draft).
  */
-export async function createSystemRecord(
+export function createSystemRecord(
   collectionId: string,
   values: Partial<Record<string, CmsRecordValue>>,
   publishStatus: PublishStatus = "not_published",
+  id?: string,
+  briefData?: string
+): Promise<CmsRecord> {
+  return siteWrite(() => createSystemOnce(collectionId, values, publishStatus, id, briefData));
+}
+
+async function createSystemOnce(
+  collectionId: string,
+  values: Partial<Record<string, CmsRecordValue>>,
+  publishStatus: PublishStatus,
   id?: string,
   briefData?: string
 ): Promise<CmsRecord> {
@@ -460,10 +480,18 @@ export function getSubmissionBrief(recordId: string) {
 }
 
 /** `createSystemRecord` for many records at once: every one is checked, then they're inserted together. */
-export async function createSystemRecords(
+export function createSystemRecords(
   collectionId: string,
   rows: Array<Partial<Record<string, CmsRecordValue>>>,
   publishStatus: PublishStatus = "not_published"
+): Promise<CmsRecord[]> {
+  return siteWrite(() => createManyOnce(collectionId, rows, publishStatus));
+}
+
+async function createManyOnce(
+  collectionId: string,
+  rows: Array<Partial<Record<string, CmsRecordValue>>>,
+  publishStatus: PublishStatus
 ): Promise<CmsRecord[]> {
   if (rows.length === 0) return [];
   const collection = getCollectionOrThrow(collectionId);
@@ -483,11 +511,20 @@ export async function createSystemRecords(
  * availability) so they land in the live snapshot too instead of creating a
  * draft the editor would have to publish.
  */
-export async function updateSystemRecord(
+export function updateSystemRecord(
   collectionId: string,
   recordId: string,
   patch: Partial<Record<string, CmsRecordValue>>,
   options: { live?: boolean; expectedModifiedAt?: string } = {}
+): Promise<CmsRecord> {
+  return siteWrite(() => updateSystemOnce(collectionId, recordId, patch, options));
+}
+
+async function updateSystemOnce(
+  collectionId: string,
+  recordId: string,
+  patch: Partial<Record<string, CmsRecordValue>>,
+  options: { live?: boolean; expectedModifiedAt?: string }
 ): Promise<CmsRecord> {
   const collection = getCollectionOrThrow(collectionId);
   const store = getDataStore();
@@ -534,6 +571,14 @@ export async function saveRecord(
   expectedModifiedAt?: string,
   report?: ReportJournalFailures
 ): Promise<CmsRecord> {
+  const { result, receipt, withdrawn } = await siteWrite(() => saveOnce(collectionId, recordId, record, expectedModifiedAt));
+  if (receipt) await confirmAsset(receipt);
+  if (withdrawn) await rebuildAfterWithdrawal(collectionId, report);
+  return result;
+}
+
+/** Everything a save does up to and including its commit. */
+async function saveOnce(collectionId: string, recordId: string, record: CmsRecord, expectedModifiedAt?: string) {
   const collection = assertWritable(getCollectionOrThrow(collectionId));
 
   if (record.id !== undefined && record.id !== recordId) {
@@ -591,9 +636,7 @@ export async function saveRecord(
   if (result === null) {
     throw new CmsError("not_found", `Unknown record: ${recordId}`);
   }
-  if (receipt) await confirmAsset(receipt);
-  if (existing.liveValues && result.publishStatus === "not_published") await rebuildAfterWithdrawal(collectionId, report);
-  return result;
+  return { result, receipt, withdrawn: Boolean(existing.liveValues) && result.publishStatus === "not_published" };
 }
 
 /** Slug references are stored by value, so deleting their target leaves them pointing at nothing. */
@@ -619,13 +662,29 @@ async function assertUnreferenced(store: CmsDataStore, collection: CmsCollection
   );
 }
 
+type DeleteOptions = {
+  /** Refuses the delete when the item changed since this time. */
+  expectedModifiedAt?: unknown;
+  /** Refuses the delete while other items use this one. */
+  refuseReferenced?: boolean;
+};
+
 export async function deleteRecord(
-  collectionId: string,
-  recordId: string,
-  report?: ReportJournalFailures,
-  { refuseReferenced = false }: { refuseReferenced?: boolean } = {}
+  collectionId: string, recordId: string, report?: ReportJournalFailures, options: DeleteOptions = {}
 ): Promise<void> {
+  const { liveJournal, asset } = await siteWrite(() => deleteOnce(collectionId, recordId, options));
+  if (liveJournal) await rebuildAfterWithdrawal(collectionId, report);
+  if (asset) {
+    // The asset is gone either way; a file that isn't queued is only a stray in storage.
+    await queueAssetFile(asset).catch((error: unknown) => console.error(`[cms] couldn’t queue the file of asset ${asset.id} for deletion`, error));
+  }
+}
+
+async function deleteOnce(collectionId: string, recordId: string, { expectedModifiedAt, refuseReferenced }: DeleteOptions) {
   const collection = getCollectionOrThrow(collectionId);
+  if (expectedModifiedAt !== undefined && (await getRecord(collectionId, recordId)).modifiedAt !== expectedModifiedAt) {
+    throw new CmsError("conflict", "Reload the item before deleting it.");
+  }
   const store = getDataStore();
   if (refuseReferenced) await assertUnreferenced(store, collection, recordId);
   const liveJournal = journalCollections.includes(collection.id) && (await store.getRecord(collection, recordId))?.liveValues;
@@ -651,11 +710,7 @@ export async function deleteRecord(
   if (!deleted) {
     throw new CmsError("not_found", `Unknown record: ${recordId}`);
   }
-  if (liveJournal) await rebuildAfterWithdrawal(collectionId, report);
-  if (asset) {
-    // The asset is gone either way; a file that isn't queued is only a stray in storage.
-    await queueAssetFile(asset).catch((error: unknown) => console.error(`[cms] couldn’t queue the file of asset ${asset.id} for deletion`, error));
-  }
+  return { liveJournal, asset };
 }
 
 /** The blob store, or null where none is configured: then there's no stored file of ours to delete. */
@@ -797,6 +852,8 @@ function assertImportRows(rows: unknown): asserts rows is Array<Record<string, C
   if (rows.length > MAX_IMPORT_ROWS) {
     throw new CmsError("validation", `Import is limited to ${MAX_IMPORT_ROWS} rows per request.`);
   }
+  const bad = rows.findIndex((row) => !row || typeof row !== "object" || Array.isArray(row));
+  if (bad >= 0) throw new CmsError("validation", `Import row ${bad + 1}: Give each column a name and a value.`, { details: { row: bad + 1 } });
 }
 
 /** Names the row so a long import can be fixed without guessing. */
@@ -878,14 +935,19 @@ export async function importRecords(
 
   let libraryRecords: CmsRecord[] = [];
   let storedFiles: string[] = [];
-  try {
-    if (links.length) {
-      const wanted = new Set(keptIndexes);
-      const stored = await storeImageLinks(collection, links.filter((link) => wanted.has(link.row)));
-      libraryRecords = stored.libraryRecords;
-      storedFiles = [...stored.images.values()].map(({ src }) => src);
-      const rebuilt = await build(rows.map((row, index) => withStoredImages(row, stored.images, links, index)));
+  let images: Map<string, ImageValue> | undefined;
+  const insert = async (attempt: number) => {
+    // After images were stored, or another write, every row is checked again on the content as it is now.
+    if (attempt > 0 || images) {
+      const rebuilt = await build(images ? rows.map((row, index) => withStoredImages(row, images!, links, index)) : rows);
       kept = keptIndexes.map((index) => rebuilt[index]);
+    }
+    if (attempt > 0) {
+      if (options.onExisting === "skip" && collection.fields.some(isUniqueField)) {
+        kept = withoutExistingUniqueValues(collection, kept, (await getDataStore().listRecords(collection, {})).records).kept;
+      }
+      await assertSingletonCapacity(collection, kept.length);
+      await assertUniqueValues(collection, kept);
     }
 
     // A restored submission gets the id the site gives every submission, set before the insert so a
@@ -900,13 +962,24 @@ export async function importRecords(
       : kept;
     await requireAvailableFiles(rowsToInsert.map(row => row.values));
     return rowsToInsert.length ? await insertRecords(collection, rowsToInsert) : [];
+  };
+  try {
+    if (links.length) {
+      const wanted = new Set(keptIndexes);
+      const stored = await storeImageLinks(collection, links.filter((link) => wanted.has(link.row)));
+      libraryRecords = stored.libraryRecords;
+      storedFiles = [...stored.images.values()].map(({ src }) => src);
+      images = stored.images;
+    }
+    return await siteWrite(insert);
   } catch (error) {
     // A racing insert or a connection lost after commit can have completed this batch.
     const committed = await restore?.previous();
     if (committed) return committed;
     // The images go with the failed import, entries and files, so Assets and storage don't fill with strays.
     // A file whose Assets entry couldn't be removed stays with it.
-    const removed = await removeLibraryRecords(libraryRecords);
+    // A failure that may have saved the rows is not cleaned up after another write: they may use these images.
+    const removed = await removeLibraryRecords(libraryRecords, isRefusal(error));
     const kept = new Set(libraryRecords.filter(({ id }) => !removed.has(id)).map(({ values }) => values.file));
     await discardStoredFiles(storedFiles.filter((url) => !kept.has(url)));
     if (collection.id === FORM_SUBMISSIONS && !isCmsError(error)) {
@@ -1021,12 +1094,22 @@ async function downloadImageLinks(collection: CmsCollection, unique: ImageLink[]
   return { images, libraryRecords };
 }
 
+/** Whether a failure certainly saved nothing. */
+function isRefusal(error: unknown): boolean {
+  return (isCmsError(error) && (error.code === "validation" || error.code === "conflict")) || (error as { code?: unknown } | null)?.code === "busy";
+}
+
 /** Removes the entries it can; returns the ids it removed. */
-async function removeLibraryRecords(records: CmsRecord[]): Promise<Set<string>> {
-  if (records.length === 0) return new Set();
+async function removeLibraryRecords(records: CmsRecord[], retry: boolean): Promise<Set<string>> {
+  const removed = new Set<string>();
+  if (records.length === 0) return removed;
   const library = getCollectionOrThrow(MEDIA_LIBRARY);
-  const results = await Promise.allSettled(records.map((record) => getDataStore().deleteRecord(library, record.id)));
-  return new Set(records.flatMap(({ id }, index) => (results[index].status === "fulfilled" ? [id] : [])));
+  // One at a time: each delete is a save of its own.
+  for (const { id } of records) {
+    const remove = () => getDataStore().deleteRecord(library, id);
+    await (retry ? siteWrite(remove) : remove()).then(() => removed.add(id), () => undefined);
+  }
+  return removed;
 }
 
 /** Runs `task` over `items`, at most `limit` at once; the first failure stops new work and is thrown once the rest settle. */
@@ -1195,7 +1278,7 @@ const FORM_SUBMISSIONS = "form-submissions";
  * An import that updates: each row updates the record whose `matchField`
  * value (a page's URL) matches; rows that match none are counted, not
  * created. Only the columns a row carries change. Every row is checked before
- * anything is written; the records then save one by one.
+ * anything is written; the records then save one by one (see saveImportUpdates).
  */
 export async function importUpdates(collectionId: string, matchField: string, rows: Array<Record<string, CmsRecordValue>>): Promise<ImportUpdateResult> {
   const collection = assertWritable(getCollectionOrThrow(collectionId));
@@ -1212,7 +1295,7 @@ export async function importUpdates(collectionId: string, matchField: string, ro
   const store = getDataStore();
   const { records } = await store.listRecords(collection, {});
   const matches = matchImportRows(records, matchField, rows, match.type === "text" && match.commerce === "discount-code" ? discountCodeKey : undefined);
-  const updates = new Map<string, { record: CmsRecord; values: Record<string, CmsRecordValue> }>();
+  const updates = new Map<string, { record: CmsRecord; values: Record<string, CmsRecordValue>; rows: number[] }>();
   let unmatched = 0;
   for (const [index, row] of rows.entries()) {
     const record = matches[index];
@@ -1228,7 +1311,7 @@ export async function importUpdates(collectionId: string, matchField: string, ro
       // The same checks the save below makes, so a bad row stops the import before anything is written.
       const enforceRequired = !hasPublishWorkflow(collection) || publishStatus === "published" || publishStatus === "queued_to_publish";
       const values = await buildRecordValues(collection, { ...current, ...changes }, record.values, { enforceRequired, liveValues: record.liveValues });
-      updates.set(record.id, { record, values });
+      updates.set(record.id, { record, values, rows: [...updates.get(record.id)?.rows ?? [], index + 1] });
     } catch (error) {
       throw rowError(error, index);
     }
@@ -1244,12 +1327,53 @@ export async function importUpdates(collectionId: string, matchField: string, ro
     await assertReferencesKept(collection, record.values, values, async (referencing) => (await store.listRecords(referencing, {})).records);
   }
 
+  return { records: await saveImportUpdates(collection, [...updates.values()]), unmatched };
+}
+
+/**
+ * The records save one by one, so a failure part way leaves some saved. The
+ * error then names every row that was saved and every row that wasn't.
+ */
+async function saveImportUpdates(collection: CmsCollection, updates: Array<{ record: CmsRecord; values: Record<string, CmsRecordValue>; rows: number[] }>): Promise<CmsRecord[]> {
   const updated: CmsRecord[] = [];
-  for (const { record, values } of updates.values()) {
-    const publishStatus = hasPublishWorkflow(collection) ? importUpdateStatus(record.publishStatus) : record.publishStatus;
-    updated.push(await saveRecord(collection.id, record.id, { ...record, publishStatus, values }, record.modifiedAt));
+  const saved: Array<{ row: number; id: string }> = [];
+  const unsaved: Array<{ row: number; id: string; message?: string }> = [];
+  let failure: unknown;
+  let uncertain: number | undefined;
+  let stopped = false;
+  for (const { record, values, rows } of updates) {
+    const entries = rows.map((row) => ({ row, id: record.id }));
+    if (stopped) {
+      unsaved.push(...entries);
+      continue;
+    }
+    try {
+      const publishStatus = hasPublishWorkflow(collection) ? importUpdateStatus(record.publishStatus) : record.publishStatus;
+      updated.push(await saveRecord(collection.id, record.id, { ...record, publishStatus, values }, record.modifiedAt));
+      saved.push(...entries);
+    } catch (error) {
+      failure ??= error;
+      // A refused row says nothing about the next one. An outage or a busy site does.
+      const refused = isCmsError(error) && ["validation", "conflict", "not_found"].includes(error.code);
+      if (!refused) {
+        stopped = true;
+        if (!isRefusal(error)) uncertain = rows[0];
+      }
+      unsaved.push(...entries.map((entry) => ({ ...entry, ...(refused && { message: (error as Error).message }) })));
+    }
   }
-  return { records: updated, unmatched };
+  if (!failure) return updated;
+  if (!saved.length) throw failure;
+  saved.sort((a, b) => a.row - b.row);
+  unsaved.sort((a, b) => a.row - b.row);
+  const named = unsaved.slice(0, 10).map(({ row, message }) => message ? `row ${row} (${message.replace(/\.$/, "")})` : `${row}`);
+  const list = unsaved.some(({ message }) => message) ? named.map((item) => item.startsWith("row ") ? item : `row ${item}`).join(", ")
+    : `${unsaved.length === 1 ? "row" : "rows"} ${named.join(", ")}`;
+  const more = unsaved.length > 10 ? ` and ${unsaved.length - 10} more` : "";
+  const doubt = uncertain === undefined ? "" : ` Row ${uncertain} may have been saved, so check it.`;
+  throw new CmsError(isCmsError(failure) ? failure.code : "unavailable",
+    `${saved.length} of ${saved.length + unsaved.length} items were updated. Not updated: ${list}${more}.${doubt} Import the file again to update the rest.`,
+    { details: { saved, unsaved } });
 }
 
 function assetLocation(
@@ -1475,6 +1599,12 @@ async function validateRelease(collections: CmsCollection[], queued: Map<string,
 }
 
 export async function publishQueued(collectionId?: string, reviewed?: ReviewedRecord[], scope?: "selected"): Promise<{ published: number; revision?: string; journalRebuildFailures?: JournalRebuildFailure[] }> {
+  const { result, changed } = await siteWrite(() => publishOnce(collectionId, reviewed, scope));
+  const journalRebuildFailures = await finishPublish(changed);
+  return journalRebuildFailures.length ? { ...result, journalRebuildFailures } : result;
+}
+
+async function publishOnce(collectionId?: string, reviewed?: ReviewedRecord[], scope?: "selected") {
   const store = getDataStore();
   // Pin the live data used for dependency and uniqueness checks. The SQL
   // transaction compares this marker and all selected modification times.
@@ -1496,8 +1626,7 @@ export async function publishQueued(collectionId?: string, reviewed?: ReviewedRe
   }
 
   const changed = result.published ? collections.filter(({ id }) => queued.get(id)?.length).map(({ id }) => id) : [];
-  const journalRebuildFailures = await finishPublish(changed);
-  return journalRebuildFailures.length ? { ...result, journalRebuildFailures } : result;
+  return { result, changed };
 }
 
 /** What follows once these collections went live: deleted files, and the websites that read this journal. */
@@ -1527,6 +1656,12 @@ export async function finishPublish(changed: string[]): Promise<JournalRebuildFa
  * collections with a publish workflow can be queued at all.
  */
 export async function setPublishStatus(collectionId: string, recordIds: string[], status: PublishStatus, report?: ReportJournalFailures): Promise<CmsRecord[]> {
+  const { updated, withdrawn } = await siteWrite(() => setStatusOnce(collectionId, recordIds, status));
+  if (withdrawn) await rebuildAfterWithdrawal(collectionId, report);
+  return updated;
+}
+
+async function setStatusOnce(collectionId: string, recordIds: string[], status: PublishStatus) {
   const collection = assertWritable(getCollectionOrThrow(collectionId));
 
   if (!Array.isArray(recordIds) || recordIds.length === 0 || !recordIds.every((id) => typeof id === "string")) {
@@ -1564,8 +1699,5 @@ export async function setPublishStatus(collectionId: string, recordIds: string[]
   }
 
   const updated = await store.setPublishStatus(collection, recordIds, status);
-  if (status === "not_published" && selectedRecords.some(({ liveValues }) => liveValues)) {
-    await rebuildAfterWithdrawal(collectionId, report);
-  }
-  return updated;
+  return { updated, withdrawn: status === "not_published" && selectedRecords.some(({ liveValues }) => liveValues) };
 }

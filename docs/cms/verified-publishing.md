@@ -27,6 +27,8 @@ Apply `20261212095000_staging_content.sql` and `20261218091000_selected_publicat
 
 Selection limits which working copies become public. The website still rebuilds all pages from the resulting published snapshot, so article lists, author pages, the homepage and any other rendering of the same record stay in sync. An unpublished author or other referenced record must be published first or reviewed together with the selected item. An existing live record may still own a slug even when its draft has changed.
 
+A slug is one part of a page's address. An item with a slug of `.` or `..`, one containing `/ \ ? # %` or line breaks, or one over 255 bytes can be saved as a draft but can't be queued, previewed or published. A slug that is already live stays editable unless the website could not build it.
+
 Staging starts from current production values and overlays only the selected changes. Each staging publication replaces the previous staging snapshot. Staging never advances the production revision.
 
 Apply `schema/migrations/20261218105000_article_publication_time.sql` to every site database before deploying this API version. It stores the last article publication time separately so editing or queuing a draft leaves the live article’s structured data and sitemap dates unchanged. For older articles with unpublished edits, the migration uses the live article date or the creation date until the next publication. It leaves the editor’s modification time and version history intact.
