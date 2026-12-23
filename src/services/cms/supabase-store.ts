@@ -399,9 +399,18 @@ export class SupabaseDataStore implements CmsDataStore {
     const patchedLive = options?.liveValuesPatch && storedLive ? { ...storedLive, ...options.liveValuesPatch } : storedLive;
     const { publishStatus: status, liveValues } = resolveSavedStatus(collection, { publishStatus: stored.publishStatus, liveValues: patchedLive }, record.publishStatus, record.values);
 
+    const row = mapRecordToRow(collection, record.values, stored.values);
+    // A paid order's database guard refuses a rewrite of any other column, and
+    // reading turns NULL into "", 0 or false. Only write what really changed.
+    if (collection.id === "orders") {
+      for (const field of collection.fields) {
+        if (record.values[field.key] === stored.values[field.key]) delete row[columnForField(collection, field)];
+      }
+    }
+
     const payload: Record<string, unknown> = {
       ...await this.checkedRoutes(collection, [{ ...record, publishStatus: status }]),
-      ...mapRecordToRow(collection, record.values, stored.values),
+      ...row,
       [sys.publishStatus]: status,
       [sys.modifiedAt]: new Date().toISOString(),
       // A normal article edit (including reverting to the live copy) must

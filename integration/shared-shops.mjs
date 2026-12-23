@@ -7,6 +7,7 @@ import { paymentNoticePath, paymentSignatureHeader, signPaymentMessage, verifyPa
 import { sampleAgency, SAMPLE_PEOPLE } from "../src/domains/agency/sample.ts";
 import { signSessionToken } from "../src/domains/auth/server/index.ts";
 import { dispatch } from "../src/http/dispatch.ts";
+import { updateSystemRecord } from "../src/services/cms/service.ts";
 import { unsettledPayments } from "../src/services/finance/unsettled.ts";
 import { stageReviewed } from "../src/services/publishing/staging.ts";
 import { getServiceClient } from "../src/services/supabase.ts";
@@ -383,6 +384,36 @@ try {
       assert.equal(query(`select o.payment_status || '|' || t.provider_reference from ${shop}.orders o join ${shop}.finance_checkout_attempts t on t.id = o.payment_attempt_id;`), "paid|" + reference);
     }
     assert.equal((await recover()).checked, 0);
+
+    // Staff run an order that checkout made without a billing address --------
+    const [placed] = (await call("GET", records("orders"), { token: admin })).records.filter(row => row.values.paymentAttemptId);
+    assert.equal(query(`select concat_ws(',', billing_name, billing_address, billing_city, billing_postal_code, billing_country) = '' and billing_name is null from ${a}.orders where id='${placed.id}';`), "t");
+    const orderPath = `${records("orders")}/${placed.id}`;
+    const change = async (values, status = 200) => {
+      const current = await call("GET", orderPath, { token: admin });
+      return call("PUT", orderPath, { token: admin, status, body: {
+        expectedModifiedAt: current.modifiedAt, record: { ...current, values: { ...current.values, ...values } }
+      } });
+    };
+    const stored = () => query(`select to_jsonb(o) - array['status','notes','tracking_number','updated_at'] from ${a}.orders o where id='${placed.id}';`);
+    const facts = stored();
+    await change({});
+    await change({ status: "fulfilled" });
+    await change({ trackingNumber: "TRACK-1" });
+    await change({ notes: "Left at reception" });
+    const shipped = await change({ status: "shipped" });
+    assert.deepEqual([shipped.values.status, shipped.values.trackingNumber, shipped.values.notes], ["shipped", "TRACK-1", "Left at reception"]);
+    assert.equal(stored(), facts, "fulfilment wrote nothing else, not even over NULL");
+    // The database still refuses, for staff and for the site's own writes.
+    await change({ customerName: "Someone else" }, 409);
+    await change({ paymentStatus: "awaiting" }, 403);
+    await change({ status: "paid" }, 400);
+    for (const patch of [{ total: 1 }, { subtotal: 1 }, { customerEmail: "other@example.test" }, { customerName: "Someone else" },
+      { billingName: "Someone else" }, { paymentStatus: "awaiting" }, { status: "paid" }]) {
+      await withWorkspace({ headers: { "x-workspace": "cedar-house", "x-site": "shop" } }, true, () =>
+        assert.rejects(updateSystemRecord("orders", placed.id, patch), { code: "conflict" }, JSON.stringify(patch)), true);
+    }
+    assert.equal(stored(), facts);
 
     // Closed by hand while the customer's page is still open, then paid. This notice is lost too.
     const { payment } = await call("POST", "/shop/checkout", { key: randomUUID(), body: { ...checkout(), paymentMethod: "card" }, status: 201 });
