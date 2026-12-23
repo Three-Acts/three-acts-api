@@ -39,8 +39,15 @@ export function emailDomain(email: string): string {
   return email.slice(email.lastIndexOf("@") + 1);
 }
 
+// Line breaks and other controls, then the marks and overrides that reorder text.
+const lineControls = / *(?:[\p{Cc}\u2028\u2029] *)+/gu;
+const directionMarks = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
 export function requireName(field: string, value: unknown, label: string): string {
-  const name = typeof value === "string" ? value.trim() : "";
+  // Names reach email subjects. Tidy rather than refuse, so a stored name can still be saved.
+  const name = typeof value === "string"
+    ? value.replace(directionMarks, "").replace(lineControls, " ").trim()
+    : "";
   if (!name) throw invalid(field, `Enter a ${label}.`, "required");
   if (name.length > NAME_MAX) throw invalid(field, `Use ${NAME_MAX} characters or fewer.`);
   return name;
@@ -142,7 +149,8 @@ export function checkLogo(contentType: string, bytes: Uint8Array): LogoType {
   if (contentType === "image/svg+xml") {
     const text = new TextDecoder().decode(bytes);
     // Logos only ever show in <img>, but the file is still served as-is: keep active content out.
-    if (/<script\b|<foreignObject\b|\son[a-z]+\s*=|javascript:/i.test(text)) throw rejected();
+    // A namespace prefix (`<x:script`) or a DTD declaration can bring a script in too.
+    if (/<(?:[^\s<>/]+:)?(?:script|foreignObject)\b|<!(?:ENTITY|ATTLIST)\b|\son[a-z]+\s*=|javascript:/i.test(text)) throw rejected();
     const size = svgSize(text);
     if (!size || size.width <= 0 || Math.abs(size.width - size.height) > size.width * 0.01) throw rejected();
     return contentType;
