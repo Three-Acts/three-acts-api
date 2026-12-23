@@ -96,6 +96,18 @@ try {
   assert.match(answers.text, /Trade types: Retail, Bar/);
   assert.doesNotMatch(JSON.stringify(notice), /Retail|Line one|forms\//);
 
+  // A guest's hostile answers are refused with a reason, never stored or reported as an outage.
+  for (const [change, status, code] of [
+    [{ fields: { note: "a\u0000b" } }, 400, "validation_error"], [{ fields: { note: "a\udc00b" } }, 400, "validation_error"],
+    [{ name: "a\u0000b" }, 400, "validation_error"], [{ email: "a\u0000@example.test" }, 400, "validation_error"],
+    [{ fields: { "a\u0000": "x" } }, 400, "validation_error"], [{ fields: { nested: { deep: true } } }, 400, "validation_error"],
+    [{ fields: { note: "x".repeat(70_000) } }, 413, "submission_too_large"]
+  ]) {
+    assert.equal((await call("POST", "/forms/submit", { body: { ...open, ...change }, status })).code, code, JSON.stringify(change).slice(0, 80));
+  }
+  assert.equal((await call("POST", "/forms/submit", { body: { ...open, website: "bot" } })).submissionId, "");
+  assert.equal(emails.length, 2, "nothing refused sends a notification");
+
   await call("GET", inbox, { status: 401 });
   await call("GET", inbox, { token: editor, status: 403 });
   assert.equal((await call("GET", inbox, { token: admin, site: "shop" })).total, 0);
