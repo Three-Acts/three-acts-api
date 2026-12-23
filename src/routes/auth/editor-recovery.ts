@@ -10,7 +10,7 @@ export default withApi(["POST"], async (request, response) => {
     throw new ApiError(503, "recovery_unavailable", "Contact your workspace administrator to reset your editor password.");
   }
   const email = readJsonBody<{ email?: unknown }>(request)?.email;
-  await limitRequest(request, "editor-recovery", email, 5, true);
+  await limitRequest(request, "editor-recovery", email, 5, { agency: true });
   await requestEditorReset(email);
   ok(response, { requested: true });
 });

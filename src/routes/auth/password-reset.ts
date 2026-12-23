@@ -10,7 +10,7 @@ import { setPasswordFromLink } from "../../services/people/service.js";
 export default withApi(["POST"], async (request, response) => {
   requireShopWriteOwner();
   const body = readJsonBody<{ token?: unknown; password?: unknown }>(request);
-  await limitRequest(request, "password", body?.token, 10);
+  await limitRequest(request, "password", body?.token, 10, { siteWide: false });
   await setPasswordFromLink(body?.token, body?.password);
   ok(response, { updated: true });
 }, "required", "auth");

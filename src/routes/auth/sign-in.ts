@@ -6,6 +6,7 @@ import { signIn } from "../../services/auth/service.js";
 /** POST /api/auth/sign-in  body SignInRequest ({ email, password, scope? }) -> Session */
 export default withApi(["POST"], async (request, response) => {
   const body = readJsonBody<SignInRequest>(request);
-  await limitRequest(request, "sign-in", body?.email, 15, body?.scope === "cms");
+  // 15 guesses at an account from one address every 10 minutes, 150 from all addresses together.
+  await limitRequest(request, "sign-in", body?.email, 15, { agency: body?.scope === "cms", subjectCeiling: 150, siteWide: false });
   ok(response, await signIn(body));
 }, "optional");

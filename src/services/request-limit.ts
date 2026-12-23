@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { isIPv6 } from "node:net";
 import { createClient } from "@supabase/supabase-js";
 import type { VercelRequest } from "@vercel/node";
 import { getAuthSecret } from "./auth/config.js";
@@ -34,9 +35,24 @@ function siteLimitClient() {
   return (sharedCms() ? agencyLimitClient() : currentWorkspace() && getServiceClient()) || unavailable();
 }
 
+/** One connection usually holds a whole IPv6 /64, so it counts as one address. */
+function addressBlock(ip: string): string {
+  const bare = ip.split("%")[0];
+  if (!isIPv6(bare)) return ip;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(bare)?.[1];
+  if (mapped) return mapped;
+  const [head, tail] = bare.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  // A trailing dotted quad stands for two groups. "::" stands for the groups left out.
+  const written = left.length + right.length + (bare.includes(".") ? 1 : 0);
+  const groups = [...left, ...Array<string>(8 - written).fill("0"), ...right];
+  return groups.slice(0, 4).map((group) => Number.parseInt(group, 16).toString(16)).join(":") + "::/64";
+}
+
 export function requestAddress(request: VercelRequest): string | undefined {
   const ip = (process.env.VERCEL && request.headers["x-vercel-forwarded-for"]) || request.socket?.remoteAddress;
-  return typeof ip === "string" && ip ? ip : undefined;
+  return typeof ip === "string" && ip ? addressBlock(ip) : undefined;
 }
 
 const LOCAL_WINDOW_MS = 10 * 60 * 1000;
@@ -58,8 +74,27 @@ export async function consumeSiteBudget(action: string, kind: string, value: str
   return ++entry.hits <= maximum;
 }
 
+type Limits = {
+  /** Count in the agency's database, across all its sites. */
+  agency?: boolean;
+  /**
+   * For routes where anyone can name someone else's email: `max` then applies to
+   * that email from one address, so a stranger can't use up its owner's
+   * attempts, and this higher number caps it across every address.
+   */
+  subjectCeiling?: number;
+  /**
+   * False where the shared allowance would let strangers refuse everyone. Keep it
+   * where an anonymous caller can create records or send email.
+   */
+  siteWide?: boolean;
+};
+
 /** Server-side budgets shared across replicas. Neither email nor address is stored. */
-export async function limitRequest(request: VercelRequest, action: string, subject: unknown, max: number, agency = false) {
+export async function limitRequest(
+  request: VercelRequest, action: string, subject: unknown, max: number,
+  { agency = false, subjectCeiling, siteWide = true }: Limits = {}
+) {
   if (!isHosted()) return;
   const client = agency ? agencyLimitClient() : siteLimitClient();
   const scope = agency ? "cms" : siteKey();
@@ -70,6 +105,11 @@ export async function limitRequest(request: VercelRequest, action: string, subje
   }
   const ip = requestAddress(request);
   if (ip) await limit("address", ip, 80);
-  if (typeof subject === "string" && subject.trim()) await limit("subject", subject.trim().toLowerCase(), max);
-  await limit("site", "*", 1000);
+  const who = typeof subject === "string" ? subject.trim().toLowerCase() : "";
+  if (who) {
+    // Order matters: an address that is refused here adds nothing to the ceiling.
+    if (subjectCeiling && ip) await limit("subject-address", JSON.stringify([who, ip]), max);
+    await limit("subject", who, subjectCeiling ?? max);
+  }
+  if (siteWide) await limit("site", "*", 1000);
 }

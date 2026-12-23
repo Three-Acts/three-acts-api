@@ -2,7 +2,7 @@ import { requireFeature } from "../features.js";
 import { timingSafeEqual } from "node:crypto";
 import { CmsError, collectionRegistry, type CmsRecordValue } from "../../domains/cms-schema/index.js";
 import type { AuthScope, AuthUser, Session, SignInRequest, SignUpInput, UpdateAccountRequest } from "../../domains/auth/index.js";
-import { hashPassword, verifyPassword } from "../../domains/auth/server/index.js";
+import { DUMMY_PASSWORD_HASH, hashPassword, verifyPassword } from "../../domains/auth/server/index.js";
 import { toCustomer, type Customer } from "../../domains/ecommerce/index.js";
 import { createSystemRecord, findRecords, getRecord, updateSystemRecord } from "../cms/service.js";
 import { getDataStore } from "../cms/resolve-store.js";
@@ -112,14 +112,17 @@ function timingSafeStringEqual(expectedValue: string, actualValue: string): bool
 async function signInAgency(email: string, password: string): Promise<Session> {
   const { doc } = await loadAgency({ fresh: true });
   const person = findPersonByEmail(doc, email);
-  if (!person || !canSignIn(doc, person.id)) throw unauthorized();
-  if (person.passwordHash) {
-    if (!(await verifyPassword(password, person.passwordHash))) throw unauthorized();
+  const member = person && canSignIn(doc, person.id) ? person : undefined;
+  // Always one hash, so the time taken doesn't say whether the email has an account.
+  const matches = await verifyPassword(password, member?.passwordHash ?? DUMMY_PASSWORD_HASH);
+  if (!member) throw unauthorized();
+  if (member.passwordHash) {
+    if (!matches) throw unauthorized();
   } else if (isHosted() || agencyStoreKind() === "supabase" || getCmsAuthMode() !== "open") {
     throw unauthorized();
   }
-  await touchPerson(doc, person.id);
-  return issueSession({ id: person.id, email: person.email, name: person.name, scope: "cms", sessionVersion: person.sessionVersion });
+  await touchPerson(doc, member.id);
+  return issueSession({ id: member.id, email: member.email, name: member.name, scope: "cms", sessionVersion: member.sessionVersion });
 }
 
 async function signInCms(email: string, password: string): Promise<Session> {
@@ -160,11 +163,15 @@ async function verifyShopper(email: string, password: string, allowOpenPasswords
     if (identity.passwordHash && (await verifyPassword(password, identity.passwordHash))) {
       throw new CmsError("forbidden", "This account is disabled. Contact the site to have it turned back on.");
     }
+    if (!identity.passwordHash) await verifyPassword(password, DUMMY_PASSWORD_HASH);
     throw unauthorized();
   }
 
   if (!identity) {
-    if (!allowOpenPasswords || identityStore.registerCustomer) throw unauthorized();
+    if (!allowOpenPasswords || identityStore.registerCustomer) {
+      await verifyPassword(password, DUMMY_PASSWORD_HASH);
+      throw unauthorized();
+    }
     const matchingCustomers = await findRecords("customers", (record) => normalizeEmail(record.values.email) === email);
     const customer = matchingCustomers[0];
     if (!customer) {
@@ -184,6 +191,7 @@ async function verifyShopper(email: string, password: string, allowOpenPasswords
     }
   } else {
     // Even local demo shortcuts must not bypass a pending invitation.
+    await verifyPassword(password, DUMMY_PASSWORD_HASH);
     throw unauthorized();
   }
 
@@ -204,7 +212,7 @@ export async function signIn(input: SignInRequest): Promise<Session> {
   const email = normalizeEmail(input?.email);
   const password = typeof input?.password === "string" ? input.password : "";
 
-  if (!email || !password) {
+  if (!email || !password || typedTextProblem(email)) {
     throw unauthorized();
   }
 
