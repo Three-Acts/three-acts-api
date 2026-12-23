@@ -216,6 +216,36 @@ function parseDateTime(text: string): string | null {
   return /^(?!0000)\d{4}-/.test(iso) ? iso : null;
 }
 
+/** Nothing was given, so there is nothing to lose. */
+function isNoMedia(value: unknown): boolean {
+  if (value === null || value === undefined || (typeof value === "string" && !value.trim())) return true;
+  if (Array.isArray(value)) return value.every(isNoMedia);
+  return typeof value === "object" && Object.values(value as object).every((item) => item === null || item === "");
+}
+
+/**
+ * Whether an image, gallery, video or file value can't be read, or would lose
+ * items when read. The parsers answer both with less than was given.
+ */
+function isUnreadableMedia(type: "image" | "image-gallery" | "video" | "file", raw: unknown): boolean {
+  let value = raw;
+  if (typeof raw === "string") {
+    const text = raw.trim();
+    try {
+      value = JSON.parse(text);
+    } catch {
+      // A bare URL, except in a gallery or where JSON was evidently meant.
+      return text !== "" && (type === "image-gallery" || /^[[{]/.test(text));
+    }
+    // A JSON string holding a URL.
+    if (typeof value === "string") return false;
+  }
+  const items = (Array.isArray(value) ? value : [value]).filter((item) => !isNoMedia(item));
+  if (type !== "image-gallery" && items.length > 1) return true;
+  const parse = type === "video" ? parseVideoValue : type === "file" ? parseFileValue : parseImageValue;
+  return items.some((item) => Array.isArray(item) || (typeof item !== "string" && (typeof item !== "object" || !parse(item))));
+}
+
 /**
  * Validates and normalizes a single field's incoming value: select values
  * must be one of the configured options, numbers/booleans must coerce
@@ -225,7 +255,11 @@ function parseDateTime(text: string): string | null {
  * empty record and fill it in, so emptiness is only rejected when
  * `enforceRequired` is set (saving as published / queued to publish).
  */
-export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforceRequired: boolean): CmsRecordValue {
+export function validateFieldValue(
+  field: CmsField, raw: CmsRecordValue, enforceRequired: boolean,
+  /** The value is the one already stored, so it mustn't stop the other fields being saved. */
+  unchanged = false
+): CmsRecordValue {
   if (typeof raw === "string") {
     if (UNSTORABLE_TEXT.test(raw)) throw validationError(field, `${field.label} contains characters that can’t be saved. Delete them or type the text again.`);
   }
@@ -240,7 +274,7 @@ export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforce
     const single = { ...field, cardinality: "single" as const, required: field.itemRequired } as CmsField;
     const normalized = items.map((item, index) => {
       try {
-        const value = validateFieldValue(single, item, enforceRequired);
+        const value = validateFieldValue(single, item, enforceRequired, unchanged);
         if (["image", "video", "file"].includes(field.type) && item && (!value || (typeof item === "string" && !item.trim().startsWith("{") && !/^(https?:\/\/|\/|blob:)/.test(item)))) throw validationError(field, `${field.label} contains invalid media.`);
         return value;
       }
@@ -254,7 +288,7 @@ export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforce
     if (!item) { if (enforceRequired && field.required) throw validationError(field, `${field.label} is required.`); return ""; }
     const values: Record<string, CmsRecordValue> = {};
     for (const child of field.fields) {
-      try { values[child.key] = validateFieldValue(child, item.values[child.key], enforceRequired); }
+      try { values[child.key] = validateFieldValue(child, item.values[child.key], enforceRequired, unchanged); }
       catch (error) {
         if (isCmsError(error) && error.code === "validation") throw new CmsError("validation", error.message, { details: { field: field.key } });
         throw error;
@@ -266,6 +300,14 @@ export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforce
     if (raw === "" || raw === null || raw === undefined) { if (enforceRequired && field.required) throw validationError(field, `${field.label} is required.`); return ""; }
     if (typeof raw !== "string" || !raw.trim()) throw validationError(field, `${field.label} must contain a record ID.`);
     return raw;
+  }
+  if ((field.type === "image" || field.type === "image-gallery" || field.type === "video" || field.type === "file") &&
+      isUnreadableMedia(field.type, raw)) {
+    // Stored by something else: keep it as it is rather than empty it.
+    if (unchanged && !(enforceRequired && field.required)) return raw;
+    throw validationError(field, field.type === "image-gallery"
+      ? `${field.label} has an image that can’t be read. Give each one as a URL or {"src":"…"}, in a list.`
+      : `${field.label} can’t be read. Give one URL or {"src":"…"}.`);
   }
   switch (field.type) {
     case "text":

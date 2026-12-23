@@ -213,7 +213,8 @@ async function buildRecordValues(
       continue;
     }
     const protectedRaw = allowReadOnlyInput ? raw : preserveReadOnlyChildren(field, raw, existingValues?.[field.key]);
-    values[field.key] = issues.attempt(() => validateFieldValue(field, protectedRaw, enforceRequired), protectedRaw);
+    const unchanged = existingValues !== undefined && raw === existingValues[field.key];
+    values[field.key] = issues.attempt(() => validateFieldValue(field, protectedRaw, enforceRequired, unchanged), protectedRaw);
   }
 
   if (enforceRequired && !allowReadOnlyInput) {

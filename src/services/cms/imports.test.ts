@@ -181,9 +181,8 @@ test("a product import fetches linked images into Assets and points the product 
   assert.equal(assets.length, assetsBefore + 1);
   assert.equal(assets.find((asset) => asset.values.file === image.src)?.values.assetName, "mug front.jpg");
 
-  // Without the option a link is left alone.
-  const [plain] = await importRecords("products", [{ title: "Cup", sku: "IMP-CUP-1", images: "https://cdn.example/cup.jpg" }]);
-  assert.deepEqual(parseImageGallery(plain.values.images), []);
+  // Without the option a gallery can't take a bare link. It is refused, not emptied.
+  await assert.rejects(importRecords("products", [{ title: "Cup", sku: "IMP-CUP-1", images: "https://cdn.example/cup.jpg" }]), isValidation(/^Import row 1: Images has an image that can’t be read/));
 });
 
 test("an image that can't be used refuses the import, names the row and adds nothing to Assets", async (t) => {
@@ -346,4 +345,37 @@ test("a redirect import saves the good rows and names every refused one", async 
   const saved = await sources();
   assert.ok(saved.includes("old-one") && saved.includes("old-two") && !saved.includes("old-three"));
   await assert.rejects(importRecords("redirect-rules", [{ sourcePath: "a?b", targetUrl: "/new" }]), isValidation(/^1 row wasn’t imported\. Row 1: /));
+});
+
+test("an image, gallery, video or file value that can't be read is refused, never emptied", async (t) => {
+  setup(t);
+  const [product] = await findRecords("products", () => true);
+  const save = (collection: string, record: CmsRecord, values: CmsRecord["values"]) =>
+    saveRecord(collection, record.id, { ...record, publishStatus: "draft", values: { ...record.values, ...values } });
+  const bad = (field: string) => (error: unknown) => error instanceof CmsError && error.code === "validation" &&
+    (error.details as { field: string }).field === field && /can’t be read/.test(error.message);
+
+  for (const images of [[{ url: "https://a.example/new.webp" }], '[{"src":"/a.webp"}', "a.webp|b.webp", "https://a.example/new.webp", 5, ["/a.webp", {}, { alt: "b" }]]) {
+    await assert.rejects(save("products", product, { images: images as string }), bad("images"), JSON.stringify(images));
+    await assert.rejects(importUpdates("products", "slug", [{ slug: product.values.slug, images: images as string }]), /can’t be read/);
+  }
+  const [article] = await findRecords("articles", () => true);
+  for (const coverImage of [{ url: "/a.webp" }, 7, true, '{"src":"/a.webp"', ["/a.webp", "/b.webp"]]) {
+    await assert.rejects(save("articles", article, { coverImage: coverImage as string }), bad("coverImage"), JSON.stringify(coverImage));
+  }
+  assert.deepEqual((await getRecord("products", product.id)).values.images, product.values.images);
+
+  // Emptying, and the forms that were read before, still work.
+  assert.equal((await save("articles", article, { coverImage: "" })).values.coverImage, "");
+  const two = await save("products", await getRecord("products", product.id), { images: ["/a.webp", { src: "/b.webp" }] as unknown as string });
+  assert.deepEqual(parseImageGallery(two.values.images).map(({ src }) => src), ["/a.webp", "/b.webp"]);
+  assert.equal((await save("products", two, { images: "[]" })).values.images, "[]");
+
+  // What is already stored stays as it is while other fields are saved.
+  const store = getDataStore();
+  const collection = getCollectionOrThrow("products");
+  const current = await getRecord("products", product.id);
+  await store.updateRecord(collection, { ...current, values: { ...current.values, images: "a.webp|b.webp" } });
+  const renamed = await save("products", await getRecord("products", product.id), { title: "Renamed" });
+  assert.deepEqual([renamed.values.title, renamed.values.images], ["Renamed", "a.webp|b.webp"]);
 });
