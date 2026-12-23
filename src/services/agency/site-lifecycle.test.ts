@@ -6,6 +6,7 @@ import type { AgencyDocument, SiteHosting, WorkspaceView } from "../../domains/a
 import { SAMPLE_PEOPLE as P, sampleAgency } from "../../domains/agency/sample.js";
 import agency from "../../routes/cms/agency/[...path].js";
 import type { ApiResponse } from "../http.js";
+import { withWorkspace, workspaceEnv } from "../workspaces.js";
 import { loadAgency, mutateAgency, setAgencyStoreForTests } from "./service.js";
 import { MemoryAgencyStore } from "./store.js";
 
@@ -176,20 +177,111 @@ test("site routes rename, archive, restore and duplicate for the people allowed 
   assert.deepEqual(copied.sites.at(-1), { slug: "copy", name: "Copy", projectKey: "copy" });
 });
 
-test("an archived site's payment settings still stop its workspace from being deleted", async t => {
-  setup(t);
+test("a shop is archived in one step, and its workspace is deleted only once every shop is closed and settled", async t => {
+  const database = "https://database.example.test";
+  const prefix = "WORKSPACE_CEDAR_HOUSE__SITE_SHOP_";
+  setup(t, { [prefix + "SUPABASE_URL"]: database, [prefix + "SUPABASE_SERVICE_ROLE_KEY"]: "database-fixture" });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-22T08:00:00.000Z") });
+  type Row = { status: string; recovery_issue: string | null; payable_until: string | null; created_at: string };
+  let found: Row[] | { status: number; code: string } = [];
+  const row = (status: string, recovery_issue: string | null = null, payable_until: string | null = null): Row =>
+    ({ status, recovery_issue, payable_until, created_at: new Date().toISOString() });
+  let products = 1;
+  t.mock.method(globalThis, "fetch", async (input: URL | string) => {
+    const url = new URL(input);
+    assert.equal(url.origin, database);
+    if (!url.pathname.endsWith("/finance_checkout_attempts")) {
+      return Response.json([], { headers: { "Content-Range": `*/${url.pathname.endsWith("/products") ? products : 0}` } });
+    }
+    if (!Array.isArray(found)) return Response.json({ code: found.code, message: "fixture" }, { status: found.status });
+    assert.equal(url.searchParams.get("site_key"), "eq.cedar-house/shop");
+    assert.equal(url.searchParams.get("or"),
+      `(status.eq.reserved,status.eq.pending,recovery_issue.not.is.null,payable_until.not.lte.${new Date().toISOString()})`);
+    return Response.json(found, { headers: { "Content-Range": `0-0/${found.length}` } });
+  });
+  const shop = sites + "/shop";
+  const archive = () => api("DELETE", shop, hannah);
+  const restore = async () => data(await api("POST", shop + "/restore", hannah, {}));
+  const remove = () => api("DELETE", "workspaces/cedar-house", ama);
+  const stored = async () => (await loadAgency({ fresh: true })).doc.workspaces.find(({ key }) => key === "cedar-house")!
+    .sites.find(({ slug }) => slug === "shop")!;
+  const unsettled = async (attempt: () => Promise<Result>) => refused(await attempt(), 409, "payments_unsettled").message;
+
+  // The other sites have no database, so they never had a shop.
   data(await api("DELETE", sites + "/journal", hannah));
-  process.env.WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_STRIPE_WEBHOOK_SECRET = "whsec_fixture";
-  refused(await api("DELETE", "workspaces/cedar-house", ama), 409, "finance_site_active");
-  delete process.env.WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_STRIPE_WEBHOOK_SECRET;
-  assert.equal((await api("DELETE", "workspaces/cedar-house", ama)).status, 200);
+  assert.equal(refused(await remove(), 409, "shop_active").message, "Archive Shop first. Then wait a minute and try again.");
+
+  // Only what a person has to do keeps a shop from being archived. Open payments settle afterwards.
+  const page = row("expired", null, new Date(Date.now() + 40 * 60_000).toISOString());
+  const late = "Money arrived for 1 checkout on Shop after it ended. Check it at the top of Orders, then mark it as handled.";
+  const cases: [Row[], string][] = [
+    [[row("expired", "late_payment"), row("pending")], late],
+    [[page, row("reserved")],
+      "1 payment on Shop was closed, but the customer’s payment page may still be open. Wait up to 40 minutes, then try again."],
+    [[page, page, row("failed", "mismatch"), row("expired", "credentials"), row("pending")],
+      "Money arrived for 2 checkouts on Shop after they ended. Check them at the top of Orders, then mark them as handled. " +
+      "2 payments on Shop were closed, but the customers’ payment pages may still be open. Wait up to 40 minutes, then try again."]
+  ];
+  for (const [rows, message] of cases) {
+    found = rows;
+    assert.equal(await unsettled(archive), message);
+  }
+  found = { status: 500, code: "XX000" };
+  refused(await archive(), 503, "payment_attempts_unavailable");
+  found = [row("reserved"), row("pending", "unavailable")];
+  refused(await api("DELETE", shop, daniel), 403, "forbidden");
+  const before = await stored();
+  data(await archive());
+  await restore();
+  assert.deepEqual(await stored(), before, "the shop comes back as it was, still selling");
+  refused(await remove(), 409, "shop_active");
+  data(await archive());
+
+  // Deleting waits for all of it: nothing settles a payment once the workspace is gone.
+  assert.match(refused(await remove(), 409, "shop_closing").message, /^Shop was archived less than a minute ago\. Wait a minute /);
+  t.mock.timers.tick(59_000);
+  refused(await remove(), 409, "shop_closing");
+  t.mock.timers.tick(1000);
+  assert.equal(await unsettled(remove), "2 payments are still open on Shop. Wait for them to finish.");
+  found = [page];
+  assert.match(await unsettled(remove), /Wait up to 39 minutes, then try again\.$/);
+  // Nobody can open an archived site, so it has to come back once a person is needed.
+  found = [row("expired", "late_payment")];
+  assert.equal(await unsettled(remove), late + " Shop is archived, so restore it first.");
+  found = [row("pending")];
+  t.mock.timers.tick(2 * 60 * 60_000);
+  assert.equal(await unsettled(remove),
+    "1 payment is still open on Shop. Wait for it to finish, or check it at the top of Orders. Shop is archived, so restore it first.");
+  found = { status: 500, code: "XX000" };
+  refused(await remove(), 503, "payment_attempts_unavailable");
+
+  // A shop that is switched off is closed too, and archiving it doesn't start another minute.
+  await restore();
+  found = [];
+  products = 0;
+  const sell = async (features: string[]) => assert.equal((await api("PATCH", shop + "/features", hannah, { features })).status, 200);
+  await sell(["forms"]);
+  const { shopOffAt } = await stored();
+  assert.equal(shopOffAt, new Date().toISOString());
+  assert.match(refused(await remove(), 409, "shop_closing").message, /^The shop on Shop was turned off less than a minute ago\./);
+  t.mock.timers.tick(59_000);
+  await sell([]);
+  assert.equal((await stored()).shopOffAt, shopOffAt, "another change keeps the original time");
+  refused(await remove(), 409, "shop_closing");
+  t.mock.timers.tick(1000);
+  found = [row("pending")];
+  assert.equal(await unsettled(remove), "1 payment is still open on Shop. Wait for it to finish, or check it at the top of Orders.");
+  data(await archive());
+  // A database whose payment tables were never installed has no payments.
+  found = { status: 404, code: "PGRST205" };
+  assert.equal((await remove()).status, 200);
 });
 
 test("duplicating a managed site sets up its own hosting with the copied settings", async t => {
   const doc = sampleAgency();
   const source = Object.assign(doc.workspaces[0].sites.find(({ slug }) => slug === "journal")!, {
     collections: [{ id: "custom-shows", label: "Shows", fields: [] }], schemaVersion: 2, features: ["analytics"],
-    config: { version: 1, secrets: { RESEND_API_KEY: { cipher: "private-cipher" } } }
+    config: { version: 1, email: { from: "news@cedar.example" } }
   });
   setup(t, hosted, doc);
   const state = providers(t);
@@ -201,7 +293,7 @@ test("duplicating a managed site sets up its own hosting with the copied setting
   assert.deepEqual(state.creates, ["repo", "production", "staging"]);
   const stored = (await loadAgency()).doc.workspaces[0].sites.find(({ slug }) => slug === "launch")!;
   assert.deepEqual(stored.collections, source.collections);
-  assert.deepEqual((stored as { config?: unknown }).config, { version: 1 });
+  assert.deepEqual(stored.config, source.config);
   refused(await api("PATCH", sites + "/launch", hannah, { siteUrl: "https://launch.example" }), 422, "address_managed");
   // The hosting binding waits with an archived site and returns with it.
   const before = await binding();
@@ -445,6 +537,26 @@ test("a storage bucket that was there before the site is refused", async t => {
   // A new bucket passes the ownership check. This fixture has no R2 zone, so storage setup itself then stops.
   state.bucket = new Date().toISOString();
   assert.match((await retry()).problem!.message, /couldn’t be set up/);
+});
+
+test("only a site's production website gets its payment key, and the API reads the same one", async t => {
+  setup(t, hosted);
+  const state = providers(t);
+  assert.equal(launch(data(await api("POST", sites, ama, request))).state, "ready");
+  assert.equal(launch(data(await api("POST", sites, ama, { ...request, slug: "launch-two" }))).state, "ready");
+  const saved = state.env.filter(({ key }) => key === "PAYMENT_SITE_SECRET");
+  assert.deepEqual(saved.map(({ project, type, target }) => ({ project, type, target })),
+    ["launch", "launch-two"].map(project => ({ project, type: "sensitive", target: ["production"] })));
+  Object.assign(process.env, { AGENCY_SUPABASE_URL: "https://agency.example.test", AGENCY_SUPABASE_SERVICE_ROLE_KEY: "fixture" });
+  const read = (site: string) => withWorkspace({ headers: { "x-workspace": "cedar-house", "x-site": site } }, true,
+    () => workspaceEnv("PAYMENT_SITE_SECRET"), true);
+  assert.deepEqual([await read("launch"), await read("launch-two")], saved.map(({ value }) => value));
+  const values = new Set([...saved, ...state.env.filter(({ key }) => key === "STAGING_CONTENT_SECRET")].map(({ value }) => value));
+  assert.equal(values.size, 4, "every key is different");
+  assert.ok([...values].every(value => /^[0-9a-f]{64}$/.test(value)));
+  // A binding to another Vercel team is not trusted for its key either.
+  process.env.SOURCE_VERCEL_TEAM_ID = "team_other";
+  assert.equal(await read("launch"), undefined);
 });
 
 test("new sites can install the private SDK package only when the server has a token for it", async t => {

@@ -209,8 +209,11 @@ website database. Deploy the matching API, Web and Source revisions together.
 | [103100](migrations/20261218103100_record_versions.sql) | Capture editable record history |
 | [104000](migrations/20261218104000_account_access_history.sql) | Record account access changes |
 | [105000](migrations/20261218105000_article_publication_time.sql) | Keep public article dates stable while editing drafts |
+| [20261222084903](migrations/20261222084903_test_payments.sql) | Record whether a payment was a test |
 | [20261222085012](migrations/20261222085012_staging-indexing.sql) | Add the staging indexing setting |
 | [20261222085702](migrations/20261222085702_page-noindex.sql) | Add the page setting that hides a page from search engines |
+| [20261222093000](migrations/20261222093000_late_payments.sql) | Keep late payments for review and let an administrator close a payment |
+| [20261222100000](migrations/20261222100000_payment_review.sql) | Show who a payment to review is from, and what the provider reported. Clear a customer's details 30 days after an unpaid checkout ended |
 
 Follow the [worker setup](../docs/cms/scheduled-publishing.md) to enable
 scheduling. Check the first heartbeat before offering scheduled publishing.

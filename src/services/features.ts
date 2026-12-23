@@ -1,14 +1,16 @@
-import { LEGACY_SITE_FEATURES, SITE_FEATURES, parseSiteFeatures, type SiteFeature } from "../contracts/site-contract.js";
+import { LEGACY_SITE_FEATURES, SHOP_FEATURES, SITE_FEATURES, parseSiteFeatures, type SiteFeature } from "../contracts/site-contract.js";
 import { sharedCms, currentAgency, currentSite, currentWorkspace, environmentPrefix, MAIN_SITE_SLUG, DEFAULT_WORKSPACE } from "./workspaces.js";
 import { ApiError } from "./http.js";
 import { canManageShopAtSite, sharedShopBinding, shopFeatureConflict, unconfigured } from "./shop/project-binding.js";
 
-/** Accounts and commerce need a dedicated database. */
-export const sharedSiteFeatures: ReadonlySet<SiteFeature> = new Set(["analytics", "forms"]);
+/** A shared site gets its own shop when one of these features is turned on. */
+export function needsShop(features: readonly SiteFeature[]): boolean {
+  return features.some((feature) => SHOP_FEATURES.has(feature));
+}
 
 /** What the current installation can turn on for a website. */
 export function availableSiteFeatures(): SiteFeature[] {
-  return SITE_FEATURES.filter((feature) => !sharedCms() || sharedSiteFeatures.has(feature));
+  return [...SITE_FEATURES];
 }
 
 function configuredEnvironmentFeatures(workspaceKey: string, siteSlug: string): string | undefined {
@@ -34,7 +36,17 @@ export function inheritedSiteFeatures(workspaceKey: string, siteSlug: string): S
     : resolveFeatureConfiguration([...new Set(value.split(",").map((part) => part.trim()).filter(Boolean))]);
 }
 
-function effectiveSiteFeatures(workspaceKey: string, site: { slug: string; features?: SiteFeature[] }): SiteFeature[] {
+/** What a website gets when its own choice is cleared. A configuration that can't be read mustn't hide the choice it has. */
+export function defaultSiteFeatures(workspaceKey: string, siteSlug: string): { defaults?: SiteFeature[] } {
+  try {
+    return { defaults: inheritedSiteFeatures(workspaceKey, siteSlug) };
+  } catch {
+    return {};
+  }
+}
+
+/** What a website has turned on, from its saved override or the server's configuration. */
+export function effectiveSiteFeatures(workspaceKey: string, site: { slug: string; features?: SiteFeature[] }): SiteFeature[] {
   return site.features === undefined
     ? inheritedSiteFeatures(workspaceKey, site.slug)
     : resolveFeatureConfiguration(site.features);
@@ -44,8 +56,8 @@ export function siteFeatures(): SiteFeature[] {
   const workspaceKey = currentWorkspace()?.key ?? DEFAULT_WORKSPACE;
   const site = currentSite() ?? { slug: MAIN_SITE_SLUG };
   const features = effectiveSiteFeatures(workspaceKey, site);
-  if (sharedCms() && features.some((feature) => !sharedSiteFeatures.has(feature))) {
-    throw new ApiError(503, "features_unconfigured", "This site requires a dedicated transactional backend.");
+  if (sharedCms() && needsShop(features) && !currentSite()?.shop) {
+    throw new ApiError(503, "features_unconfigured", "This site’s shop isn’t installed. Save its features again to install it.");
   }
   const shop = sharedShopBinding();
   if (shopFeatureConflict(shop, site.slug, features)) unconfigured();

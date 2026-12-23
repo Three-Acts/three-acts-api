@@ -1,4 +1,4 @@
-import { LEGACY_SITE_FEATURES, parseSiteFeatures, type SiteFeature, type SiteFeatureSettings } from "../../contracts/site-contract.js";
+import { LEGACY_SITE_FEATURES, SHOP_FEATURES, SITE_FEATURES, parseSiteFeatures, type SiteFeature, type SiteFeatureSettings } from "../../contracts/site-contract.js";
 import {
   adminMembers,
   agencyCapabilities,
@@ -26,7 +26,6 @@ import {
   type Workspace,
   type WorkspaceRole
 } from "./model.js";
-import { configWithoutSecrets } from "./site-config.js";
 import {
   emailDomain,
   normalizeDomains,
@@ -619,7 +618,7 @@ export type DuplicateSiteInput = {
   inherited?: () => SiteFeature[];
 };
 
-/** A new, empty site with the source's setup. Content, media, addresses and secrets stay with the source. */
+/** A new, empty site with the source's setup. Content, media and addresses stay with the source. */
 export const duplicateSite: Command<DuplicateSiteInput, Site> = (doc, context, input) => {
   const workspace = workspaceFor(doc, context, input.key);
   if (!isAgencyAdmin(doc, context.actorId)) throw forbidden("An agency administrator must duplicate a site.");
@@ -628,11 +627,12 @@ export const duplicateSite: Command<DuplicateSiteInput, Site> = (doc, context, i
   const copy: Site = createSite(doc, context, {
     key: workspace.key, name: input.name, slug: input.slug, projectKey: source.projectKey
   });
-  copy.features = [...features];
+  // The copy starts without a shop. Its own is installed after it exists, and these features are turned on then.
+  copy.features = source.shop ? features.filter((feature) => !SHOP_FEATURES.has(feature)) : [...features];
   if (source.collections) copy.collections = structuredClone(source.collections);
   if (source.schemaVersion !== undefined) copy.schemaVersion = source.schemaVersion;
   if (source.forms !== undefined) copy.forms = structuredClone(source.forms);
-  if (source.config) copy.config = configWithoutSecrets(source.config);
+  if (source.config) copy.config = structuredClone(source.config);
   return copy;
 };
 
@@ -690,13 +690,26 @@ export const siteFeatureSettings: Command<SiteFeatureTarget, SiteFeatureSettings
 
 type UpdateSiteFeatureTarget = SiteFeatureTarget & {
   features: unknown;
-  validate?: (workspace: Workspace, site: Site, features: readonly SiteFeature[]) => void;
+  /** The site's shop has just been installed, or already was. */
+  shopInstalled?: boolean;
+  /** `removed` lists what this save switches off. */
+  validate?: (workspace: Workspace, site: Site, features: readonly SiteFeature[], removed: readonly SiteFeature[]) => void;
 };
+
+/** Settings that can't be read count as everything, so saving over them skips no check and still closes the shop. */
+function savedFeatures(site: Site, inherited?: () => SiteFeature[]): readonly SiteFeature[] {
+  try {
+    return configuredSiteFeatureSettings(site, inherited).features;
+  } catch {
+    return SITE_FEATURES;
+  }
+}
 
 export const setSiteFeatures: Command<UpdateSiteFeatureTarget, SiteFeatureSettings> = (doc, context, input) => {
   const workspace = workspaceFor(doc, context, input.key);
   if (!workspaceCapabilities(doc, context.actorId, workspace).manageSites) throw forbidden();
   const site = requireSite(workspace, input.siteSlug);
+  const previous = savedFeatures(site, input.inherited);
   if (input.features === null) {
     delete site.features;
   } else {
@@ -706,8 +719,12 @@ export const setSiteFeatures: Command<UpdateSiteFeatureTarget, SiteFeatureSettin
       throw invalid("features", error instanceof Error ? error.message : "Choose supported website capabilities.");
     }
   }
+  if (input.shopInstalled) site.shop = true;
   const settings = configuredSiteFeatureSettings(site, input.inherited);
-  input.validate?.(workspace, site, settings.features);
+  const removed = previous.filter((feature) => !settings.features.includes(feature));
+  input.validate?.(workspace, site, settings.features, removed);
+  if (settings.features.includes("commerce")) delete site.shopOffAt;
+  else if (removed.includes("commerce")) site.shopOffAt = context.now;
   return settings;
 };
 

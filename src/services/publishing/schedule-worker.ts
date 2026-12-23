@@ -1,9 +1,10 @@
 import type { PublishTarget, ReviewedRecord } from "../../domains/cms-schema/index.js";
-import { loadAgency, recordSitePublish } from "../agency/service.js";
+import { recordSitePublish } from "../agency/service.js";
 import { collectDeletedFilesQuietly, publishQueued } from "../cms/service.js";
 import { ApiError, toApiError } from "../http.js";
+import { eachSite } from "../site-worker.js";
 import { getDeploymentStatus, triggerDeploy } from "../vercel.js";
-import { agencyEnabled, configuredWorkspaces, environmentPrefix, siteKey, withWorkspace } from "../workspaces.js";
+import { agencyEnabled, environmentPrefix, siteKey } from "../workspaces.js";
 import { deploymentRevision, verifiedLiveSince, verifyDeployments } from "./revision.js";
 import { canSchedule, scheduleDatabase, scheduleTable, unavailable } from "./schedules.js";
 import { requireEnvironment } from "./service.js";
@@ -108,25 +109,9 @@ async function runSite() {
   if (failed) unavailable();
 }
 
-/** Select sites from the authoritative directory. Caller headers never choose a tenant. */
 export async function runPublicationSchedules() {
-  const workspaces = agencyEnabled() ? (await loadAgency({ fresh: true })).doc.workspaces : configuredWorkspaces();
-  const pending = workspaces.flatMap(workspace => workspace.sites.flatMap(site =>
-    process.env[environmentPrefix(workspace.key, site.slug) + "SUPABASE_URL"] ?
-      [{ "x-workspace": workspace.key, "x-site": site.slug }] : []));
-  const sites = pending.length;
-  let errors = 0;
-  async function worker() {
-    for (let headers = pending.shift(); headers; headers = pending.shift()) {
-      try {
-        await withWorkspace({ headers }, true, runSite, true);
-      } catch {
-        ++errors;
-        console.error("[publish worker] Could not check site", headers["x-workspace"], headers["x-site"]);
-      }
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(4, sites) }, worker));
+  const { sites, errors } = await eachSite("publish worker",
+    (workspaceKey, { slug }) => Boolean(process.env[environmentPrefix(workspaceKey, slug) + "SUPABASE_URL"]), runSite);
   if (errors) throw new ApiError(503, "schedule_check_failed", "Could not check all sites. Check the publishing worker logs.");
   return { sites };
 }

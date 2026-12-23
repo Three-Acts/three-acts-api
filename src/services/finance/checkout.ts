@@ -1,21 +1,31 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { formatMoney } from "../../contracts/commerce/presentation.js";
 import type { CheckoutRequest, HostedCheckoutResponse, QuoteResponse } from "../../contracts/commerce/api-contract.js";
+import type { PaymentAccount, PaymentDescription, PaymentNotice, PaymentReply, WebsitePayment } from "../../contracts/commerce/website-payments.js";
+import type { ResolvePaymentResponse } from "../../contracts/site-contract.js";
 import type { AuthUser } from "../../domains/auth/index.js";
 import { getPaymentProvider } from "../shop/payments.js";
 import { ApiError } from "../http.js";
-import { currentSite, isHosted, siteKey, workspaceEnv } from "../workspaces.js";
-import type { HostedPaymentProvider, HostedSession } from "./provider.js";
-import { paymentStore, type AttemptStore, type CheckoutAttempt, type CheckoutPlan } from "./store.js";
-import { hostedProviders, sitePaymentMethods } from "./registry.js";
+import { isHosted, siteKey, workspaceEnv } from "../workspaces.js";
+import {
+  alreadyPaid, paymentStore, type AttemptStore, type CheckoutAttempt, type CheckoutPlan, type RefusedPayment
+} from "./store.js";
 import { guestReceipt } from "./receipt.js";
-import { admitNewCheckout } from "./admission.js";
+import {
+  accountChanged, isPaymentReference, paymentUnavailable, websiteOrigin, websiteProvider, type HostedPaymentProvider
+} from "./website-provider.js";
 
-// One immutable cutoff keeps Stripe idempotency stable and the stock hold
-// bounded. Stripe requires at least 30 minutes when creating a new Session.
+// One fixed cutoff keeps a repeated start identical and the stock hold bounded.
+// Stripe requires at least 30 minutes when creating a new Session.
 const creationRetryMs = 10 * 60 * 1000;
 const checkoutLifetimeSeconds = 45 * 60;
-const discoveryDelayMs = 60 * 60 * 1000;
+/**
+ * How long after a checkout began money may still arrive for it. Nobody may pay
+ * after `expiresAt`, which is 45 minutes. The rest is time for the provider to
+ * report the last payment. Only after this does a missing payment prove anything.
+ * A provider that still waits for an older payment gets this long from its answer.
+ */
+const paymentWindowMs = 60 * 60 * 1000;
 const providerClockMarginSecs = 60;
 const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -41,13 +51,49 @@ function missingAttempt(): never {
   throw new ApiError(404, "checkout_not_found", "Payment attempt not found.");
 }
 
-function sessionMatches(attempt: CheckoutAttempt, session: HostedSession, provider: HostedPaymentProvider): void {
-  if (attempt.id !== session.attemptId || attempt.site_key !== session.siteKey || attempt.provider !== provider.id ||
-      (attempt.mode && attempt.mode !== provider.mode) || !provider.validReference(session.reference) ||
-      attempt.amount_minor !== session.amountMinor || attempt.currency !== session.currency ||
-      (attempt.provider_reference && attempt.provider_reference !== session.reference)) {
-    throw new ApiError(409, "payment_mismatch", "The verified payment did not match this checkout.");
-  }
+function mismatch(): ApiError {
+  return new ApiError(409, "payment_mismatch", "The verified payment did not match this checkout.");
+}
+
+/** Test payments are called `demo` in the database. */
+const storedModes = { live: "live", test: "demo" } as const;
+
+/** False once the website takes payments with another provider, or has changed between test and live. */
+function isSameAccount(attempt: CheckoutAttempt, { provider, mode }: PaymentAccount): boolean {
+  return attempt.provider === provider && attempt.mode === storedModes[mode];
+}
+
+function requireSameAccount(attempt: CheckoutAttempt, account: PaymentAccount): void {
+  if (!isSameAccount(attempt, account)) throw accountChanged(attempt.id);
+}
+
+/** Null for a payment that is this attempt's own. */
+function refusal(
+  attempt: CheckoutAttempt, account: PaymentAccount, payment: WebsitePayment, reference: string | null
+): RefusedPayment | null {
+  if (!isSameAccount(attempt, account)) return "credentials";
+  return payment.attemptId === attempt.id && payment.amountMinor === attempt.amount_minor && payment.currency === attempt.currency &&
+    (!reference || payment.reference === reference) ? null : "mismatch";
+}
+
+/** Another attempt's payment is no reason to look at this one. */
+function concerns(attempt: CheckoutAttempt, payment: WebsitePayment): boolean {
+  return payment.attemptId === attempt.id || payment.reference === attempt.provider_reference;
+}
+
+/** An attempt that still holds its stock. */
+function isOpen({ status }: CheckoutAttempt): boolean {
+  return status === "reserved" || status === "pending";
+}
+
+/** Closed by hand, while the customer's payment page may still take money. */
+function isPayable({ payable_until }: CheckoutAttempt, now: number): boolean {
+  return Boolean(payable_until) && Date.parse(payable_until!) > now;
+}
+
+function unpaid({ id, status }: CheckoutAttempt): ResolvePaymentResponse {
+  if (status !== "failed" && status !== "expired") throw alreadyPaid();
+  return { attemptId: id, status };
 }
 
 function publicStatus(attempt: CheckoutAttempt): HostedCheckoutResponse {
@@ -92,97 +138,111 @@ export function assertHostedTotal(amountMinor: number) {
   }
 }
 
-function assertAmount(provider: HostedPaymentProvider, currency: string, amountMinor: number) {
+/** Amounts are always sent in hundredths, so a currency without cents would be charged a hundred times over. */
+function hasCents(currency: string): boolean {
+  return new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits === 2;
+}
+
+function assertAmount({ currencies }: PaymentDescription, currency: string, amountMinor: number) {
   assertHostedTotal(amountMinor);
-  if (provider.acceptsAmount(currency, amountMinor)) return;
-  const minimum = provider.minimumAmountMinor?.(currency);
-  if (minimum !== undefined && amountMinor < minimum) {
+  const limits = Object.hasOwn(currencies, currency) && hasCents(currency) ? currencies[currency] : undefined;
+  if (limits && amountMinor < limits.min) {
     throw new PaymentBelowMinimum({
-      total: formatMoney(amountMinor / 100, currency), minimum: formatMoney(minimum / 100, currency)
+      total: formatMoney(amountMinor / 100, currency), minimum: formatMoney(limits.min / 100, currency)
     });
   }
-  throw new ApiError(400, "invalid_payment_amount", "This payment provider cannot accept the current cart total or currency.");
-}
-
-export function hostedPaymentOptions(currency?: string, total?: number): QuoteResponse["payment"] {
-  const selected = workspaceEnv("PAYMENT_PROVIDER");
-  if (selected === undefined || selected === "mock") {
-    getPaymentProvider();
-    return undefined;
+  if (!limits || amountMinor > limits.max) {
+    throw new ApiError(400, "invalid_payment_amount", "This payment provider cannot accept the current cart total or currency.");
   }
-  const provider = hostedProviders.resolve(selected);
-  hostedReturnUrls("readiness");
-  paymentStore();
-  if (currency !== undefined && total !== undefined) assertAmount(provider, currency.toLowerCase(), Math.round(total * 100));
-  return { mode: "hosted", provider: provider.id, methods: sitePaymentMethods(provider), ...(provider.mode === "demo" ? { testMode: true as const } : {}) };
 }
 
-/** Preserve diagnostic errors internally and expose one safe category to public callers. */
-export function publicPaymentOptions(currency?: string, total?: number): QuoteResponse["payment"] {
+/**
+ * Whether checkout goes through the site's website. The alternative is the
+ * in-process simulator, which local work uses unless told otherwise.
+ */
+export function websitePaymentsSelected(): boolean {
+  const selected = workspaceEnv("PAYMENT_PROVIDER") ?? (isHosted() ? "website" : "mock");
+  if (selected === "website") return true;
   try {
-    return hostedPaymentOptions(currency, total);
-  } catch (error) {
-    // This synchronous selection checks configuration only, before any network I/O.
-    if (error instanceof ApiError && error.status === 503) {
-      throw new ApiError(503, "payment_unavailable", "Online payment is currently unavailable.");
-    }
-    throw error;
+    getPaymentProvider();
+  } catch {
+    throw paymentUnavailable();
   }
+  return false;
+}
+
+/** What a shopper can pay with. Any setup problem is one safe category, with the reason in the server's log. */
+export async function publicPaymentOptions(currency?: string, total?: number): Promise<QuoteResponse["payment"]> {
+  if (!websitePaymentsSelected()) return undefined;
+  let description: PaymentDescription;
+  try {
+    hostedReturnUrls("readiness");
+    paymentStore();
+    description = await websiteProvider.describe();
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 503) throw error;
+    if (error.code !== "payment_unavailable") console.warn(`[payments] ${siteKey()}: ${error.code}`);
+    throw paymentUnavailable();
+  }
+  if (currency !== undefined && total !== undefined) assertAmount(description, currency.toLowerCase(), Math.round(total * 100));
+  const { provider, methods, mode } = description;
+  return { mode: "hosted", provider, methods, ...(mode === "test" ? { testMode: true as const } : {}) };
 }
 
 export function hostedReturnUrls(attemptId: string) {
-  const configured = workspaceEnv("PAYMENT_RETURN_ORIGIN") || currentSite()?.siteUrl;
-  if (configured) {
-    try {
-      const url = new URL(configured);
-      const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-      if ((url.protocol === "https:" || (!isHosted() && url.protocol === "http:" && loopback)) &&
-          !url.username && !url.password && configured === url.origin) {
-        return {
-          successUrl: `${url.origin}/checkout/complete?attempt=${attemptId}`,
-          cancelUrl: `${url.origin}/checkout?paymentCanceled=1&attempt=${attemptId}`
-        };
-      }
-    } catch {
-      // Fall through to the same sanitized configuration error.
-    }
+  const origin = websiteOrigin(workspaceEnv("PAYMENT_RETURN_ORIGIN") || undefined);
+  if (!origin) {
+    throw new ApiError(503, "payment_return_unconfigured", "Configure an approved website return origin for hosted checkout.");
   }
-  throw new ApiError(503, "payment_return_unconfigured", "Configure an approved website return origin for hosted checkout.");
+  return {
+    successUrl: `${origin}/checkout/complete?attempt=${attemptId}`,
+    cancelUrl: `${origin}/checkout?paymentCanceled=1&attempt=${attemptId}`
+  };
 }
 
 type HostedCheckoutOptions = {
   scope: string;
   store: AttemptStore;
   provider: HostedPaymentProvider;
-  /** Runs before a new attempt reserves stock. Existing attempts always continue. */
-  admit?: () => Promise<void>;
   now?: () => number;
 };
 
-export function createHostedCheckout({ scope, store, provider, admit, now = Date.now }: HostedCheckoutOptions) {
-  const providerName = provider.id;
-  function assertProvider(attempt: CheckoutAttempt) {
-    if (attempt.provider !== providerName) {
-      throw new ApiError(409, "payment_mode_changed", "The payment provider changed. Check the original attempt before starting another checkout.");
-    }
-  }
-
-  async function applySession(attempt: CheckoutAttempt, session: HostedSession): Promise<CheckoutAttempt> {
-    sessionMatches(attempt, session, provider);
-    const { status } = session;
-    if (status === "pending") return store.recordSession(session, providerName);
-    return store.settle({ ...session, status }, providerName);
-  }
-
-  function sameCreationCredentials(attempt: CheckoutAttempt, operation: "start" | "reconcile") {
-    const details = attempt.checkout_payload?.provider;
-    if (!details || details.credentialFingerprint !== provider.credentialFingerprint) {
-      if (operation === "start") {
-        throw new ApiError(409, "payment_credentials_changed", "Check this payment before trying again.", { attemptId: attempt.id });
+export function createHostedCheckout({ scope, store, provider, now = Date.now }: HostedCheckoutOptions) {
+  /**
+   * The only way a payment settles an attempt. The reply must come from the
+   * provider and mode the attempt was reserved with, and describe its payment.
+   * Refused money is left to a person if the attempt has ended by now. The
+   * database checks that, because another request may have just ended it.
+   */
+  async function apply(
+    attempt: CheckoutAttempt, { account, payment }: PaymentReply, reference = attempt.provider_reference
+  ): Promise<CheckoutAttempt> {
+    const issue = refusal(attempt, account, payment, reference);
+    if (issue) {
+      if (payment.status === "paid" && concerns(attempt, payment)) {
+        await store.flag({ ...payment, attemptId: attempt.id, siteKey: scope }, issue);
       }
-      throw new ApiError(409, "payment_credentials_changed", "Reconcile this checkout with the provider credential used to start it.");
+      throw issue === "credentials" ? accountChanged(attempt.id) : mismatch();
     }
-    return details;
+    const { status } = payment;
+    const session = { ...payment, siteKey: scope };
+    if (status === "pending") return store.recordSession(session, attempt.provider);
+    return store.settle({ ...session, status }, attempt.provider).catch(async (error: unknown) => {
+      if (status !== "paid" || !(error instanceof ApiError) || error.code !== "payment_conflict") throw error;
+      // The provider already used this reference for another attempt.
+      await store.flag(session, "mismatch");
+      throw mismatch();
+    });
+  }
+
+  /** Asks for the attempt's payment without knowing its reference. */
+  function find({ id, created_at }: CheckoutAttempt) {
+    const createdAt = Math.floor(Date.parse(created_at) / 1000);
+    return provider.find({
+      attemptId: id,
+      createdAfter: createdAt - providerClockMarginSecs,
+      createdBefore: createdAt + checkoutLifetimeSeconds + providerClockMarginSecs
+    });
   }
 
   function operatorStatus(attempt: CheckoutAttempt): HostedCheckoutResponse {
@@ -204,27 +264,26 @@ export function createHostedCheckout({ scope, store, provider, admit, now = Date
       const requestHash = createHmac("sha256", key).update(JSON.stringify({ scope, principal, request })).digest("hex");
       let attempt = await store.getByKey(scope, digest);
       if (!attempt) {
-        if (!sitePaymentMethods(provider).includes(request.paymentMethod)) {
+        const description = await provider.describe(true);
+        if (!description.methods.includes(request.paymentMethod)) {
           throw new ApiError(400, "unsupported_payment_method", "This payment method is unavailable for this site.");
         }
-        await admit?.();
         const id = randomUUID();
         const plan = await prepare(id);
-        assertAmount(provider, plan.currency, plan.amountMinor);
+        assertAmount(description, plan.currency, plan.amountMinor);
         attempt = await store.reserve({
           ...plan,
-          id, siteKey: scope, provider: providerName, keyHash: digest, requestHash, principal,
+          id, siteKey: scope, provider: description.provider, keyHash: digest, requestHash, principal,
           snapshot: {
             ...plan.snapshot,
-            mode: provider.mode,
-            provider: { ...plan.snapshot.provider, credentialFingerprint: provider.credentialFingerprint }
+            mode: storedModes[description.mode],
+            provider: { ...plan.snapshot.provider, credentialFingerprint: description.fingerprint }
           }
         });
       }
       if (attempt.principal !== principal || attempt.request_hash !== requestHash) {
         throw new ApiError(409, "idempotency_conflict", "The idempotency key was already used for another checkout.");
       }
-      assertProvider(attempt);
       const createdAt = Date.parse(attempt.created_at);
       if (!Number.isFinite(createdAt)) {
         throw new ApiError(503, "invalid_payment_attempt_state", "The stored payment attempt could not be resumed.");
@@ -232,92 +291,144 @@ export function createHostedCheckout({ scope, store, provider, admit, now = Date
       const expiresAt = Math.floor(createdAt / 1000) + checkoutLifetimeSeconds;
       if (attempt.status === "pending" && attempt.provider_reference &&
           (!attempt.redirect_url || now() >= expiresAt * 1000)) {
-        const verified = await provider.retrieve(attempt.provider_reference);
-        return publicStatus(await applySession(attempt, verified));
+        return publicStatus(await apply(attempt, await provider.retrieve({ attemptId: attempt.id, reference: attempt.provider_reference })));
       }
       if (attempt.status !== "reserved") return publicStatus(attempt);
 
-      if (now() - createdAt >= creationRetryMs || !attempt.checkout_payload) {
+      const details = attempt.checkout_payload?.provider;
+      if (now() - createdAt >= creationRetryMs || !details) {
         // The exact request, site and principal have been verified. Let the
         // original caller recover the status binding even if start was lost.
         throw new ApiError(409, "payment_reconciliation_required", "Check this payment before trying again.", { attemptId: attempt.id });
       }
-      const { email, successUrl, cancelUrl } = sameCreationCredentials(attempt, "start");
-      const session = await provider.start({
-        email, successUrl, cancelUrl, paymentMethod: request.paymentMethod,
+      const { mode } = attempt;
+      if (!mode || !details.credentialFingerprint) {
+        throw new ApiError(503, "invalid_payment_attempt_state", "The stored payment attempt could not be resumed.");
+      }
+      // The website refuses any other account, so a changed key can't take this payment.
+      const account: PaymentAccount = {
+        provider: attempt.provider, mode: mode === "demo" ? "test" : "live", fingerprint: details.credentialFingerprint
+      };
+      return publicStatus(await apply(attempt, await provider.start({
         attemptId: attempt.id,
-        siteKey: scope,
         amountMinor: attempt.amount_minor,
         currency: attempt.currency,
-        expiresAt
-      });
-      return publicStatus(await applySession(attempt, session));
+        paymentMethod: request.paymentMethod,
+        email: details.email, successUrl: details.successUrl, cancelUrl: details.cancelUrl,
+        expiresAt, account
+      })));
     },
 
-    async verify(raw: Buffer, signature: string): Promise<void> {
-      const session = await provider.verifyWebhook(raw, signature);
-      if (!session || session.siteKey !== scope) return;
-      // A signed event with the right site still has to match a durable attempt.
-      // No new order or checkout attempt is created by a webhook.
-      const attempt = await store.getById(scope, session.attemptId);
+    /**
+     * Looks at a payment the website named. What happened to it comes only from
+     * the website's signed answer. `refund_pending` means the refund it named is
+     * not final, so there is nothing to store until the provider's next notice.
+     */
+    async notice({ attemptId, reference, refundReference }: PaymentNotice): Promise<"stored" | "refund_pending"> {
+      const attempt = await store.getById(scope, attemptId);
       if (!attempt) missingAttempt();
-      if (session.refund) {
-        sessionMatches(attempt, session, provider);
-        if (session.status !== "paid" || attempt.status !== "paid" || attempt.provider_reference !== session.reference ||
-            !store.recordRefund || !Number.isSafeInteger(session.refund.amountMinor) ||
-            session.refund.amountMinor <= 0 || session.refund.amountMinor > attempt.amount_minor) {
-          throw new ApiError(409, "payment_mismatch", "The refund could not be matched to a settled payment.");
-        }
-        await store.recordRefund(session, providerName, session.refund);
-        return;
-      }
-      await applySession(attempt, session);
+      if (attempt.provider_reference && attempt.provider_reference !== reference) throw mismatch();
+      const reply = await provider.retrieve({ attemptId, reference, ...(refundReference === undefined ? {} : { refundReference }) });
+      const settled = await apply(attempt, reply, reference);
+      // A late payment has no order to refund. An administrator handles it.
+      if (refundReference === undefined || settled.late_payment_at) return "stored";
+      const { payment, refund } = reply;
+      if (settled.status !== "paid") throw mismatch();
+      if (!refund) return "refund_pending";
+      if (refund.reference !== refundReference || refund.amountMinor > settled.amount_minor) throw mismatch();
+      await store.recordRefund({ ...payment, siteKey: scope }, attempt.provider, refund);
+      return "stored";
     },
 
     async reconcile(attemptId: string, providerReference?: string): Promise<HostedCheckoutResponse> {
+      if (providerReference !== undefined && !isPaymentReference(providerReference)) {
+        throw new ApiError(400, "invalid_payment_reference", "The payment reference was not valid.");
+      }
       const attempt = await store.getById(scope, attemptId);
       if (!attempt) missingAttempt();
-      assertProvider(attempt);
-      if (providerReference !== undefined && !provider.validReference(providerReference)) {
-        throw new ApiError(400, "invalid_payment_reference", "The payment reference was not valid.");
+      const createdAt = Date.parse(attempt.created_at);
+      if (isOpen(attempt) && attempt.mode === "demo" && now() - createdAt >= checkoutLifetimeSeconds * 1000 + paymentWindowMs &&
+          (await provider.describe(true)).mode === "live") {
+        // The website launched, so its test keys are gone and nobody can answer
+        // for this payment. No money can be involved.
+        return operatorStatus(await store.releaseTest(attempt));
       }
       const reference = attempt.provider_reference ?? providerReference;
       if (!reference) {
+        if (isPayable(attempt, now())) {
+          // The page may not exist yet, so a missing payment changes nothing.
+          const { account, payment } = await find(attempt);
+          return operatorStatus(payment ? await apply(attempt, { account, payment }) : attempt);
+        }
         if (attempt.status === "expired") return operatorStatus(attempt);
-        const createdAt = Date.parse(attempt.created_at);
-        if (attempt.status !== "reserved" || !Number.isFinite(createdAt) || now() - createdAt < discoveryDelayMs) {
+        if (attempt.status !== "reserved" || !Number.isFinite(createdAt) || now() - createdAt < paymentWindowMs) {
           throw new ApiError(400, "payment_reference_required", "Supply the provider reference, or retry after the discovery window.");
         }
-        sameCreationCredentials(attempt, "reconcile");
-        const createdAtSeconds = Math.floor(createdAt / 1000);
-        const discovered = await provider.findSession({
-          attemptId, siteKey: scope,
-          createdAfter: createdAtSeconds - providerClockMarginSecs,
-          createdBefore: createdAtSeconds + checkoutLifetimeSeconds + providerClockMarginSecs
-        });
-        if (discovered) return operatorStatus(await applySession(attempt, discovered));
+        const { account, payment } = await find(attempt);
+        if (payment) return operatorStatus(await apply(attempt, { account, payment }));
+        // Only the account that would hold the payment can prove there is none.
+        requireSameAccount(attempt, account);
+        if (attempt.checkout_payload?.provider.credentialFingerprint !== account.fingerprint) throw accountChanged(attempt.id);
         return operatorStatus(await store.releaseUncreated(attempt));
       }
       if (providerReference && reference !== providerReference) {
         throw new ApiError(409, "payment_mismatch", "The supplied reference did not match this checkout.");
       }
-      const verified = await provider.retrieve(reference);
-      return operatorStatus(await applySession(attempt, verified));
+      return operatorStatus(await apply(attempt, await provider.retrieve({ attemptId, reference }), reference));
+    },
+
+    /**
+     * Ends an open attempt because a person decided so. The website is asked
+     * first, and a payment it reports is settled instead. Money it reports that
+     * can't be accepted is left to a person. So is a payment that still arrives,
+     * which the scheduled check looks for until the provider rules it out or the
+     * payment window is over.
+     */
+    async close(attemptId: string, actor: string): Promise<ResolvePaymentResponse> {
+      const attempt = await store.getById(scope, attemptId);
+      if (!attempt) missingAttempt();
+      if (!isOpen(attempt)) return unpaid(attempt);
+      const { provider_reference: reference } = attempt;
+      const reply = await (reference ? provider.retrieve({ attemptId, reference }) : find(attempt)).catch((error: unknown) => {
+        if (error instanceof ApiError && error.code === "payment_unavailable") return undefined;
+        throw error;
+      });
+      const until = (start: number) => new Date(start + paymentWindowMs).toISOString();
+      const payableUntil = until(Date.parse(attempt.created_at));
+      if (!reply?.payment || !concerns(attempt, reply.payment)) {
+        // An earlier check may have seen a wrong payment. Without an answer now, a person still has to look at it.
+        const issue = attempt.recovery_issue === "mismatch" ? "mismatch" : null;
+        return unpaid(await store.close(attempt, actor, { reference: null, issue, payableUntil }));
+      }
+      const { account, payment } = reply;
+      const { reference: found, status } = payment;
+      let issue = status === "paid" ? refusal(attempt, account, payment, reference) : null;
+      if (status === "paid" && !issue) {
+        try {
+          return unpaid(await apply(attempt, { account, payment }));
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.code !== "payment_mismatch") throw error;
+          issue = "mismatch";
+        }
+      } else if (issue) {
+        await store.flag({ ...payment, attemptId, siteKey: scope }, issue);
+      }
+      const answered = isSameAccount(attempt, account);
+      return unpaid(await store.close(attempt, actor, {
+        reference: found, issue,
+        // An old payment that the provider still waits for can be paid from now on too.
+        payableUntil: !answered ? payableUntil : status === "pending" ? until(now()) : null
+      }));
+    },
+
+    async handleLatePayment(attemptId: string, actor: string): Promise<ResolvePaymentResponse> {
+      return unpaid(await store.handleLatePayment(scope, attemptId, actor));
     }
   };
 }
 
-/** Use a server-selected provider ID for a callback or recovery, never one from checkout input. */
-export function hostedCheckout(providerId = workspaceEnv("PAYMENT_PROVIDER")) {
-  return createHostedCheckout({
-    scope: siteKey(), store: paymentStore(), provider: hostedProviders.resolve(providerId), admit: admitNewCheckout
-  });
-}
-
-export async function reconcileHostedCheckout(attemptId: string, providerReference?: string) {
-  const attempt = await paymentStore().getById(siteKey(), attemptId);
-  if (!attempt) missingAttempt();
-  return hostedCheckout(attempt.provider).reconcile(attemptId, providerReference);
+export function hostedCheckout() {
+  return createHostedCheckout({ scope: siteKey(), store: paymentStore(), provider: websiteProvider });
 }
 
 export async function hostedCheckoutStatus(attemptId: string, user: AuthUser | null, idempotencyKey: unknown) {
@@ -327,14 +438,13 @@ export async function hostedCheckoutStatus(attemptId: string, user: AuthUser | n
 }
 
 export async function getHostedStatus(
-  store: AttemptStore, scope: string, attemptId: string, user: AuthUser | null, idempotencyKey: unknown,
-  includeGuestReceipt = workspaceEnv("PAYMENT_GUEST_RECEIPT") === "true"
+  store: AttemptStore, scope: string, attemptId: string, user: AuthUser | null, idempotencyKey: unknown
 ) {
   const digest = hash(checkoutKey(idempotencyKey));
   const attempt = await store.getById(scope, attemptId);
   if (!attempt || attempt.key_hash !== digest || attempt.principal !== principalFor(user)) missingAttempt();
   const result = publicStatus(attempt);
-  if (includeGuestReceipt && attempt.principal === "guest" && attempt.status === "paid" && store.receipt) {
+  if (attempt.principal === "guest" && attempt.status === "paid" && store.receipt) {
     const row = await store.receipt(attempt).catch(() => null);
     result.payment.receipt = row ? guestReceipt(attempt, row) ?? null : null;
   }

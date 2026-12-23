@@ -6,6 +6,7 @@ import { buildRecord } from "../cms/build-record.js";
 import { publicRedirects } from "../cms/redirects.js";
 import type { PublicationQueues } from "../cms/store.js";
 import { listPublishedRecords, listRecords, previewQueue, validatedQueue } from "../cms/service.js";
+import { isCollectionEnabled } from "../features.js";
 import { ApiError } from "../http.js";
 import { getServiceClient } from "../supabase.js";
 import { sharedCms, siteKey, workspaceEnv } from "../workspaces.js";
@@ -86,7 +87,7 @@ async function requireStaging(): Promise<string> {
 
 /** The database confirms that the queue and live content still match before it keeps the snapshot. */
 async function store(snapshot: Snapshot, queues: PublicationQueues, liveRevision: string, operation: "cms_apply_selection" | "cms_stage_reviewed") {
-  if (sharedCms()) return sharedStore().stage(snapshot);
+  if (sharedCms()) return sharedStore().stage(snapshot, queues, liveRevision, operation === "cms_apply_selection");
   const db = getServiceClient();
   if (!db) unavailable();
   const { error } = await db.rpc(operation, { queues, live_revision: liveRevision, content: snapshot })
@@ -143,7 +144,7 @@ export async function readStaging(): Promise<Snapshot> {
     // approval from the current queue, even for a signed-in administrator.
     const revision = await readRevision();
     if (!revision) unavailable();
-    const snapshot = await assemble(siteCollectionRegistry().filter(hasPublishWorkflow), new Map(), revision);
+    const snapshot = await assemble(siteCollectionRegistry().filter((c) => hasPublishWorkflow(c) && isCollectionEnabled(c.id)), new Map(), revision);
     if (revision !== await readRevision()) throw new CmsError("conflict", "Publication changed during the build.");
     return snapshot;
   }

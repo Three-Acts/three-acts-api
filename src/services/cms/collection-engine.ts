@@ -8,7 +8,7 @@ import { articlePublicationTime, publicSnapshot, type NewRecordRow, type Publica
 import { supportsVersions, versionValues, type RecordVersion, type VersionQuery } from "./versions.js";
 
 /** Two writes in one clock tick must still produce distinct optimistic versions. */
-function nextModifiedAt(record: CmsRecord): string {
+export function nextModifiedAt(record: CmsRecord): string {
   const previous = Date.parse(record.modifiedAt);
   return new Date(Math.max(Date.now(), Number.isFinite(previous) ? previous + 1 : 0)).toISOString();
 }

@@ -1,5 +1,5 @@
 import { activeShopUser } from "../../services/auth/sessions.js";
-import { hostedCheckout, publicPaymentOptions } from "../../services/finance/checkout.js";
+import { hostedCheckout, websitePaymentsSelected } from "../../services/finance/checkout.js";
 import { ApiError, json, readJsonBody, withApi } from "../../services/http.js";
 import { checkout, prepareHostedCheckout, validateCheckout } from "../../services/shop/checkout.js";
 import { requireShopWriteOwner } from "../../services/shop/project-shop.js";
@@ -7,7 +7,7 @@ import { requireShopWriteOwner } from "../../services/shop/project-shop.js";
 export default withApi(["POST"], async (request, response) => {
   await requireShopWriteOwner();
   const input = validateCheckout(readJsonBody<unknown>(request));
-  const hosted = publicPaymentOptions();
+  const hosted = websitePaymentsSelected();
   const idempotencyKey = request.headers["idempotency-key"];
   const simulation = typeof idempotencyKey === "string" && idempotencyKey.startsWith("simulated:");
   if (idempotencyKey !== undefined && (hosted ? simulation : !simulation)) {

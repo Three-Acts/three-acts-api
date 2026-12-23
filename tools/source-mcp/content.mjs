@@ -82,12 +82,12 @@ export function content({ read, create, change, request }) {
 
   const history = cms + "/history";
   const revision = z.uuid();
-  read("list_versions", "List publication checkpoints, newest first. Shared CMS administrators only.", { ...site, ...page },
+  read("list_versions", "List published versions, newest first, each with its event: production, staging, scheduled, automatic or restored. Shared CMS administrators only.", { ...site, ...page },
     a => request(a, history, "GET", undefined, { limit: a.limit, offset: a.offset }));
-  read("get_version", "Read published values and schema for a checkpoint. Filter by collection and optional item.",
+  read("get_version", "Read the values and schema of one published version. Filter by collection and optional item.",
     { ...site, revision, collectionId: id.optional(), recordId: id.optional(), ...page },
     a => request(a, history, "GET", undefined, { revision: a.revision, collectionId: a.collectionId, recordId: a.recordId, limit: a.limit, offset: a.offset }));
-  change("restore_item_version", "Restore one editorial item from a publication without publishing. Null expectedModifiedAt recreates a deleted item with a new ID.",
+  change("restore_item_version", "Restore one editorial item from a published version without publishing. Null expectedModifiedAt recreates a deleted item with a new ID.",
     { ...item, revision, expectedModifiedAt: modified.nullable(), ...confirm },
     a => request(a, history, "POST", { revision: a.revision, collectionId: a.collectionId, recordId: a.recordId,
       expectedModifiedAt: a.expectedModifiedAt, confirm: true }));

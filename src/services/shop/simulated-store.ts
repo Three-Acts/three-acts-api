@@ -28,6 +28,9 @@ const customers = collectionRegistry.find(({ id }) => id === "customers")!;
 const orders = collectionRegistry.find(({ id }) => id === "orders")!;
 const writes = new WeakMap<CmsDataStore, Promise<void>>();
 
+/** Orders live in a database that commits stock, discounts and receipts together. Never use the local ledger there. */
+export const hasOrderDatabase = (store: CmsDataStore) => store.name === "supabase" || store.name === "shared";
+
 /** Keep pricing, order numbering, redemption and cancellation in the same
  * queue. A rejected order must not block a later attempt. */
 export function serializeSimulation<T>(store: CmsDataStore, run: () => Promise<T>): Promise<T> {
@@ -57,7 +60,7 @@ export async function simulatedOrderIds(store: CmsDataStore, ids: string[]): Pro
   const found = new Set<string>();
   if (!ids.length) return found;
   const scope = siteKey();
-  if (store.name !== "supabase") {
+  if (!hasOrderDatabase(store)) {
     // Each local store is already scoped to its site, including old fixtures
     // written before the ledger also recorded the site key.
     const wanted = new Set(ids);

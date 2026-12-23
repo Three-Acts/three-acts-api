@@ -81,7 +81,6 @@ const inbox = "/cms/collections/form-submissions/records";
 try {
   await call("POST", "/forms/submit", { body: { form: "contact" }, status: 404 });
   for (const site of ["journal", "shop"]) await call("PATCH", settings(site) + "/features", { token: admin, body: { features: ["forms"] } });
-  await call("PATCH", settings("journal") + "/features", { token: admin, body: { features: ["forms", "commerce"] }, status: 422 });
   await call("PATCH", settings("journal") + "/forms", { token: admin, body: {
     expectedVersion: 0, recipients: { default: [SAMPLE_PEOPLE.hannah.email, "former@example.test"], forms: {} }
   } });
@@ -124,7 +123,7 @@ try {
   const { seen } = await call("GET", settings("journal") + "/forms", { token: admin });
   assert.deepEqual(seen, [{ id: open.form, count: 1, lastAt: record.createdAt }]);
   const usage = await call("GET", settings("journal") + "/usage", { token: admin });
-  assert.deepEqual([usage.submissions, usage.maxSubmissions, usage.maxRecords, usage.maxBytes], [1, 10000, 3000, 8388608]);
+  assert.deepEqual([Object.keys(usage).sort(), usage.submissions], [["bytes", "records", "submissions"], 1]);
   await call("GET", settings("journal") + "/usage", { token: editor, status: 403 });
 
   // A definition added later applies to the same website code.
@@ -133,6 +132,17 @@ try {
   } });
   assert.ok((await call("POST", "/forms/submit", { body: { form: open.form, email: "a@example.test", fields: {} }, status: 400 })).details["fields.note"]);
   await call("POST", "/forms/submit", { body: { form: open.form, email: "a@example.test", fields: { note: "Hello" } }, status: 201 });
+
+  // The form holds messages, so neither it nor the feature goes before they do.
+  const { version, definitions } = await call("GET", settings("journal") + "/forms", { token: admin });
+  const deleteForm = status => call("PATCH", settings("journal") + "/forms", { token: admin, status,
+    body: { expectedVersion: version, definitions: definitions.filter(({ id }) => id !== open.form) } });
+  assert.deepEqual((({ code, message }) => [code, message])(await deleteForm(409)), ["form_in_use", "“Trade” still has messages. Delete them first."]);
+  assert.equal((await call("GET", settings("journal") + "/features", { token: admin })).inUse.forms, 1);
+  assert.equal((await call("PATCH", settings("journal") + "/features", { token: admin, body: { features: [] }, status: 409 })).code, "capability_in_use");
+  for (const { id } of (await call("GET", inbox, { token: admin })).records) await call("DELETE", `${inbox}/${id}`, { token: admin });
+  assert.deepEqual((await deleteForm(200)).definitions, []);
+  assert.deepEqual((await call("GET", settings("journal") + "/features", { token: admin })).inUse, {});
 
   // An installation without 005 keeps the CMS open and says what is missing.
   query("alter function public.source_forms(text,text,text,text,text,jsonb) rename to source_forms_off; alter function public.source_form_submit(text,text,jsonb) rename to source_form_submit_off;");

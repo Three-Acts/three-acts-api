@@ -4,9 +4,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { VercelRequest } from "@vercel/node";
 import { projectKeyForSite, type AgencyDocument, type ProjectView, type SiteConfig, type SiteForms } from "../domains/agency/index.js";
 import { ApiError } from "./http.js";
-import { storedSetting } from "./site-settings.js";
 
-export type Site = { collections?: unknown[]; slug: string; name: string; siteUrl?: string; previewImageUrl?: string; features?: SiteFeature[]; forms?: SiteForms; config?: SiteConfig };
+export type Site = { collections?: unknown[]; slug: string; name: string; siteUrl?: string; previewImageUrl?: string; features?: SiteFeature[]; forms?: SiteForms; config?: SiteConfig; shop?: true; archived?: true };
 /**
  * `key` is the workspace's immutable identity: environment prefixes, storage
  * paths, the `X-Workspace` header and shop sessions all use it. `slug` is
@@ -224,16 +223,21 @@ export function buildCredential(identity: string, project: string) {
   return createHmac("sha256", root).update(identity + ":" + project).digest("hex");
 }
 
+/** Signs payment messages between the API and a managed site's production website. */
+export function paymentCredential(site: string, productionId: string) {
+  return buildCredential(site + "/payments", productionId);
+}
+
 /** A site's own setting: saved in Source first, then its environment. */
 export function siteEnv(workspaceKey: string, site: Pick<Site, "slug" | "config">, name: string): string | undefined {
-  const stored = storedSetting(site.config, `${workspaceKey}/${site.slug}`, name);
-  return stored ? stored.value : process.env[environmentPrefix(workspaceKey, site.slug) + name];
+  if (name === "SHOP_PRICING" && site.config?.shop) return JSON.stringify(site.config.shop);
+  return process.env[environmentPrefix(workspaceKey, site.slug) + name];
 }
 
 /** Main sites preserve legacy settings. Additional sites have independent credentials and deploy hooks. */
 export function workspaceEnv(name: string): string | undefined {
   const binding = managedHosting();
-  if (!binding && currentAgency()?.hosting?.[siteKey()] && /^(VERCEL_|STAGING_CONTENT_SECRET|PUBLISH_VERIFY_ORIGIN)/.test(name)) return;
+  if (!binding && currentAgency()?.hosting?.[siteKey()] && /^(VERCEL_|STAGING_CONTENT_SECRET|PAYMENT_SITE_SECRET|PUBLISH_VERIFY_ORIGIN)/.test(name)) return;
   if (binding) {
     switch (name) {
       case "VERCEL_API_BASE": return "https://api.vercel.com";
@@ -242,6 +246,7 @@ export function workspaceEnv(name: string): string | undefined {
       case "VERCEL_PROJECT_ID": return binding.productionId;
       case "VERCEL_STAGING_PROJECT_ID": return binding.stagingId;
       case "STAGING_CONTENT_SECRET": return binding.stagingId && buildCredential(siteKey(), binding.stagingId);
+      case "PAYMENT_SITE_SECRET": return binding.productionId && paymentCredential(siteKey(), binding.productionId);
       case "PUBLISH_VERIFY_ORIGIN": return currentSite()?.siteUrl ?? binding.productionUrl;
       case "VERCEL_DEPLOY_HOOK_URL":
       case "VERCEL_STAGING_DEPLOY_HOOK_URL": return undefined;
@@ -271,11 +276,13 @@ function header(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
+/** `includeArchived` is only for payments that were under way when a site was archived. Nothing else may reach one. */
 export function withWorkspace<T>(
   request: Pick<VercelRequest, "headers">,
   required: boolean,
   run: () => T | Promise<T>,
-  fresh = false
+  fresh = false,
+  includeArchived = false
 ): T | Promise<T> {
   if (isHosted() && !workspacesEnabled()) {
     throw new ApiError(503, "workspaces_unconfigured", "Hosted platform routes require a registered workspace.");
@@ -292,7 +299,7 @@ export function withWorkspace<T>(
   if (agencyEnabled()) {
     // Loaded on demand: most deployments without the agency store never need it.
     return import("./agency/service.js")
-      .then(({ resolveAgencyScope }) => resolveAgencyScope(workspaceKey ?? DEFAULT_WORKSPACE, siteSlug ?? MAIN_SITE_SLUG, fresh || Boolean(request.headers.authorization)))
+      .then(({ resolveAgencyScope }) => resolveAgencyScope(workspaceKey ?? DEFAULT_WORKSPACE, siteSlug ?? MAIN_SITE_SLUG, fresh || Boolean(request.headers.authorization), includeArchived))
       .then((scope) => context.run(scope, run));
   }
 

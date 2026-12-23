@@ -2,7 +2,7 @@
 
 Agency and workspace admins can save these values in Source ([site settings](site-settings.md)). Saved pricing replaces the environment value described here.
 
-A website can use a single currency and its own rates by setting a site-prefixed `SHOP_PRICING` JSON value on the API. With the setting omitted, the original digital shop defaults apply. The API rejects incomplete policies and carts containing a different currency. A payment adapter must also support the configured currency.
+A website can use a single currency and its own rates by setting a site-prefixed `SHOP_PRICING` JSON value on the API. With the setting omitted, the original digital shop defaults apply. The API rejects incomplete policies and carts containing a different currency. The website's [payment provider](finance.md) must accept the currency too.
 
 For example, a shop using a zero tax rate and flat delivery fees could set this value.
 

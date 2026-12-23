@@ -14,7 +14,7 @@ import {
 import { invitationAccount, invitationBlock, invitationDomainIssue, type InvitationAccount } from "./commands.js";
 import { notFound } from "./errors.js";
 import { projectKeyForSite, workspaceProjects, type ProjectView } from "./projects.js";
-import type { ActivityKind, AgencyDocument, AgencyRole, Invitation, Person, Site, SiteAccess, SiteHosting, TeamRole, Workspace, WorkspaceRole } from "./model.js";
+import type { ActivityKind, AgencyDocument, AgencyRole, ArchivedSite, Invitation, Person, Site, SiteAccess, SiteHosting, TeamRole, Workspace, WorkspaceRole } from "./model.js";
 
 /**
  * Read models the CMS renders. They never include password hashes,
@@ -49,7 +49,8 @@ export type WorkspaceView = {
   archivedSites?: ArchivedSiteView[];
 };
 
-export type ArchivedSiteView = { slug: string; name: string; archivedAt: string };
+/** `archivedBy` is the person's name, while they still have an account. */
+export type ArchivedSiteView = { slug: string; name: string; siteUrl?: string; archivedAt: string; archivedBy?: string };
 
 export type InvitationView = {
   access?: SiteAccess;
@@ -161,6 +162,14 @@ function siteView(site: Site, hosting?: SiteHosting): SiteView {
   return { slug, name, projectKey: projectKeyForSite(site), ...(siteUrl ? { siteUrl } : {}), ...(previewImageUrl ? { previewImageUrl } : {}) };
 }
 
+function archivedSiteView(doc: AgencyDocument, { site, archivedAt, archivedBy }: ArchivedSite): ArchivedSiteView {
+  const person = findPerson(doc, archivedBy);
+  return {
+    slug: site.slug, name: site.name, ...(site.siteUrl ? { siteUrl: site.siteUrl } : {}),
+    archivedAt, ...(person ? { archivedBy: person.name } : {})
+  };
+}
+
 function workspaceView(doc: AgencyDocument, personId: string, workspace: Workspace): WorkspaceView {
   const sites = workspace.sites.filter((site) => canOpenSite(doc, personId, workspace, site.slug));
   const access = isAgencyAdmin(doc, personId) ? undefined : workspace.members.find((m) => m.personId === personId)?.access;
@@ -178,7 +187,7 @@ function workspaceView(doc: AgencyDocument, personId: string, workspace: Workspa
     capabilities,
     ...(capabilities.manageSites ? {
       archivedSites: (workspace.archivedSites ?? [])
-        .map(({ site, archivedAt }) => ({ slug: site.slug, name: site.name, archivedAt }))
+        .map((entry) => archivedSiteView(doc, entry))
         .sort((left, right) => right.archivedAt.localeCompare(left.archivedAt))
     } : {})
   };
