@@ -36,12 +36,8 @@ export default withApi(["GET", "PUT", "DELETE", "POST"], async (request, respons
   }
 
   if (request.method === "DELETE") {
-    if (request.query.expectedModifiedAt !== undefined &&
-      (await getRecord(collectionId, recordId)).modifiedAt !== request.query.expectedModifiedAt) {
-      throw new ApiError(409, "conflict", "Reload the item before deleting it.");
-    }
     ok(response, await journalWrite(request.query.journalDelivery, async (report) => {
-      await deleteRecord(collectionId, recordId, report);
+      await deleteRecord(collectionId, recordId, report, request.query.expectedModifiedAt);
       return { deleted: true };
     }));
     return;

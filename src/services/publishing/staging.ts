@@ -1,5 +1,5 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { sharedStore } from "../cms/shared-store.js";
+import { sharedStore, siteWrite } from "../cms/shared-store.js";
 import { siteCollectionRegistry } from "../cms/site-registry.js";
 import { CmsError, hasPublishWorkflow, type CmsCollection, type CmsRecord, type ReviewedRecord } from "../../domains/cms-schema/index.js";
 import { buildRecord } from "../cms/build-record.js";
@@ -59,6 +59,10 @@ function tooLarge(): never {
 export async function stageReviewed(reviewed: ReviewedRecord[], scope?: "selected"): Promise<{ published: number; revision: string }> {
   if (!Array.isArray(reviewed)) throw new CmsError("validation", "Review the current queue before staging.");
   if (reviewed.length > maxRows) tooLarge();
+  return siteWrite(() => stageReviewedOnce(reviewed, scope));
+}
+
+async function stageReviewedOnce(reviewed: ReviewedRecord[], scope?: "selected") {
   const liveRevision = await requireStaging();
   const { collections, queues, queued } = await validatedQueue(undefined, reviewed, scope);
   const snapshot = await assemble(collections, queued, randomUUID());
@@ -71,7 +75,11 @@ export async function stageReviewed(reviewed: ReviewedRecord[], scope?: "selecte
  * the staging website. Like a staging publish, this changes neither the queue
  * nor the live content. `published` counts the working copies included.
  */
-export async function stagePreview(reviewed: ReviewedRecord[]): Promise<{ published: number; revision: string; preview: true }> {
+export function stagePreview(reviewed: ReviewedRecord[]): Promise<{ published: number; revision: string; preview: true }> {
+  return siteWrite(() => stagePreviewOnce(reviewed));
+}
+
+async function stagePreviewOnce(reviewed: ReviewedRecord[]): Promise<{ published: number; revision: string; preview: true }> {
   const liveRevision = await requireStaging();
   const { collections, queues, queued } = await previewQueue(reviewed);
   const snapshot: Snapshot = { ...await assemble(collections, queued, randomUUID()), preview: true };

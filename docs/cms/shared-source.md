@@ -112,7 +112,19 @@ The [automatic database updates](database-updates.md) run the new `007_shop_temp
 
 ## Consistency and history
 
-Each CMS record has a workspace, site, collection, ID and JSONB payload. A request reads one bounded snapshot for collection queries and cross-collection validation. A commit writes only changed rows if the site generation still matches. Refresh and retry HTTP 409 after a concurrent edit. The initial adapter supports up to 3,000 records and 8 MiB of combined JSON payload and file queue per site. Plan database-side pagination before onboarding larger sites.
+Each CMS record has a workspace, site, collection, ID and JSONB payload. A request reads one bounded snapshot for collection queries and cross-collection validation. A commit writes only changed rows if the site generation still matches. The initial adapter supports up to 3,000 records and 8 MiB of combined JSON payload and file queue per site. Plan database-side pagination before onboarding larger sites.
+
+### Writing at the same time
+
+When another write reaches the site first, the API reads the site again and runs the whole operation again, so every check sees the content it saves. Callers don't need to do anything when different items are written at once. This covers creating, saving, deleting, status changes, imports, uploads, publishing and staging.
+
+| Response | What to do |
+| --- | --- |
+| `409 conflict` | The item, or the reviewed queue, changed. Reload it, then decide. |
+| `503 busy` | The site kept changing for 10 seconds, or 20 attempts. Nothing from this operation was saved. Try again. |
+| `503 unavailable` | The database didn't answer. The change may have been saved, so the API doesn't send it again. Check before retrying. |
+
+Restoring a whole website isn't run again: it replaces everything based on what the person reviewed, so it returns `409 conflict`.
 
 Editors can review and restore [previous changes to individual records](record-history.md) on their site. The private edit history retains up to 20 versions per editorial record and uses at most 2 MiB of the site's existing 8 MiB budget. Saving a draft leaves the live version untouched.
 

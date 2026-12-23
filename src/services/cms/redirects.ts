@@ -3,6 +3,7 @@ import {
 } from "../../domains/cms-schema/index.js";
 import { isCollectionEnabled } from "../features.js";
 import { currentSite } from "../workspaces.js";
+import { siteWrite } from "./shared-store.js";
 import { siteCollectionRegistry } from "./site-registry.js";
 import { createSystemRecord, findRecords, getRecord, listPublishedRecords, updateSystemRecord } from "./service.js";
 
@@ -50,7 +51,11 @@ function owner(collectionId: string, recordId: string) {
   return `slug:${collectionId}:${encodeURIComponent(recordId)}`;
 }
 
-export async function createSlugRedirect(collectionId: string, recordId: string, request: SlugRedirectBody) {
+export function createSlugRedirect(collectionId: string, recordId: string, request: SlugRedirectBody) {
+  return siteWrite(() => slugRedirectOnce(collectionId, recordId, request));
+}
+
+async function slugRedirectOnce(collectionId: string, recordId: string, request: SlugRedirectBody) {
   const prefix = sitePrefixes().get(collectionId);
   if (!prefix || !safeSlug(request?.liveSlug) || !safeSlug(request.slug) || request.liveSlug === request.slug) {
     throw new CmsError("validation", "Choose a page with a new, valid slug.");
