@@ -154,6 +154,7 @@ async function shopFetch(scope: Scope, address: string | URL | Request, init: Re
   const { operation, input } = translated;
   // The scope belongs to whoever asked for this client. The editor may be verified after that.
   const { workspace, site, editor } = scope;
+  if (site.archived) input.archived = true;
   const signal = init.signal ?? AbortSignal.timeout(8000);
   const { data, error, status } = await agencyClient().rpc("source_shop", {
     ws: workspace.key, website: site.slug, actor_id: editor?.id ?? null, session_nonce: editor?.sessionVersion ?? null, operation, input

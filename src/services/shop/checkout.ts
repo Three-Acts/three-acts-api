@@ -26,7 +26,6 @@ import {
 } from "../../domains/ecommerce/index.js";
 import { ApiError } from "../http.js";
 import { workspaceEnv } from "../workspaces.js";
-import { admitNewCheckout } from "../finance/admission.js";
 import { assertHostedTotal, hostedReturnUrls, PaymentBelowMinimum, publicPaymentOptions } from "../finance/checkout.js";
 import type { CheckoutPlan } from "../finance/store.js";
 import { simulatedCheckout } from "./simulated-checkout.js";
@@ -192,7 +191,6 @@ function readQuoteDestination(rawCountry: unknown, method: unknown): { country: 
 
 /** Rejects malformed input before reading the same live prices and stock used by checkout. */
 export async function quote(input: unknown): Promise<QuoteResponse> {
-  await admitNewCheckout();
   if (!input || typeof input !== "object") fail("Request body must be an object.");
   const body = input as Record<string, unknown>;
   const lines = validateLines(body.lines);
@@ -202,9 +200,9 @@ export async function quote(input: unknown): Promise<QuoteResponse> {
   return withPayment(quoteSnapshot(priced, { country, shippingMethod }));
 }
 
-function withPayment(snapshot: QuoteResponse): QuoteResponse {
+async function withPayment(snapshot: QuoteResponse): Promise<QuoteResponse> {
   const { currency, breakdown } = snapshot;
-  const payment = publicPaymentOptions(currency, breakdown.total);
+  const payment = await publicPaymentOptions(currency, breakdown.total);
   return payment ? { ...snapshot, payment } : snapshot;
 }
 
@@ -292,7 +290,7 @@ export async function previewDiscount(
     const { currency, discount, breakdown } = await resolvePricedCart(cart, {
       discountCode: code, ...destination
     }, pricing);
-    publicPaymentOptions(currency, breakdown.total);
+    await publicPaymentOptions(currency, breakdown.total);
     return { valid: true, discount: discount?.discount, breakdown };
   } catch (error) {
     if (error instanceof PaymentBelowMinimum) {
@@ -360,7 +358,7 @@ async function priceCheckout(request: CheckoutRequest) {
     if (discountRemoved || acceptedQuote.revision !== snapshot.revision || acceptedQuote.currency !== snapshot.currency ||
         acceptedQuote.totalMinor !== Math.round(snapshot.breakdown.total * 100)) {
       throw new ApiError(409, "quote_changed", "Review the updated prices before continuing.", {
-        quote: withPayment(snapshot), discountRemoved
+        quote: await withPayment(snapshot), discountRemoved
       } satisfies QuoteChangeDetails);
     }
   }

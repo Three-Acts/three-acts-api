@@ -31,7 +31,7 @@ export function unavailable(): never {
 function cronSecret() {
   const secret = process.env.CRON_SECRET;
   if (!secret || !/^[!-~]{32,512}$/.test(secret)) {
-    throw new ApiError(503, "scheduling_unconfigured", "Configure a private scheduling secret and the publishing worker.");
+    throw new ApiError(503, "scheduling_unconfigured", "Configure a private scheduling secret and the scheduled workers.");
   }
   return secret;
 }
@@ -50,7 +50,7 @@ export function checkCronSecret(header?: string) {
   const expected = Buffer.from("Bearer " + cronSecret());
   const actual = Buffer.from(header ?? "");
   if (actual.length !== expected.length || !timingSafeEqual(expected, actual)) {
-    throw new ApiError(401, "unauthorized", "A publishing worker credential is required.");
+    throw new ApiError(401, "unauthorized", "A worker credential is required.");
   }
 }
 

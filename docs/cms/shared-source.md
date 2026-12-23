@@ -5,7 +5,7 @@ Use this mode for agency-managed websites. A new site starts empty and can also 
 ## Install once
 
 1. In a fresh Supabase project install `schema/agency/agency-documents.sql` and `schema/migrations/20261212091000_request_limits.sql`. Grant the API role `select, insert, update` on `public.agency_documents`. Existing agency stores keep their directory and version.
-2. Apply `schema/shared/001_source.sql` once for a new database. For an existing installation of the original shared schema, apply `schema/shared/002_directory_writes.sql` to update the directory trigger for hosted PostgREST. It creates a private schema and projects the existing agency directory into relational tables. On all shared installations apply `schema/shared/003_history_and_schema.sql` once to enable administrator history and safe schema removal. It preserves existing content. Apply `schema/shared/004_staging.sql` once to store reviewed staging snapshots. Apply `schema/shared/005_forms.sql` once to receive form submissions. Without it the rest of the CMS keeps working, and form requests return `503 forms_not_installed`. Apply `schema/shared/006_shops.sql` once and then `schema/shared/007_shop_template.sql` to allow shops. Without them everything else keeps working, and turning on a shop returns `503 shops_not_installed`. Do not install dedicated website migrations here.
+2. Apply `schema/shared/001_source.sql` once for a new database. For an existing installation of the original shared schema, apply `schema/shared/002_directory_writes.sql` to update the directory trigger for hosted PostgREST. It creates a private schema and projects the existing agency directory into relational tables. On all shared installations apply `schema/shared/003_history_and_schema.sql` once to enable administrator history and safe schema removal. It preserves existing content. Apply `schema/shared/004_staging.sql` once to store reviewed staging snapshots. Apply `schema/shared/005_forms.sql` once to receive form submissions. Without it the rest of the CMS keeps working, and form requests return `503 forms_not_installed`. Apply `schema/shared/006_shops.sql` once and then `schema/shared/007_shop_template.sql` to allow shops. Without them everything else keeps working, and turning on a shop returns `503 shops_not_installed`. Apply `schema/shared/008_dashboard.sql` once, after `007_shop_template.sql`. Without it nobody can change collections (`503 schema_guard_required`) or restore a whole website. Do not install dedicated website migrations here.
 3. Back up the current directory and every existing website. Freeze changes before copying. This migration provisions empty sites. It does **not** import records from separate site databases. For populated sites, convert working and live values, preserve IDs, references, media paths and publication state, and reconcile counts and revisions before switching. Keep the old deployment available until verification.
 4. Set `SOURCE_SHARED_CMS=1`, `AGENCY_SUPABASE_URL` and `AGENCY_SUPABASE_SERVICE_ROLE_KEY` on the API. Use a server-only Supabase secret. Keep the usual authentication, owner, origins and R2 settings. A first-ever owner still needs the [agency bootstrap](client-workspaces.md). Never put these secrets in Vite or client code.
 5. Sign in, create a site in Source, open it and test a private draft. Check `GET /api/site/readiness` with the site's immutable `X-Workspace` and `X-Site` values. Verify public reads separately. For rollback after writes, reconcile changes before restoring a previous deployment. Switching the flag alone does not copy data back.
@@ -46,7 +46,7 @@ Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolut
 }
 ```
 
-3. Choose **Refresh collections** in the empty CMS or reload the editor. Title and slug are automatic for custom collections. Add optional fields and change labels in place. Use `delete_field` or `delete_collection` with the latest version and explicit confirmation. The API rejects referenced or populated collections and fields with draft or live data, including false and zero. Changing types or adding required fields still requires a migration. The API validates up to 16 custom collections with 24 custom fields each. The equivalent HTTP path is `GET` or `PATCH /api/cms/agency/workspaces/{key}/sites/{slug}/schema`.
+3. Choose **Refresh collections** in the empty CMS or reload the editor. Title and slug are automatic for custom collections. Add optional fields and change labels in place. Use `delete_field` or `delete_collection` with the latest version and explicit confirmation. The API rejects referenced or populated collections and fields with draft or live data, including false and zero. The API validates up to 16 custom collections with 24 custom fields each. The equivalent HTTP path is `GET` or `PATCH /api/cms/agency/workspaces/{key}/sites/{slug}/schema`.
    | Field `type` | Stored value |
    | --- | --- |
    | `text`, `textarea`, `number`, `boolean`, `datetime` | The value itself. A textarea can set `"format": "rich-text"`. |
@@ -56,6 +56,17 @@ Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolut
    | `reference` | A record in `collectionId`, or an ordered list with `"cardinality": "multiple"`. |
 
    Options can be added, reordered and relabelled. The API refuses an update that removes an option value.
+
+   A saved field can still change in these ways. The database checks the saved values, drafts and live ones, in the same transaction.
+
+   | Change | Allowed |
+   | --- | --- |
+   | `helpText`, one line of up to 160 characters shown with the field | Always |
+   | `text` to a plain `textarea` | Always |
+   | A plain `textarea` to `text` | While no saved text has a line break. Otherwise `409 text_has_paragraphs`. |
+   | `required` off | Always |
+   | `required` on, also for a new field | While no saved item has the field empty. Otherwise `409 field_is_empty`. False and zero are values. |
+   | Any other type | Never. Add a new field instead. |
 
    Collection definitions belong to the agency. Only agency owners and administrators can read or change them, over HTTP or MCP. Client workspace administrators and agency editors receive HTTP 403. The workspace view reports this as `capabilities.manageCollections`. Everyone with access to the site still edits its items.
 4. Use `restrict_editor` with `workspace`, `personId`, `projects` and `sites` to restrict an existing editor. This tool cannot make someone an administrator.
@@ -73,9 +84,11 @@ A website can post a custom form before anyone defines it in Source. Send `{"for
 | Submissions to forms with no definition | 10 per address and 100 per site in 10 minutes |
 | Form names with no definition | 32 per site. Later names are grouped as Other forms (`custom-other-forms`), and the name sent is kept in `originalForm`. |
 | Submissions that send email | 20 per site in 10 minutes. The rest are stored unread without an email. |
-| Stored submissions | 10,000 per site. Intake then returns `503 submissions_full`. Nothing is deleted automatically. |
+| Stored submissions | No limit. Nothing is deleted automatically. |
 
 Site administrators set up to five default addresses and up to five per form. A form with its own list uses only that list, and an empty list sends nothing. Each address is checked when the email is sent. Someone who can read submissions at that moment gets the answers and a link. Any other address gets a notice without answers. A site with no stored addresses still uses `FORM_INBOX`, which sends a link only.
+
+A form that still has messages can't be deleted (`409 form_in_use`). Delete its messages first.
 
 The [HTTP contract](../http-contract.md) lists the `/forms` and `/usage` routes.
 
@@ -89,13 +102,13 @@ This isolation is enforced by those functions and the API. Shops still share one
 
 **Publishing.** Products, categories and content publish in one database transaction under one revision. If either part changed since the review, or fails, neither is published. Staging works the same way. Publication checkpoints hold content only. Products use [record history](record-history.md) instead.
 
-**Copying, archiving and restoring.** A copied site gets its own empty shop. If that installation fails, the copy is still created with those features off. Archiving refuses while the shop has open payments or can't be read. It keeps the shop, and restoring brings it back. Turning the features off hides the shop and keeps its data. Source never deletes a shop.
+**Copying, archiving and restoring.** A copied site gets its own empty shop. If that installation fails, the copy is still created with those features off. Archiving takes one step. It refuses only while [a person has to act on a payment](../finance.md#archive-or-delete-a-site), or when that can't be checked. In the archived shop the database allows the functions that settle payments already under way, and nothing else. Restoring brings the shop back as it was. `commerce` can't be turned off while the shop has products, nor `auth` while it has customers (`409 capability_in_use`). Turning the features off hides the shop and keeps its orders and settings. Source never deletes a shop.
 
 ### Updating shops
 
-`007_shop_template.sql` is generated from `schema/migrations`. After adding a migration, run `npm run --silent schema:shops > schema/shared/007_shop_template.sql`. A test fails while the file is out of date. The generator stops if a statement could reach outside one shop.
+`007_shop_template.sql` is generated from `schema/migrations` and `schema/shared/source_shop.sql`, which lists the tables and functions the API may use. After adding a migration or changing that list, run `npm run --silent schema:shops > schema/shared/007_shop_template.sql`. A test fails while the file is out of date. The generator stops if a statement could reach outside one shop.
 
-Apply the new `007_shop_template.sql` once per agency database. It updates every shop in one transaction. Never edit a migration that shops already have. The template refuses it.
+Apply the new `007_shop_template.sql` once per agency database. It updates every shop and the list in one transaction. Nothing else has to be applied, and `006_shops.sql` can't be applied twice. Never edit a migration that shops already have. The template refuses it.
 
 Take a backup first, and apply the file before deploying an API version that needs the new migration.
 
@@ -105,9 +118,37 @@ Each CMS record has a workspace, site, collection, ID and JSONB payload. A reque
 
 Editors can review and restore [previous changes to individual records](record-history.md) on their site. The private edit history retains up to 20 versions per editorial record and uses at most 2 MiB of the site's existing 8 MiB budget. Saving a draft leaves the live version untouched.
 
-A reviewed publication can promote the entire queue or only individually reviewed saved drafts and queued changes. The API checks the current site revision and record modification times before committing. A reviewed publication saves a private checkpoint of live values, redirects and custom collection definitions atomically with the new site revision. These are text and structured content snapshots. They exclude binary assets, deployments, credentials, drafts and transaction data. Monitor storage because each publication retains a snapshot. Administrators can use `list_versions`, `get_version` and `restore_item_version` through MCP or `GET` and `POST /api/cms/history`. Restore validates one editorial item and leaves the live copy untouched. Recreating a deleted item issues a new ID. Review references before publishing. Whole-site undo and automatic checkpoint deletion are unavailable. Maintain separate database and asset backups.
+A reviewed publication can promote the entire queue or only individually reviewed saved drafts and queued changes. The API checks the current site revision and record modification times before committing. A reviewed publication saves a private checkpoint of live values, redirects and custom collection definitions atomically with the new site revision. These are text and structured content snapshots. They exclude binary assets, deployments, credentials, drafts and transaction data. Monitor storage because each publication retains a snapshot. Administrators can use `list_versions`, `get_version` and `restore_item_version` through MCP or `GET` and `POST /api/cms/history`. Restoring one item validates it and leaves the live copy untouched. Recreating a deleted item this way issues a new ID. Review references before publishing. Checkpoints are never deleted automatically. Maintain separate database and asset backups.
 
-Run `bash integration/shared-source.sh` against a disposable local PostgreSQL installation and `npm --prefix tools/source-mcp test` for the stdio contract. The first command also covers form intake, isolation between sites, retries, limits, notifications and a database without `005_forms.sql`. It installs two shops in one database, compares each with a dedicated installation, and checks that no table, function or request crosses between them. The main API test suite covers scope changes, invitations and collection validation.
+Each version records what it was:
+
+| `event` | Meaning |
+| --- | --- |
+| `production` | Somebody published. |
+| `staging` | Somebody published to staging. A private preview build isn't a version. |
+| `automatic` | Source published it itself: the first settings of a new website. |
+| `restored` | Somebody restored an earlier version. `restoredFrom` says from when. |
+| `scheduled` | Reserved. Shared sites can't schedule publishing yet. |
+
+### Restore a whole website
+
+An administrator can put the content back to any version, including a staging one. The API publishes that as a new version, in one transaction. Rebuild the website afterwards, as after any publish.
+
+- Pages, items, site settings and redirects get the values of that version and go live. The values they replace stay in each item's edit history.
+- Items added since are unpublished, not deleted. Drafts that were never live stay drafts. Redirects added since are removed, because a redirect can't be unpublished.
+- Items deleted since come back under their own ID.
+- Collections and fields that no longer exist are skipped. A field added since keeps its live value.
+- The media library, products, orders, customers and form messages don't change.
+
+Nothing changes when the restore is refused:
+
+| Code | Meaning |
+| --- | --- |
+| `409 conflict` | Somebody published or edited in the meantime. Reload and try again. |
+| `409 files_missing` | The version uses files that were deleted since. The message says how many. |
+| `409 restore_blocked` | Another item uses an address from the version now, or its redirects clash. The message says which. |
+
+Run `bash integration/shared-source.sh` against a disposable local PostgreSQL installation and `npm --prefix tools/source-mcp test` for the stdio contract. The first command also covers published versions, restoring a whole website, form intake, isolation between sites, retries, limits, notifications and a database without `005_forms.sql`. It installs two shops in one database, compares each with a dedicated installation, and checks that no table, function or request crosses between them. The main API test suite covers scope changes, invitations and collection validation.
 
 ## Managed hosting
 
@@ -122,9 +163,9 @@ Set the following on the API production deployment. GitHub must be able to read 
 | SOURCE_API_ORIGIN, R2_PUBLIC_ORIGIN | Public HTTPS origins without trailing slashes. |
 | SOURCE_GITHUB_TOKEN, SOURCE_VERCEL_TOKEN | Sensitive production secrets. Rotate before provider expiry and redeploy the API. |
 | SOURCE_PACKAGES_TOKEN | Optional. GitHub personal access token (classic) with only `read:packages`. Setup saves it in a sensitive `NPM_RC` variable on both Vercel projects so a site can install the private `@three-acts/sdk` package. Existing sites are not updated: when adding or replacing the token, change `NPM_RC` on their projects too. |
-| SOURCE_STAGING_KEY | Sensitive random master key of at least 32 characters. Rotating it requires updating each derived staging credential. |
+| SOURCE_STAGING_KEY | Sensitive random master key of at least 32 characters. [Each website's staging and payment credentials](#credentials-derived-from-source_staging_key) come from it, so rotating it means updating all of them. |
 
-Source reserves the site before generating any resources. The admin receives an empty CMS, a repository and two Git-linked projects. Preview builds read public content. Only the staging project's production environment gets its own build credential. Keep Vercel system variables enabled. A staging build sends its deployment ID so Source can verify the project, Git link and requested revision. The staging URL is shareable. Until a custom domain is valid, production publishes to the Vercel address recorded during setup. No other Vercel alias is accepted. Once a custom domain is valid, confirm it with **Check DNS and update address**. Production publishing pauses until then, so a build never carries the old canonical address on the new domain.
+Source reserves the site before generating any resources. The admin receives an empty CMS, a repository and two Git-linked projects. Preview builds read public content. Only the staging project's production environment gets its own build credential. Only the production project's production environment gets `PAYMENT_SITE_SECRET`, which signs [payment messages](../finance.md) between the API and the website. Nobody can pay on previews or staging. Keep Vercel system variables enabled. A staging build sends its deployment ID so Source can verify the project, Git link and requested revision. The staging URL is shareable. Until a custom domain is valid, production publishes to the Vercel address recorded during setup. No other Vercel alias is accepted. Once a custom domain is valid, confirm it with **Check DNS and update address**. Production publishing pauses until then, so a build never carries the old canonical address on the new domain.
 
 If setup stops, agency administrators see which provider stopped it and what to do. Fix the cause and choose Retry setup. Provider response text is never stored or shown.
 
@@ -136,5 +177,18 @@ Source records the start time before it asks a provider to create anything. When
 - **R2 bucket**: refused if it was created before the site.
 
 When nothing exists, Source waits a minute after the original request and creates it again. In every other case setup stays in `reconcile` and says what doesn't match. Check who owns that resource. Rename it, or delete it if nobody needs it, then retry. An attempt stored without a start time is never adopted. Neither is a resource recorded for another site.
+
+### Credentials derived from SOURCE_STAGING_KEY
+
+The API works these values out and never stores them. To set one by hand, use the immutable workspace key, the site's slug and the Vercel project's ID. Mark the variable as sensitive, for Production only, and redeploy the website.
+
+```sh
+# PAYMENT_SITE_SECRET on the production project
+printf %s "cedar-house/shop/payments:prj_PRODUCTION" | openssl dgst -sha256 -hmac "$SOURCE_STAGING_KEY"
+# STAGING_CONTENT_SECRET on the staging project
+printf %s "cedar-house/shop:prj_STAGING" | openssl dgst -sha256 -hmac "$SOURCE_STAGING_KEY"
+```
+
+After you change `SOURCE_STAGING_KEY`, checkout and staging builds stop on every managed site until its values match again.
 
 Archiving a site in Source leaves its repository, projects, bucket and hosting binding intact. The public website keeps serving its last build until someone takes it down at the hosting provider.

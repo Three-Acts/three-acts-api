@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { paymentNoticePath, paymentSignatureHeader, signPaymentMessage, verifyPaymentMessage, websitePaymentPaths } from "../src/contracts/commerce/website-payments.ts";
 import { sampleAgency, SAMPLE_PEOPLE } from "../src/domains/agency/sample.ts";
 import { signSessionToken } from "../src/domains/auth/server/index.ts";
 import { dispatch } from "../src/http/dispatch.ts";
@@ -87,6 +88,15 @@ const shops = () => Number(query("select count(*) from source_private.shops;"));
 // Every row of one shop, so any change shows.
 const contents = shop => query(query(`select string_agg(format('select %L, md5(coalesce(string_agg(t::text,''|'' order by t::text),'''')) from %I.%I t',relname,relnamespace::regnamespace,relname),' union all ' order by relname) from pg_class where relkind='r' and relnamespace=${literal(shop)}::regnamespace;`) + " order by 1;");
 const features = ["auth", "commerce", "forms", "order-history"];
+/** Every shop that is closed now closed two minutes ago, so the test doesn't have to wait. */
+const closedEarlier = () => {
+  const document = JSON.parse(query("select document from public.agency_documents where id='agency';"));
+  const { sites, archivedSites } = document.workspaces.find(x => x.key === "cedar-house");
+  const at = new Date(Date.now() - 2 * 60_000).toISOString();
+  for (const entry of archivedSites) entry.archivedAt = at;
+  for (const entry of sites) if (entry.shopOffAt) entry.shopOffAt = at;
+  query(`update public.agency_documents set document=${literal(JSON.stringify(document))}, version=version+1 where id='agency';`);
+};
 
 try {
   // Turning on a shop ---------------------------------------------------------
@@ -188,6 +198,32 @@ try {
   assert.equal((await call("GET", "/shop/products/teapot", { site: "journal" })).product.price, 40);
   await call("GET", `${records("products")}/${made.id}/history`, { token: admin });
 
+  // Restoring the website publishes old content under one revision with the shop, and changes nothing it sells.
+  const renameTeapot = async title => call("PUT", `${records("products")}/${made.id}`, { token: admin, body: {
+    expectedModifiedAt: (await call("GET", `${records("products")}/${made.id}`, { token: admin })).modifiedAt,
+    record: { ...made, values: { ...made.values, title }, publishStatus: "draft" }
+  } });
+  await renameTeapot("Unpublished teapot");
+  const catalogue = () => query(`select md5(string_agg(t::text,'' order by id)) from ${a}.products t;`);
+  const sold = catalogue();
+  const newest = async () => (await call("GET", "/cms/history?limit=2", { token: admin })).versions;
+  assert.deepEqual((await newest()).map(({ revision, event, itemCount }) => [revision, event, itemCount]),
+    [[published.revision, "production", 1], [staged.revision, "staging", 1]], "products aren't part of a version");
+  const news = async () => (await call("GET", "/content/collections/custom-news/records")).records.map(({ values }) => values.title);
+  const edited = await call("GET", `${records("custom-news")}/${article.id}`, { token: admin });
+  await call("PUT", `${records("custom-news")}/${article.id}`, { token: admin, body: { expectedModifiedAt: edited.modifiedAt,
+    record: { ...edited, values: { ...edited.values, title: "Closing" }, publishStatus: "draft" } } });
+  const mistake = await call("POST", "/cms/publish", { token: admin, body: { collectionId: "custom-news", reviewed: await queue("shop", [["custom-news", article.id]]) } });
+  assert.deepEqual(await news(), ["Closing"]);
+  const restored = await call("POST", "/cms/history", { token: admin, body: { revision: published.revision, confirm: true, expectedRevision: mistake.revision } });
+  assert.deepEqual([live(), marker()], [restored.revision, restored.revision]);
+  assert.deepEqual(await news(), ["Opening"]);
+  const [version] = await newest();
+  assert.deepEqual([version.revision, version.event], [restored.revision, "restored"]);
+  assert.equal(catalogue(), sold);
+  assert.equal((await call("GET", "/shop/products")).products[0].title, "Teapot");
+  await renameTeapot("Teapot");
+
   // Shoppers ---------------------------------------------------------------------
   const other = contents(b);
   const shopper = { name: "Ada", email: "ada@example.test", password: "correct horse battery" };
@@ -233,7 +269,7 @@ try {
     assert.equal((await mine.rpc("cms_publish_reviewed", {})).error.code, "PT403");
   }, true);
 
-  // Open payments block archiving, and an unreadable shop is never "none" --------
+  // What is left to settle, and an unreadable shop is never "nothing" -------------
   const attempt = randomUUID();
   const inShop = (name, args) => withWorkspace({ headers: { "x-workspace": "cedar-house", "x-site": "shop" } }, true, async () => {
     const { error } = await getServiceClient().rpc(name, { p_site_key: "cedar-house/shop", p_id: attempt, p_provider: "stripe", p_amount_minor: 2500, p_currency: "usd", ...args });
@@ -247,10 +283,15 @@ try {
     } },
     p_products: [{ id: made.id, slug: "teapot", unitAmountMinor: 2500, currency: "usd", quantity: 1, preorder: false }]
   });
-  assert.equal((await unsettledPayments("cedar-house", "shop")).total, 1);
-  assert.equal((await unsettledPayments("cedar-house", "journal")).total, 0);
-  assert.equal((await unsettledPayments("cedar-house", "careers")).total, 0);
-  await call("DELETE", site("shop"), { token: owner, status: 409 });
+  const unsettled = async slug => {
+    const { open, review, payable } = await unsettledPayments("cedar-house", slug);
+    return [open, review, payable];
+  };
+  assert.deepEqual(await unsettled("shop"), [1, 0, 0]);
+  assert.deepEqual(await unsettled("journal"), [0, 0, 0]);
+  assert.deepEqual(await unsettled("careers"), [0, 0, 0]);
+  assert.deepEqual((await call("GET", site("shop") + "/features", { token: admin })).inUse, { auth: 1, commerce: 1 });
+  assert.match((await call("PATCH", site("shop") + "/features", { token: admin, body: { features: ["forms"] }, status: 409 })).message, /1 customer and 1 product/);
   query("alter function public.source_shop(text,text,text,text,text,jsonb) rename to source_shop_off;");
   assert.equal((await call("DELETE", site("shop"), { token: owner, status: 503 })).code, "payment_attempts_unavailable");
   await call("GET", "/shop/products", { status: 503 });
@@ -264,7 +305,154 @@ try {
   assert.ok(Date.now() - started < 1000, "an outdated shop must fail without retries");
   query("update source_private.shops set position=position+1 where workspace='cedar-house' and site='shop';");
   await inShop("finance_record_session", { p_reference: "cs_fixture", p_redirect_url: "https://pay.example.test/x" });
-  await inShop("finance_settle_checkout", { p_reference: "cs_fixture", p_status: "expired" });
+
+  // The website can't answer, so an administrator closes the payment. It is paid after all.
+  const resolvePayment = (action, options) => call("POST", "/finance/resolve", { token: admin, body: { attemptId: attempt, action }, ...options });
+  await resolvePayment("close_unpaid", { token: editor, status: 403 });
+  await resolvePayment("close_unpaid", { site: "journal", status: 404 });
+  assert.deepEqual(await resolvePayment("close_unpaid"), { attemptId: attempt, status: "expired" });
+  assert.deepEqual(await unsettled("shop"), [0, 0, 1], "the customer's page may still take money");
+  assert.equal((await resolvePayment("late_payment_handled", { status: 409 })).code, "no_late_payment");
+  await inShop("finance_settle_checkout", { p_reference: "cs_fixture", p_status: "paid" });
+  const paymentsToReview = async () => (await call("GET", "/finance/recovery", { token: admin })).attempts.map(({ id, status, issue, reference }) => ({ id, status, issue, reference }));
+  assert.deepEqual(await paymentsToReview(), [{ id: attempt, status: "expired", issue: "late_payment", reference: "cs_fixture" }]);
+  // Who and what it was for is still known after the checkout ended.
+  const [review] = (await call("GET", "/finance/recovery", { token: admin })).attempts;
+  assert.deepEqual((({ orderNumber, amount, currency, customerName, customerEmail, paid }) => ({ orderNumber, amount, currency, customerName, customerEmail, paid }))(review),
+    { orderNumber: "X-1", amount: 25, currency: "USD", customerName: "Guest", customerEmail: "guest@example.test", paid: null });
+  await call("GET", "/finance/recovery", { token: editor, status: 403 });
+  assert.deepEqual(await unsettled("shop"), [0, 1, 0]);
+  // A full page of older open payments can't hide it.
+  query(`insert into ${a}.finance_checkout_attempts (id,site_key,provider,key_hash,request_hash,principal,amount_minor,currency,status,provider_reference,order_number,created_at,recovery_after,checkout_payload,products)
+    select gen_random_uuid(),'cedar-house/shop','stripe','busy-'||n,'busy','guest',300,'usd','pending','cs_busy_'||n,'busy-'||n,now()-interval '1 hour',now()+interval '1 day','{}','[]' from generate_series(1,30) n;`);
+  const busy = await call("GET", "/finance/recovery", { token: admin });
+  assert.deepEqual([busy.attempts.length, busy.more, busy.attempts[0].id], [25, true, attempt]);
+  assert.equal((await call("POST", "/finance/recovery", { token: admin })).review, true);
+  query(`delete from ${a}.finance_checkout_attempts where request_hash='busy';`);
+  await resolvePayment("late_payment_handled");
+  assert.deepEqual(await paymentsToReview(), []);
+  assert.deepEqual(await unsettled("shop"), [0, 0, 0]);
+  assert.equal(query(`select closed_by || '|' || late_payment_handled_by from ${a}.finance_checkout_attempts where id='${attempt}';`),
+    `${SAMPLE_PEOPLE.hannah.email}|${SAMPLE_PEOPLE.hannah.email}`);
+
+  // One scheduled job settles payments in every shared shop ----------------------
+  // Each website holds its own payment. Its notice to the API never arrived.
+  const websites = [];
+  const document = JSON.parse(query("select document from public.agency_documents where id='agency';"));
+  for (const slug of ["shop", "journal"]) {
+    const [key, secret] = ["cedar-house/" + slug, `fixture-payment-secret-for-${slug}-website`];
+    const account = { provider: "fixture", mode: "test", fingerprint: "fixture" };
+    let payment;
+    const references = ["pay_" + slug, "pay_late", "pay_short", "pay_notice", "pay_nobody"];
+    const server = createServer(async (request, response) => {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const [signature, text] = [request.headers[paymentSignatureHeader], Buffer.concat(chunks).toString()];
+      assert.ok(await verifyPaymentMessage(secret, { kind: "api", path: request.url, site: key, body: text }, signature), "each shop asks its own website");
+      if (request.url === websitePaymentPaths.start) {
+        const { attemptId, amountMinor, currency } = JSON.parse(text);
+        payment = { attemptId, amountMinor, currency, status: "pending", reference: references.shift(), redirectUrl: "https://pay.example.test/" + slug };
+      }
+      const reply = JSON.stringify(request.url === websitePaymentPaths.describe
+        ? { ...account, methods: ["card"], currencies: { usd: { min: 50, max: 99_999_999 } } } : { account, payment });
+      response.setHeader(paymentSignatureHeader, await signPaymentMessage(secret, { kind: "reply", request: signature, status: 200, site: key, body: reply }));
+      response.end(reply);
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    websites.push({ server, slug, secret, pay: (reported) => { payment = { ...payment, status: "paid", redirectUrl: undefined, ...reported }; } });
+    document.workspaces.find(x => x.key === "cedar-house").sites.find(x => x.slug === slug).siteUrl = `http://127.0.0.1:${server.address().port}`;
+    const prefix = `WORKSPACE_CEDAR_HOUSE__SITE_${slug.toUpperCase()}_`;
+    Object.assign(process.env, { [prefix + "PAYMENT_PROVIDER"]: "website", [prefix + "PAYMENT_SITE_SECRET"]: secret, CRON_SECRET: "fixture-worker-secret-of-32-characters" });
+  }
+  query(`update public.agency_documents set document=${literal(JSON.stringify(document))}, version=version+1 where id='agency';`);
+  const recover = () => call("GET", "/cron/payments", { token: process.env.CRON_SECRET });
+  try {
+    // Reads the directory again, so the addresses above are in use.
+    assert.ok((await recover()).sites >= 2);
+    for (const { slug, pay } of websites) {
+      const { payment } = await call("POST", "/shop/checkout", { site: slug, key: randomUUID(), body: { ...checkout(), paymentMethod: "card" }, status: 201 });
+      assert.equal(payment.redirectUrl, "https://pay.example.test/" + slug);
+      pay();
+    }
+    assert.equal((await recover()).checked, 0, "a fresh payment is left to the shopper and the notice");
+    for (const shop of [a, b]) query(`update ${shop}.finance_checkout_attempts set created_at = now() - interval '10 minutes' where status = 'pending';`);
+    const { checked, paid, review } = await recover();
+    assert.deepEqual({ checked, paid, review }, { checked: 2, paid: 2, review: [] });
+    for (const [shop, reference] of [[a, "pay_shop"], [b, "pay_journal"]]) {
+      assert.equal(query(`select o.payment_status || '|' || t.provider_reference from ${shop}.orders o join ${shop}.finance_checkout_attempts t on t.id = o.payment_attempt_id;`), "paid|" + reference);
+    }
+    assert.equal((await recover()).checked, 0);
+
+    // Closed by hand while the customer's page is still open, then paid. This notice is lost too.
+    const { payment } = await call("POST", "/shop/checkout", { key: randomUUID(), body: { ...checkout(), paymentMethod: "card" }, status: 201 });
+    const decide = action => call("POST", "/finance/resolve", { token: admin, body: { attemptId: payment.attemptId, action } });
+    await decide("close_unpaid");
+    websites[0].pay();
+    const late = await recover();
+    assert.deepEqual([late.checked, late.paid, late.review], [1, 0, ["cedar-house/shop"]]);
+    assert.deepEqual(await paymentsToReview(), [{ id: payment.attemptId, status: "expired", issue: "late_payment", reference: "pay_late" }]);
+    assert.equal((await recover()).checked, 0);
+    await decide("late_payment_handled");
+
+    // The website reports another amount. The order isn't paid, and the list shows what arrived.
+    const short = await call("POST", "/shop/checkout", { key: randomUUID(), body: { ...checkout(), paymentMethod: "card" }, status: 201 });
+    websites[0].pay({ amountMinor: 1000 });
+    query(`update ${a}.finance_checkout_attempts set created_at = now() - interval '10 minutes' where status = 'pending';`);
+    assert.equal((await recover()).paid, 0);
+    // The same facts are there while it is open and after somebody closed it.
+    for (const status of ["pending", "expired"]) {
+      const [{ id, issue, amount, currency, paid, customerEmail, items, ...rest }] = (await call("GET", "/finance/recovery", { token: admin })).attempts;
+      assert.deepEqual({ id, issue, amount, currency, paid, customerEmail, items, status: rest.status }, {
+        id: short.payment.attemptId, issue: "mismatch", amount: 25, currency: "USD", paid: { amount: 10, currency: "USD" },
+        customerEmail: shopper.email, items: [{ name: "Teapot", quantity: 1 }], status
+      });
+      await call("POST", "/finance/resolve", { token: admin,
+        body: { attemptId: id, action: status === "pending" ? "close_unpaid" : "late_payment_handled" } });
+    }
+    assert.deepEqual(await paymentsToReview(), []);
+    assert.equal(query(`select unpaid_order is null from ${a}.finance_checkout_attempts where id='${short.payment.attemptId}';`), "t",
+      "the customer's details go once it is handled");
+
+    // Archived while a customer is paying. The website's notice still makes it an order.
+    const settings = await call("GET", site("shop") + "/features", { token: admin });
+    const startPayment = () => call("POST", "/shop/checkout", { key: randomUUID(), body: { ...checkout(), paymentMethod: "card" }, status: 201 });
+    const attemptOf = ({ payment: { attemptId } }) => query(`select status || '|' || (unpaid_order is null) from ${a}.finance_checkout_attempts where id='${attemptId}';`);
+    const paying = await startPayment();
+    await call("DELETE", site("shop"), { token: owner });
+    for (const [method, path, body] of [["GET", "/shop/products"], ["POST", "/shop/checkout", { ...checkout(), paymentMethod: "card" }], ["GET", "/site/revision"]]) {
+      assert.equal((await call(method, path, { body, key: randomUUID(), status: 404 })).code, "site_not_found");
+    }
+    websites[0].pay();
+    const notify = async (signedWith, status) => {
+      const body = { attemptId: paying.payment.attemptId, reference: "pay_notice" };
+      const signature = await signPaymentMessage(signedWith, { kind: "website", path: paymentNoticePath, site: "cedar-house/shop", body: JSON.stringify(body) });
+      return call("POST", paymentNoticePath.replace("/api", ""), { body, headers: { [paymentSignatureHeader]: signature }, status });
+    };
+    assert.equal((await notify(websites[1].secret, 401)).code, "invalid_signature");
+    assert.equal(attemptOf(paying), "pending|true");
+    await notify(websites[0].secret, 200);
+    assert.equal(attemptOf(paying), "paid|true");
+    await call("POST", site("shop") + "/restore", { token: owner });
+    assert.deepEqual(await call("GET", site("shop") + "/features", { token: admin }), settings);
+    const orderNumber = query(`select order_number from ${a}.orders where payment_attempt_id='${paying.payment.attemptId}';`);
+    assert.equal((await call("GET", `${records("orders")}?search=${orderNumber}`, { token: admin })).total, 1);
+
+    // Nobody paid this one. The scheduled check ends it on the archived site, and later clears the customer's details.
+    const leaving = await startPayment();
+    await call("DELETE", site("shop"), { token: owner });
+    websites[0].pay({ status: "expired" });
+    query(`update ${a}.finance_checkout_attempts set created_at = now() - interval '10 minutes' where status = 'pending';`);
+    const quiet = await recover();
+    assert.deepEqual([quiet.checked, quiet.expired, quiet.review], [1, 1, []]);
+    assert.equal(attemptOf(leaving), "expired|false");
+    query(`update ${a}.finance_checkout_attempts set updated_at = now() - interval '31 days' where status = 'expired';`);
+    await recover();
+    assert.equal(attemptOf(leaving), "expired|true");
+    await call("POST", site("shop") + "/restore", { token: owner });
+  } finally {
+    for (const { server } of websites) server.close();
+  }
 
   // Copy, archive and restore ---------------------------------------------------
   await call("POST", site("shop") + "/duplicate", { token: owner, body: { name: "Second shop", slug: "second" } });
@@ -287,13 +475,41 @@ try {
   assert.equal((await call("GET", "/shop/products")).products[0].title, "Teapot");
   await call("GET", `/shop/orders/${order.orderNumber}`, { token: account.token });
 
-  // Turning commerce off hides the shop and keeps it.
-  await call("PATCH", site("shop") + "/features", { token: admin, body: { features: ["forms"] } });
-  await call("GET", "/shop/products", { status: 404 });
-  await call("PATCH", site("shop") + "/features", { token: admin, body: { features } });
-  assert.equal(schemaOf("shop"), a);
-  assert.equal(contents(a), kept);
-  console.log("Passed HTTP → API → SQL for two shops: install, publish, checkout, isolation, open payments, copy, archive and restore");
+  // An empty shop turns off through the API, and stays installed.
+  await call("PATCH", site("second") + "/features", { token: admin, body: { features: ["forms"] } });
+  await call("GET", "/shop/products", { site: "second", status: 404 });
+  assert.notEqual(schemaOf("second"), "");
+
+  // A person has to look first: neither the site nor its workspace goes before that.
+  const payments = sql => query(`update ${a}.finance_checkout_attempts set ${sql} where id='${attempt}';`);
+  const unhandled = "status='expired', recovery_issue='late_payment', late_payment_handled_by=null, late_payment_handled_at=null";
+  const refusedDeletion = (path, code) => call("DELETE", path, { token: owner, status: 409 }).then(refusal => {
+    assert.equal(refusal.code, code);
+    return refusal.message;
+  });
+  const wholeWorkspace = "/cms/agency/workspaces/cedar-house";
+  payments("payable_until=now()+interval '30 minutes'");
+  assert.match(await refusedDeletion(site("shop"), "payments_unsettled"), /payment page may still be open\. Wait up to 30 minutes/);
+  payments("payable_until=null, " + unhandled);
+  assert.match(await refusedDeletion(site("shop"), "payments_unsettled"), /^Money arrived for 1 checkout /);
+  await resolvePayment("late_payment_handled");
+
+  // The workspace also waits for a minute after each shop closed, and for its open payments.
+  await call("DELETE", site("shop"), { token: owner });
+  assert.match(await refusedDeletion(wholeWorkspace, "shop_active"), /^Archive .+ first\. Then wait a minute/);
+  await call("DELETE", site("journal"), { token: owner });
+  await refusedDeletion(wholeWorkspace, "shop_closing");
+  closedEarlier();
+  payments("status='pending'");
+  assert.match(await refusedDeletion(wholeWorkspace, "payments_unsettled"), /^1 payment is still open on .+\. Wait for it to finish\.$/);
+  payments(unhandled);
+  assert.match(await refusedDeletion(wholeWorkspace, "payments_unsettled"), /^Money arrived for 1 checkout .* restore it first\.$/);
+  await call("POST", site("shop") + "/restore", { token: owner });
+  await resolvePayment("late_payment_handled");
+  await call("DELETE", site("shop"), { token: owner });
+  closedEarlier();
+  await call("DELETE", wholeWorkspace, { token: owner });
+  console.log("Passed HTTP → API → SQL for two shops: install, publish, checkout, isolation, payments through each website, recovery, late payments, copy, archive, restore and deletion");
 } finally {
   server.close();
 }

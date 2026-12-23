@@ -137,11 +137,14 @@ begin
     raise exception 'Expiry did not reverse the reservation exactly once or disturbed editorial fields';
   end if;
 
-  begin
-    perform public.finance_settle_checkout(site, expire_id, 'stripe', 'cs_finance_expire', 5500, 'usd', 'paid');
-    raise exception 'Expiry was overwritten by an inconsistent terminal event';
-  exception when sqlstate 'PT409' then null;
-  end;
+  -- A payment after expiry is kept for review. It never becomes an order.
+  result := public.finance_settle_checkout(site, expire_id, 'stripe', 'cs_finance_expire', 5500, 'usd', 'paid');
+  if result->>'status' <> 'expired' or result->>'recovery_issue' <> 'late_payment'
+    or exists (select from public.orders where order_number = 'FIN-EXPIRE')
+    or (select inventory from public.products where id = product_id) <> 3
+  then
+    raise exception 'Expiry was overwritten by a late payment';
+  end if;
 
   -- Definite provider events may arrive before the initial HTTP response.
   perform public.finance_reserve_checkout(paid_id, site, 'stripe', repeat('2', 64), repeat('a', 64),

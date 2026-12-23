@@ -1,6 +1,6 @@
 # Deployment compatibility
 
-The API deploys from the repository root on Node.js 24. The Vercel configuration routes nested API paths to `api/index.ts` and sets the request path from the matched public path. The local development server uses the same dispatcher. Finance webhook handlers receive raw request bytes. [Vercel route path transforms](https://vercel.com/docs/project-configuration/vercel-json#transform-examples)
+The API deploys from the repository root on Node.js 24. The Vercel configuration routes nested API paths to `api/index.ts` and sets the request path from the matched public path. The local development server uses the same dispatcher. The payment notice route receives the raw request bytes, because its signature covers them. [Vercel route path transforms](https://vercel.com/docs/project-configuration/vercel-json#transform-examples)
 
 | Public path | Behavior |
 | --- | --- |

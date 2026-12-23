@@ -106,6 +106,32 @@ test("a product edit never puts an older revision back on the website", () => se
   assert.equal(live, marker);
 }));
 
+// Saves one item, or changes the fields of the collection it is in, on a site without a shop.
+const bio = type => JSON.stringify([{ id: "custom-people", label: "People", fields: [{ key: "bio", label: "Bio", type }] }]);
+const setBio = type => `update public.agency_documents set document=jsonb_set(document,'{workspaces,0,sites,1,collections}','${bio(type)}') where id='agency'`;
+const saveBio = (text, type) => `select public.source_cms('one','blog','owner',null,'commit',jsonb_build_object('generation',generation,
+  'collections','${bio(type)}'::jsonb,'remove','[]'::jsonb,'deletions','[]'::jsonb,'publish',false,'put',jsonb_build_array(jsonb_build_object(
+  'collection','custom-people','record',jsonb_build_object('id','a','values',jsonb_build_object('bio',E'${text}'),'liveValues',null)))))
+  from source_private.sites where workspace='one' and slug='blog'`;
+
+test("a field never becomes short text while somebody saves paragraphs in it", () => sessions(["editor", "manager"], async (editor, manager) => {
+  await control.run(setBio("textarea"));
+  await editor.run("begin");
+  await editor.run(saveBio("One\\nTwo", "textarea"));
+  const refused = manager.start(setBio("text"));
+  await blocked(manager, editor);
+  await editor.run("commit");
+  assert.equal((await refused).code, "PT409");
+  // The other way round, the editor still has the old fields.
+  await control.run(saveBio("One", "textarea"));
+  await manager.run("begin");
+  await manager.run(setBio("text"));
+  const late = editor.start(saveBio("One\\nTwo", "textarea"));
+  await blocked(editor, manager);
+  await manager.run("commit");
+  assert.equal((await late).code, "PT409");
+}));
+
 test("two installs of one site create one shop", () => sessions(["first", "second"], async (first, second) => {
   await first.run("begin");
   assert.equal(JSON.parse(await first.run(install("one", "hidden"))).created, true);

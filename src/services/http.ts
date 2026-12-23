@@ -50,17 +50,20 @@ export const toApiError = (caughtError: unknown): unknown => {
 export const withApi = (
   methods: string[],
   handler: ApiHandler,
-  workspace?: "required" | "optional",
+  workspace?: "required" | "optional" | "including-archived",
   feature?: SiteFeature
 ): ApiHandler => {
   return withMethods(methods, async (request, response) => {
     try {
       if (workspace || feature) {
         response.setHeader("Cache-Control", "no-store");
+        // A cached directory may still list a site that was archived a moment ago.
+        const includeArchived = workspace === "including-archived";
+        const fresh = includeArchived || /^\/api\/site\/(?:revision|readiness|features|staging)\/?(?:\?|$)/.test(request.url ?? "");
         await withWorkspace(request, workspace !== "optional", () => {
           if (feature) requireFeature(feature);
           return handler(request, response);
-        }, /^\/api\/site\/(?:revision|readiness|features|staging)\/?(?:\?|$)/.test(request.url ?? ""));
+        }, fresh, includeArchived);
       } else {
         await handler(request, response);
       }

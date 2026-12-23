@@ -1,15 +1,13 @@
-import { requireFinanceOperator } from "../../services/finance/recovery-auth.js";
-import { recoverPayments, recoveryQueue } from "../../services/finance/recovery.js";
+import { requireFinanceAdministrator, requireFinanceOperator } from "../../services/finance/recovery-auth.js";
+import { recoverSite, recoveryQueue } from "../../services/finance/recovery.js";
 import { ok, withApi } from "../../services/http.js";
 
 export default withApi(["GET", "POST"], async (request, response) => {
-  requireFinanceOperator(request);
+  // The list names customers. The service credential only starts a check.
   if (request.method === "GET") {
-    ok(response, await recoveryQueue());
-    return;
+    requireFinanceAdministrator(request);
+    return ok(response, await recoveryQueue());
   }
-  const result = await recoverPayments();
-  const queue = await recoveryQueue();
-  const overdue = queue.available && queue.attempts.some((attempt) => attempt.overdue);
-  ok(response, { ...result, overdue });
+  requireFinanceOperator(request);
+  ok(response, await recoverSite());
 }, "required");

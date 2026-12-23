@@ -100,7 +100,7 @@ do $$
 declare
   other text := shop_test.schema_of('two','main'); before text := shop_test.contents(shop_test.schema_of('two','main'));
   rel text; result jsonb; site_key text;
-  attempt uuid := 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  attempt uuid := 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; closed uuid := 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
   lines jsonb := '[{"id":"11111111-1111-4111-8111-111111111111","slug":"same","unitAmountMinor":2500,"currency":"usd","quantity":2,"preorder":false}]';
   plan jsonb := '{"lowStockThreshold":5,"customer":{"updateProfile":false,"marketingOptIn":false},"order":{"order_number":"A-1","shop_customer_id":"44444444-4444-4444-8444-444444444444",
     "customer_email":"same@example.test","customer_name":"Shop A","payment_method":"card","currency":"USD","total":50,"subtotal":50,"discount_total":0,"item_count":2,"items":"[]"}}';
@@ -128,6 +128,13 @@ begin
     ('finance_record_session',jsonb_build_object('p_site_key',site_key,'p_id',attempt,'p_provider','stripe','p_reference','cs_a','p_amount_minor',5000,'p_currency','usd','p_redirect_url','https://pay.example.test/a')),
     ('finance_settle_checkout',jsonb_build_object('p_site_key',site_key,'p_id',attempt,'p_provider','stripe','p_reference','cs_a','p_amount_minor',5000,'p_currency','usd','p_status','paid')),
     ('finance_record_refund',jsonb_build_object('p_site_key',site_key,'p_id',attempt,'p_provider','stripe','p_reference','cs_a','p_amount_minor',5000,'p_currency','usd','p_refund_reference','re_a','p_refund_minor',1000,'p_refund_status','succeeded')),
+    -- A second attempt that is closed by hand, paid with another amount, then correctly, and handled.
+    ('finance_reserve_checkout',jsonb_build_object('p_id',closed,'p_site_key',site_key,'p_provider','stripe','p_key_hash',repeat('e',64),'p_request_hash',repeat('b',64),
+      'p_principal','guest','p_amount_minor',5000,'p_currency','usd','p_order_number','A-3','p_checkout_payload',jsonb_set(plan,'{order,order_number}','"A-3"'),'p_products',lines,'p_discount_id',null)),
+    ('finance_close_checkout',jsonb_build_object('p_site_key',site_key,'p_id',closed,'p_actor','admin@example.test','p_reference',null,'p_issue',null,'p_payable_until',now()+interval '1 hour')),
+    ('finance_flag_payment',jsonb_build_object('p_site_key',site_key,'p_id',closed,'p_reference','cs_late','p_issue','mismatch','p_reported_minor',4000,'p_reported_currency','eur')),
+    ('finance_settle_checkout',jsonb_build_object('p_site_key',site_key,'p_id',closed,'p_provider','stripe','p_reference','cs_late','p_amount_minor',5000,'p_currency','usd','p_status','paid')),
+    ('finance_handle_late_payment',jsonb_build_object('p_site_key',site_key,'p_id',closed,'p_actor','admin@example.test')),
     ('commit_simulated_checkout',jsonb_build_object('p_site_key',site_key,'p_key_hash',repeat('c',64),'p_request_hash',repeat('d',64),
       'p_order','{"id":"88888888-8888-4888-8888-888888888888","order_number":"A-2","customer_name":"Shop A","customer_email":"same@example.test","status":"pending","payment_status":"awaiting","payment_method":"eft","shop_ownership_required":true,"currency":"USD","total":25,"items":"[]"}'::jsonb,
       'p_receipt','{"orderNumber":"A-2"}'::jsonb,'p_products','[{"id":"11111111-1111-4111-8111-111111111111","slug":"same","price":25,"currency":"USD","quantity":1,"preorder":false}]'::jsonb,
@@ -148,6 +155,31 @@ begin
   execute format('select inventory from %I.products',shop_test.schema_of('one','main')) into rel;
   if rel <> '6' then raise exception 'Checkout did not hold stock in its own shop: %', rel; end if;
 end $$;
+
+-- Payments that were under way settle on an archived site. Nothing else about it can be read or changed.
+update source_private.sites set active=false where workspace='one' and slug='main';
+set role service_role;
+do $$
+declare name text; asked jsonb := '{"archived":true,"table":"finance_checkout_attempts","select":["status"],"count":true}';
+begin
+  if (public.source_shop('one','main',null,null,'select',asked)->>'total')::integer <> 2 then raise exception 'Archived payments were not found'; end if;
+  perform shop_test.fails(format('select public.source_shop(''one'',''main'',null,null,''select'',%L)',asked-'archived'),'PT404');
+  perform shop_test.fails(format('select public.source_shop(''one'',''main'',''owner'',null,''select'',%L)',asked),'PT403');
+  perform shop_test.fails(format('select public.source_shop(''one'',''main'',null,null,''select'',%L)',asked||'{"table":"orders"}'),'PT403');
+  perform shop_test.fails(format('select public.source_shop(''one'',''main'',null,null,''update'',%L)',asked),'PT403');
+  perform public.source_shop('one','main',null,null,'call','{"archived":true,"name":"finance_claim_recovery","arguments":{"p_site_key":"one/main"}}');
+  -- Refunds are allowed too. This payment doesn't exist.
+  perform shop_test.fails(format('select public.source_shop(''one'',''main'',null,null,''call'',%L)',jsonb_build_object('archived',true,'name','finance_record_refund','arguments',
+    jsonb_build_object('p_site_key','one/main','p_id',gen_random_uuid(),'p_provider','stripe','p_reference','none','p_amount_minor',1,'p_currency','usd','p_refund_reference','none','p_refund_minor',1,'p_refund_status','succeeded'))),'PT404');
+  perform shop_test.fails($q$select public.source_shop('one','main','owner',null,'call','{"archived":true,"name":"finance_claim_recovery","arguments":{"p_site_key":"one/main"}}')$q$,'PT403');
+  foreach name in array array['finance_reserve_checkout','finance_close_checkout','finance_handle_late_payment','register_shop_customer','shopper_orders','commit_simulated_checkout'] loop
+    perform shop_test.fails(format('select public.source_shop(''one'',''main'',null,null,''call'',%L)',jsonb_build_object('archived',true,'name',name,'arguments','{}'::jsonb)),'PT403');
+  end loop;
+  perform shop_test.fails($q$select public.source_shop('one','main',null,null,'call','{"archived":true}')$q$,'PT403');
+  perform shop_test.fails(format('select public.source_shop(''one'',''blog'',null,null,''select'',%L)',asked),'PT503');
+end $$;
+reset role;
+update source_private.sites set active=true where workspace='one' and slug='main';
 
 -- What the gateway refuses.
 set role service_role;
@@ -216,6 +248,8 @@ begin
   perform public.source_shop_publish('one','main','owner',null,'stage',release||jsonb_build_object('snapshot',
     jsonb_build_object('site','one/main','revision',gen_random_uuid(),'collections','{}'::jsonb,'redirects','[]'::jsonb)));
   if (select revision from source_private.sites where workspace='one' and slug='main') <> live then raise exception 'Staging changed what is live'; end if;
+  if (select count(*) from source_private.checkpoints where event='staging' and workspace='one') <> 1
+    or (select count(*) from source_private.checkpoints) <> checkpoints+1 then raise exception 'Staging is not a version'; end if;
   release := release || jsonb_build_object('generation',g+1);
 
   result := public.source_shop_publish('one','main','owner',null,'publish',release);
@@ -254,6 +288,7 @@ declare step integer := (select max(position)+1 from source_private.shop_templat
 begin
   perform source_private.add_shop_step(step,'fixture','alter table {{shop}}.customers add column fixture text;');
   perform shop_test.fails($q$select public.source_shop('one','main',null,null,'select','{"table":"customers","select":["id"]}')$q$,'PT503');
+  perform shop_test.fails($q$select public.source_shop('one','main',null,null,'select','{"archived":true,"table":"finance_checkout_attempts","select":["id"]}')$q$,'PT503');
   perform source_private.upgrade_shops();
   perform public.source_shop('one','main',null,null,'select','{"table":"customers","select":["fixture"]}');
   perform public.source_shop('two','main',null,null,'select','{"table":"customers","select":["fixture"]}');

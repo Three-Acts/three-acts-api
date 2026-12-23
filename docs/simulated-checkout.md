@@ -1,6 +1,6 @@
 # Simulated checkout
 
-Local fixtures and explicitly configured demo previews can accept simulated orders. Use a separate database and the migrations through `20261212175500_simulated_checkout.sql` for a database-backed preview. Keep the [provider restrictions](finance.md) in place. Simulation never contacts a payment provider.
+Local fixtures and explicitly configured demo previews can accept simulated orders. Use a separate database and the migrations through `20261212175500_simulated_checkout.sql` for a database-backed preview. Simulation never contacts a payment provider.
 
 ## Retry an interrupted order
 

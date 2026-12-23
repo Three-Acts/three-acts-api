@@ -1,5 +1,6 @@
 import { type IncomingMessage, ServerResponse } from "node:http";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
+import { maxPaymentMessageBytes, paymentNoticePath } from "../contracts/commerce/website-payments.js";
 import legacyHealth from "../services/enquiry/legacy-health.js";
 import { error as sendError } from "./response.js";
 
@@ -15,6 +16,7 @@ const routes = {
   "/api/deploy": () => import("../routes/deploy.js"),
   "/api/deploy-status": () => import("../routes/deploy-status.js"),
   "/api/cron/publish": () => import("../routes/cron/publish.js"),
+  "/api/cron/payments": () => import("../routes/cron/payments.js"),
   "/api/forms/definitions": () => import("../routes/forms/definitions.js"),
   "/api/cms/form-builder": () => import("../routes/cms/form-builder.js"),
   "/api/forms/submit": () => import("../routes/forms/submit.js"),
@@ -72,7 +74,8 @@ const routes = {
   "/api/finance/recovery": () => import("../routes/finance/recovery.js"),
   "/api/site/features": () => import("../routes/site/features.js"),
   "/api/shop/checkout/status": () => import("../routes/shop/checkout/status.js"),
-  "/api/finance/webhooks/stripe/[workspace]/[site]": () => import("../routes/finance/webhooks/stripe.js"),
+  [paymentNoticePath]: () => import("../routes/finance/payments/notice.js"),
+  "/api/finance/resolve": () => import("../routes/finance/resolve.js"),
   "/api/finance/reconcile": () => import("../routes/finance/reconcile.js"),
   "/api/shop/checkout": () => import("../routes/shop/checkout.js"),
   "/api/shop/orders": () => import("../routes/shop/orders.js"),
@@ -251,10 +254,12 @@ export async function dispatch(incoming: IncomingMessage, outgoing: ServerRespon
 
     let body: unknown;
     if (incoming.method !== "GET" && incoming.method !== "HEAD" && incoming.method !== "OPTIONS") {
-      const raw = await readRawBody(incoming, /^\/api\/cms\/preview\/?$/.test(url.pathname) ? 4096 : requestBodyLimit);
-      if (url.pathname === "/api/enquiries" || url.pathname === "/api/enquiries/") {
+      const path = url.pathname.replace(/\/$/, "");
+      const limit = path === "/api/cms/preview" ? 4096 : path === paymentNoticePath ? maxPaymentMessageBytes : requestBodyLimit;
+      const raw = await readRawBody(incoming, limit);
+      if (path === "/api/enquiries") {
         body = raw.toString("utf8");
-      } else if (url.pathname.startsWith("/api/finance/webhooks/")) {
+      } else if (path === paymentNoticePath) {
         body = raw;
       } else {
         body = decodeBody(raw, incoming.headers["content-type"]);

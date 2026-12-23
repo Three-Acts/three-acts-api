@@ -54,9 +54,6 @@ begin
     return case when stored=sent_receipt then 'duplicate' else 'conflict' end;
   end if;
   if jsonb_typeof(item) is distinct from 'object' then return 'missing'; end if;
-  if (select count(*) from source_private.form_submissions where workspace=ws and site=website)>=10000 then
-    raise sqlstate 'PT413' using message='Submission limit reached';
-  end if;
   form_id := item#>>'{values,form}';
   -- Anyone can invent a form name. After 32 names without a definition, keep
   -- the answers together under one entry and retain the name that was sent.
@@ -82,7 +79,7 @@ grant execute on function public.source_form_submit(text,text,jsonb) to service_
 create function public.source_forms(ws text, website text, actor_id text, session_nonce text,
   operation text, input jsonb) returns jsonb language plpgsql security definer set search_path='' as $$
 declare
-  result jsonb; previous text; descending boolean; sort_key text; term text; incoming bigint;
+  result jsonb; previous text; descending boolean; sort_key text; term text;
 begin
   if actor_id is null then raise sqlstate 'PT403' using message='Editor required'; end if;
   perform public.source_cms(ws,website,actor_id,session_nonce,'revision','{}');
@@ -155,17 +152,13 @@ begin
     return 'true';
   elsif operation='import' then
     perform source_private.lock_forms(ws,website);
-    incoming := jsonb_array_length(input->'rows');
-    if (select count(*) from source_private.form_submissions where workspace=ws and site=website)+incoming>10000 then
-      raise sqlstate 'PT413' using message='Submission limit reached';
-    end if;
     if exists (select from source_private.form_submissions f join jsonb_array_elements(input->'rows') x
         on f.id=x->>'id' where f.workspace=ws and f.site=website) then
       raise sqlstate 'PT409' using message='Submission already exists';
     end if;
     insert into source_private.form_submissions(workspace,site,id,payload)
       select ws,website,x->>'id',x from jsonb_array_elements(input->'rows') x;
-    return to_jsonb(incoming);
+    return to_jsonb(jsonb_array_length(input->'rows'));
   elsif operation='seen' then
     select coalesce(jsonb_agg(jsonb_build_object('id',form,'count',n,'lastAt',last_at) order by last_at desc,form),'[]') into result
       from (select form,count(*) as n,max(created_at) as last_at from source_private.form_submissions

@@ -1,67 +1,90 @@
-import type { Site, SiteConfig } from "../../domains/agency/index.js";
+import type { Site, Workspace } from "../../domains/agency/index.js";
+import { effectiveSiteFeatures } from "../features.js";
 import { ApiError } from "../http.js";
-import { environmentPrefix } from "../workspaces.js";
-import { hostedProviders } from "./registry.js";
-import { unsettledPayments } from "./unsettled.js";
+import { sharedCms } from "../workspaces.js";
+import { siteDatabaseConfigured, unsettledPayments, type Unsettled } from "./unsettled.js";
 
-/** Long enough for other API instances to see the pause and for checkouts already in progress to reserve. */
-const PAUSE_SETTLES_MS = 60_000;
+/** Long enough for other API instances to see the change and for checkouts already in progress to reserve. */
+const SHOP_CLOSES_MS = 60_000;
+
+type ShopSite = Pick<Site, "slug" | "name" | "features" | "shop" | "shopOffAt"> & { archivedAt?: string };
+
+/** An archived shop still settles its open payments. After a deletion nothing does. */
+type Retirement = "archive" | "delete";
+
+/** Every site that goes when a workspace is deleted. */
+export function allSites({ sites, archivedSites = [] }: Workspace): ShopSite[] {
+  return [...sites, ...archivedSites.map(({ site, archivedAt }) => ({ ...site, archivedAt }))];
+}
+
+/** A shared site has a shop once one was installed. Any other site can only have one in its own database. */
+export function mayHaveShop(workspaceKey: string, { slug, shop }: Pick<Site, "slug" | "shop">): boolean {
+  return sharedCms() ? Boolean(shop) : siteDatabaseConfigured(workspaceKey, slug);
+}
 
 /** Refuses until new checkouts have been stopped for long enough that the list of open payments is final. */
-export function requirePaymentsPaused(config: SiteConfig | undefined, now = Date.now()): void {
-  const { paused, pausedAt } = config?.payments ?? {};
-  if (!paused || !pausedAt) {
-    throw new ApiError(409, "payments_active", "Pause payments for this site first, then try again once open payments have settled.");
+function requireShopClosed(workspaceKey: string, site: ShopSite, now = Date.now()): void {
+  const { name, archivedAt, shopOffAt } = site;
+  const selling = effectiveSiteFeatures(workspaceKey, site).includes("commerce");
+  if (selling && !archivedAt) {
+    throw new ApiError(409, "shop_active", `Archive ${name} first. Then wait a minute and try again.`);
   }
-  if (now - Date.parse(pausedAt) < PAUSE_SETTLES_MS) {
-    throw new ApiError(409, "payments_pausing", "Payments were paused less than a minute ago. Wait a minute so checkouts already in progress can finish.");
+  // A shop that was already off when its site was archived closed earlier.
+  const closedAt = selling ? archivedAt : shopOffAt;
+  if (closedAt && now - Date.parse(closedAt) < SHOP_CLOSES_MS) {
+    throw new ApiError(409, "shop_closing", (selling ? `${name} was archived` : `The shop on ${name} was turned off`) +
+      " less than a minute ago. Wait a minute so checkouts already in progress can finish, then try again.");
   }
 }
 
-export function openPaymentsError(total: number): ApiError {
-  return new ApiError(409, "payments_unsettled",
-    `${total} ${total === 1 ? "payment is" : "payments are"} still open. Wait for ${total === 1 ? "it" : "them"} to settle or reconcile ${total === 1 ? "it" : "them"} first.`,
-    { unsettled: total });
-}
-
-/** A shared site's shop can hold open payments even after its payment settings are gone, so it is always checked. */
-function mayHoldPayments({ config, shop }: Pick<Site, "config" | "shop">): boolean {
-  return Boolean(shop || config?.payments || hostedProviders.credentialKeys.some((key) => config?.secrets && Object.hasOwn(config.secrets, key)));
+/** Everything that is left, each with what to do about it. */
+function unsettledMessage({ name, archivedAt }: ShopSite, { open, overdue, review, payable, payableUntil }: Unsettled): string {
+  const reasons: string[] = [];
+  if (open) {
+    // Nobody can look at an archived site's payments, so don't suggest it unless waiting won't help.
+    const look = archivedAt && !overdue ? "" : `, or check ${open === 1 ? "it" : "them"} at the top of Orders`;
+    reasons.push(open === 1
+      ? `1 payment is still open on ${name}. Wait for it to finish${look}.`
+      : `${open} payments are still open on ${name}. Wait for them to finish${look}.`);
+  }
+  if (review) {
+    reasons.push(review === 1
+      ? `Money arrived for 1 checkout on ${name} after it ended. Check it at the top of Orders, then mark it as handled.`
+      : `Money arrived for ${review} checkouts on ${name} after they ended. Check them at the top of Orders, then mark them as handled.`);
+  }
+  if (payableUntil) {
+    const minutes = Math.max(1, Math.ceil((Date.parse(payableUntil) - Date.now()) / 60_000));
+    reasons.push((payable === 1
+      ? `1 payment on ${name} was closed, but the customer’s payment page may still be open. `
+      : `${payable} payments on ${name} were closed, but the customers’ payment pages may still be open. `) +
+      `Wait up to ${minutes === 1 ? "a minute" : `${minutes} minutes`}, then try again.`);
+  }
+  if (archivedAt && (review || overdue)) reasons.push(`${name} is archived, so restore it first.`);
+  return reasons.join(" ");
 }
 
 /**
- * Run before the retirement command. Returns the sites whose saved payments
- * are paused with none open, and throws for any that aren't.
+ * Run before a site is archived or its workspace deleted. Returns the sites
+ * whose payments allow it, and throws for any that don't. Archiving only waits
+ * for what a person has to do. Deleting waits for everything.
  */
-export async function settledFinanceSites(workspaceKey: string, sites: readonly Pick<Site, "slug" | "config" | "shop">[]): Promise<Set<string>> {
+export async function settledShops(workspaceKey: string, sites: readonly ShopSite[], retirement: Retirement): Promise<ReadonlySet<string>> {
   const settled = new Set<string>();
-  for (const { slug, config, shop } of sites) {
-    if (!mayHoldPayments({ config, shop })) continue;
-    if (config?.payments) requirePaymentsPaused(config);
-    const { total } = await unsettledPayments(workspaceKey, slug);
-    if (total) throw openPaymentsError(total);
-    settled.add(slug);
+  for (const site of sites) {
+    if (!mayHaveShop(workspaceKey, site)) continue;
+    if (retirement === "delete") requireShopClosed(workspaceKey, site);
+    const found = await unsettledPayments(workspaceKey, site.slug);
+    const left = retirement === "archive" ? { ...found, open: 0 } : found;
+    const unsettled = left.open + left.review + left.payable;
+    if (unsettled) throw new ApiError(409, "payments_unsettled", unsettledMessage(site, left), { unsettled });
+    settled.add(site.slug);
   }
   return settled;
 }
 
-/**
- * A retired site can no longer receive money callbacks or reconcile attempts.
- * Environment settings must be removed first. Settings saved in Source stay
- * with the site, so they only need to be in `settled` and still paused.
- */
-export function requireFinanceUnconfiguredForRetirement(
-  workspaceKey: string, site: Pick<Site, "slug" | "config" | "shop">, settled: ReadonlySet<string> = new Set()
-): void {
-  const prefix = environmentPrefix(workspaceKey, site.slug);
-  const selected = process.env[prefix + "PAYMENT_PROVIDER"];
-  if ((selected && selected !== "mock") || hostedProviders.credentialKeys.some((key) => process.env[prefix + key]) ||
-      process.env[prefix + "FINANCE_RECONCILE_TOKEN"]) {
-    throw new ApiError(409, "finance_site_active", "Drain this site’s payment attempts and remove its Finance configuration before retiring it.");
-  }
-  if (!mayHoldPayments(site)) return;
-  if (site.config?.payments) requirePaymentsPaused(site.config);
-  if (!settled.has(site.slug)) {
-    throw new ApiError(409, "finance_site_active", "Check that this site’s payments have settled before retiring it.");
-  }
+/** Repeats the shop check inside the retirement command, because the shop may have been turned on since. */
+export function requireSettledShop(workspaceKey: string, site: ShopSite, settled: ReadonlySet<string>, retirement: Retirement): void {
+  if (!mayHaveShop(workspaceKey, site)) return;
+  if (retirement === "delete") requireShopClosed(workspaceKey, site);
+  if (!settled.has(site.slug)) throw new ApiError(409, "conflict", "This site changed while its payments were being checked. Try again.");
 }

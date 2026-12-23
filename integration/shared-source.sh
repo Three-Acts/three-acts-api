@@ -24,14 +24,21 @@ run_query -f schema/shared/004_staging.sql
 run_query -f schema/shared/005_forms.sql
 run_query -f schema/shared/006_shops.sql
 run_query -f schema/shared/007_shop_template.sql >/dev/null
+# The second time changes nothing.
+for _ in first second; do run_query -f schema/shared/008_dashboard.sql; done
 # Concurrent sessions. They add template steps, so they use a copy.
 run_query -c 'create database races template postgres'
 node integration/shared-races.mjs "$base" races
 run_query -f integration/shared-forms.sql
+run_query -f integration/shared-dashboard.sql
 run_query -f integration/shared-source.sql
 run_query -f integration/shared-shops.sql
-# Applying the template again changes nothing.
+# Applying the template again is the whole upgrade: it changes no shop that is
+# up to date, and replaces the function that decides what the API may call.
+run_query -c "create or replace function public.source_shop(ws text, website text, actor_id text, session_nonce text,
+  operation text, input jsonb) returns jsonb language sql as 'select null::jsonb'"
 run_query -f schema/shared/007_shop_template.sql >/dev/null
+[ "$(run_query -At -c "select prosecdef and prosrc like '%finance_close_checkout%' from pg_proc where oid='public.source_shop(text,text,text,text,text,jsonb)'::regprocedure")" = t ]
 
 # Each shop must match a dedicated site's own database, object for object.
 run_query -c 'create database dedicated'

@@ -55,7 +55,7 @@ function isRateLimited(email: string): boolean {
   return false;
 }
 
-const explained = new Set(["submission_conflict", "submissions_full", "forms_not_installed"]);
+const explained = new Set(["submission_conflict", "forms_not_installed"]);
 
 /** Provider failures can include the private row in SQL diagnostics. */
 async function storeSubmission<T>(write: () => Promise<T>): Promise<T> {

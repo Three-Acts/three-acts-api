@@ -38,7 +38,7 @@ import { setDataStoreForTests } from "../cms/resolve-store.js";
 import { importAgencyFromEnvironment } from "./import.js";
 import { invitationMessage } from "./mailer.js";
 import { loadAgency, setAgencyStoreForTests } from "./service.js";
-import { MemoryAgencyStore } from "./store.js";
+import { MemoryAgencyStore, SupabaseAgencyStore } from "./store.js";
 import { setBlobStoreForTests } from "../cms/resolve-store.js";
 
 const SECRET = "fixture-auth-secret";
@@ -158,17 +158,6 @@ const hannah = tokenFor(P.hannah);
 const daniel = tokenFor(P.daniel);
 const lena = tokenFor(P.lena);
 
-test("site and workspace retirement retain configured Stripe callback destinations", async (t) => {
-  await useAgency(t);
-  const stripeWebhook = "WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_STRIPE_WEBHOOK_SECRET";
-  const journal = "workspaces/cedar-house/sites/journal";
-  setEnv(t, { [stripeWebhook]: "whsec_fixture", WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_PAYMENT_PROVIDER: undefined });
-  refused(await api("DELETE", journal, hannah), 409, "finance_site_active");
-  refused(await api("DELETE", "workspaces/cedar-house", cameron), 409, "finance_site_active");
-  delete process.env[stripeWebhook];
-  assert.equal(data<WorkspaceView>(await api("DELETE", journal, hannah)).sites.some(({ slug }) => slug === "journal"), false);
-});
-
 test("workspace administrators configure site features without changing sibling sites", async (t) => {
   await useAgency(t);
   const scope = { workspace: "cedar-house", site: "main" };
@@ -179,7 +168,7 @@ test("workspace administrators configure site features without changing sibling 
   setEnv(t, { WORKSPACE_CEDAR_HOUSE_PLATFORM_FEATURES: "forms" });
 
   assert.deepEqual(data(await api<SiteFeatureSettings>("GET", path, daniel)), {
-    features: ["forms"], override: null, available: ["auth", "commerce", "forms", "order-history", "analytics"]
+    features: ["forms"], override: null, available: ["auth", "commerce", "forms", "order-history", "analytics"], defaults: ["forms"], inUse: {}
   });
   refused(await api("GET", path, sofia), 404, "not_found");
   refused(await api("PATCH", path, sofia, { features: [] }), 404, "not_found");
@@ -187,18 +176,85 @@ test("workspace administrators configure site features without changing sibling 
   refused(await api("PATCH", path, hannah, { features: ["order-history"] }), 422, "invalid");
   refused(await api("PATCH", path, hannah, { features: ["forms", "forms"] }), 422, "invalid");
 
-  assert.deepEqual(data(await api<SiteFeatureSettings>("PATCH", path, hannah, { features: [] })), { features: [], override: [] });
+  assert.deepEqual(data(await api<SiteFeatureSettings>("PATCH", path, hannah, { features: [] })), { features: [], override: [], defaults: ["forms"] });
   assert.deepEqual(data(await call<SiteFeaturesResponse>(readFeatures, scope)), { features: [], managesAnalytics: false });
   refused(await call(readSiteContent, { ...scope, query: { collectionId: "products" } }), 404, "feature_disabled");
   assert.deepEqual(await call<SiteFeaturesResponse>(readFeatures, sibling), siblingBefore);
 
   assert.deepEqual(
     data(await api<SiteFeatureSettings>("PATCH", path, hannah, { features: ["analytics", "auth", "commerce"] })),
-    { features: ["auth", "commerce", "order-history", "analytics"], override: ["auth", "commerce", "order-history", "analytics"] }
+    { features: ["auth", "commerce", "order-history", "analytics"], override: ["auth", "commerce", "order-history", "analytics"], defaults: ["forms"] }
   );
+  assert.deepEqual(data(await api<SiteFeatureSettings>("GET", path, hannah)).defaults, ["forms"]);
 
-  assert.deepEqual(data(await api<SiteFeatureSettings>("PATCH", path, hannah, { features: null })), { features: ["forms"], override: null });
+  assert.deepEqual(data(await api<SiteFeatureSettings>("PATCH", path, hannah, { features: null })), { features: ["forms"], override: null, defaults: ["forms"] });
   assert.deepEqual(data(await call<SiteFeaturesResponse>(readFeatures, scope)), { features: ["forms"], managesAnalytics: false });
+
+  // Defaults that can't be read are left out. The site's own choice still opens and saves.
+  data(await api("PATCH", path, hannah, { features: ["forms"] }));
+  process.env.WORKSPACE_CEDAR_HOUSE_PLATFORM_FEATURES = "forms,unknown";
+  assert.equal("defaults" in data(await api<SiteFeatureSettings>("GET", path, hannah)), false);
+  assert.deepEqual(data(await api<SiteFeatureSettings>("PATCH", path, hannah, { features: [] })), { features: [], override: [] });
+  refused(await api("PATCH", path, hannah, { features: null }), 503, "features_unconfigured");
+});
+
+test("a feature that still holds something stays on", async (t) => {
+  await useAgency(t);
+  const row = (id: string, values: CmsRecord["values"]): CmsRecord =>
+    ({ id, values, createdAt: "2026-12-01T00:00:00Z", modifiedAt: "2026-12-01T00:00:00Z", publishStatus: "published" });
+  const records: Record<string, CmsRecord[]> = {
+    products: [row("cup", { name: "Cup" }), row("bowl", { name: "Bowl" })],
+    customers: [row("one", { email: "one@example.org" })],
+    "site-settings": [row("settings", { analyticsProvider: "plausible" })]
+  };
+  const store = new MemoryDataStore(() => records);
+  setDataStoreForTests(store);
+  t.after(() => setDataStoreForTests(undefined));
+  t.mock.method(console, "warn", () => undefined);
+  const path = "workspaces/cedar-house/sites/main/features";
+  const patch = (features: string[] | null) => api<SiteFeatureSettings>("PATCH", path, hannah, { features });
+  const saved = async () => data(await api<SiteFeatureSettings>("GET", path, hannah));
+  data(await patch(["auth", "commerce", "analytics"]));
+  assert.deepEqual((await saved()).inUse, { auth: 1, commerce: 2, analytics: 1 });
+
+  for (const features of [["forms"], null]) refused(await patch(features), 409, "capability_in_use");
+  const refusal = await patch(["analytics"]);
+  assert.match(JSON.stringify(refusal.body), /This site still has 1 customer and 2 products\. Remove them before you switch this off\./);
+  assert.match(JSON.stringify(await patch(["auth", "commerce"])), /This site still has an analytics provider\. Remove it /);
+  const kept = await saved();
+  assert.deepEqual(kept.features, ["auth", "commerce", "order-history", "analytics"]);
+  // Enough for Source to see that the defaults would switch off analytics, which is in use.
+  assert.deepEqual(kept.defaults, ["auth", "commerce", "forms", "order-history"]);
+  data(await patch(["auth", "commerce", "analytics", "forms"]));
+
+  // A failed count is left out of the answer and never treated as zero on a save.
+  const count = t.mock.method(store, "countRecords", async () => { throw new Error("offline"); });
+  assert.deepEqual((await saved()).inUse, { analytics: 1 });
+  refused(await patch(["analytics"]), 503, "capability_use_unavailable");
+  count.mock.restore();
+  for (const id of ["cup", "bowl"]) await store.deleteRecord(collectionRegistry.find((c) => c.id === "products")!, id);
+  data(await patch(["auth", "analytics"]));
+});
+
+test("a site with its own database counts its content and messages without limits or loading a message", async (t) => {
+  await useAgency(t);
+  const row = (id: string, values: CmsRecord["values"]): CmsRecord =>
+    ({ id, values, createdAt: "2026-12-01T00:00:00Z", modifiedAt: "2026-12-01T00:00:00Z", publishStatus: "published" });
+  const content = { articles: [row("a", { title: "Café" }), row("b", { title: "Two" })], "redirect-rules": [row("r", { sourcePath: "/x" })] };
+  const store = new MemoryDataStore(() => ({
+    ...content, products: [row("p", { name: "Cup" })], customers: [row("c", {})],
+    "form-submissions": [row("m", { form: "contact" }), row("n", { form: "contact" })]
+  }));
+  setDataStoreForTests(store);
+  t.after(() => setDataStoreForTests(undefined));
+  const list = t.mock.method(store, "listRecords");
+  const path = "workspaces/cedar-house/sites/main/usage";
+  const bytes = Object.values(content).flat().reduce((total, record) => total + Buffer.byteLength(JSON.stringify(record)), 0);
+  const usage = data(await api<{ bytes: number }>("GET", path, hannah));
+  assert.deepEqual({ ...usage, bytes: 0 }, { records: 3, bytes: 0, submissions: 2 });
+  assert.ok(usage.bytes >= bytes && usage.bytes < bytes * 3, `${usage.bytes} bytes for ${bytes}`);
+  assert.equal(list.mock.calls.some(({ arguments: [collection] }) => ["form-submissions", "products", "customers"].includes(collection.id)), false);
+  refused(await api("GET", path, daniel), 403, "forbidden");
 });
 
 test("linked portals and shop owners reject incompatible capability settings", async (t) => {
@@ -230,11 +286,17 @@ test("linked portals and shop owners reject incompatible capability settings", a
     features: ["auth", "order-history"], managesShopAccounts: false, managesAnalytics: false
   });
 
+  // The project's customers belong to the shop, so they never hold a portal back.
+  const customer: CmsRecord = { id: "one", values: {}, createdAt: "2026-12-01T00:00:00Z", modifiedAt: "2026-12-01T00:00:00Z", publishStatus: "published" };
+  setDataStoreForTests(new MemoryDataStore(() => ({ customers: [customer] })));
+  t.after(() => setDataStoreForTests(undefined));
+  assert.deepEqual(data(await api<SiteFeatureSettings>("GET", shopPath, hannah)).inUse, { auth: 1 });
+  assert.deepEqual(data(await api<SiteFeatureSettings>("GET", portalPath, hannah)).inUse, {});
   assert.deepEqual(data(await api<SiteFeatureSettings>("PATCH", portalPath, hannah, { features: [] })), {
-    features: [], override: []
+    features: [], override: [], defaults: ["auth", "order-history"]
   });
   assert.deepEqual(data(await api<SiteFeatureSettings>("PATCH", portalPath, hannah, { features: null })), {
-    features: ["auth", "order-history"], override: null
+    features: ["auth", "order-history"], override: null, defaults: ["auth", "order-history"]
   });
   process.env.WORKSPACE_CEDAR_HOUSE__SITE_SHOP_PLATFORM_FEATURES = "forms";
   refused(await call(readFeatures, portalScope), 503, "project_shop_unconfigured");
@@ -477,7 +539,8 @@ test("project content opt-in shares only the source's published editorial snapsh
   data(await api("PATCH", `${root}/projects/shop`, hannah, { name: "Retail" }));
   data(await api("POST", `${root}/sites`, hannah, { name: "Portal", slug: "portal", projectKey: "shop" }));
   assert.deepEqual(data(await api("GET", `${root}/sites/portal/features`, hannah)), {
-    features: [], override: [], available: ["auth", "commerce", "forms", "order-history", "analytics"]
+    features: [], override: [], available: ["auth", "commerce", "forms", "order-history", "analytics"],
+    defaults: ["auth", "commerce", "forms", "order-history"], inUse: {}
   });
   data(await api("PATCH", `${root}/sites/portal/features`, hannah, { features: null }));
   const query = { collectionId: "article-categories" };
@@ -1048,6 +1111,59 @@ test("select options can be added, reordered and renamed, never removed", async 
   refused(await patch(2, [{ id: "custom-courses", label: "Courses", fields: [{ key: "level", type: "text", label: "Level" }] }]), 422);
 });
 
+test("help text, required and text length change after a field is saved, other types never", async t => {
+  await useAgency(t);
+  setEnv(t, { SOURCE_SHARED_CMS: "1" });
+  const path = "workspaces/cedar-house/sites/journal/schema";
+  const bio = { key: "bio", type: "text", label: "Bio" };
+  const patch = (expectedVersion: number, ...fields: object[]) =>
+    api<{ collections: unknown[] }>("PATCH", path, ama, { expectedVersion, collections: [{ id: "custom-people", label: "People", fields }] });
+  data(await patch(0, bio));
+  const helped = data(await patch(1, { ...bio, helpText: "  One line, in the third person.  " }));
+  assert.deepEqual(helped.collections, [{ id: "custom-people", label: "People", fields: [{ ...bio, helpText: "One line, in the third person." }] }]);
+  const cleared = data(await patch(2, { ...bio, helpText: "   " }));
+  assert.deepEqual(cleared.collections, [{ id: "custom-people", label: "People", fields: [bio] }]);
+  for (const helpText of ["x".repeat(161), "one\ntwo", "tab\there", 4, null]) refused(await patch(3, { ...bio, helpText }), 422);
+  data(await patch(3, { ...bio, type: "textarea", helpText: "x".repeat(160) }));
+  for (const change of [{ type: "textarea", format: "rich-text" }, { type: "number" }, { type: "image" }]) {
+    refused(await patch(4, { ...bio, ...change }), 422);
+  }
+  // Without a database that checks saved values these two changes wait. This store has none.
+  for (const change of [{ type: "text" }, { type: "textarea", required: true }]) {
+    refused(await patch(4, { ...bio, ...change }), 503, "schema_guard_required");
+  }
+  refused(await patch(4, { ...bio, type: "textarea" }, { key: "photo", type: "image", label: "Photo", required: true }), 503, "schema_guard_required");
+  data(await patch(4, { ...bio, type: "textarea" }, { key: "photo", type: "image", label: "Photo" }));
+  // A new collection has no items, so its fields can be required at once.
+  const team = { id: "custom-team", label: "Team", fields: [{ ...bio, required: true }] };
+  const current = data(await api<{ collections: unknown[] }>("GET", path, ama)).collections;
+  data(await api("PATCH", path, ama, { expectedVersion: 5, collections: [...current, team] }));
+  data(await api("PATCH", path, ama, { expectedVersion: 6, collections: [...current, { ...team, fields: [bio] }] }));
+});
+
+test("the database's reasons for refusing a schema change reach the person", async t => {
+  const answers = [
+    [{ message: "Text has paragraphs", details: "Bio" }, "text_has_paragraphs", "“Bio” has paragraphs in saved items, so it can’t become short text."],
+    [{ message: "Field is empty", details: "Photo" }, "field_is_empty",
+      "“Photo” is empty in some items. Fill it in everywhere before you make it required."],
+    [{ message: "Field still has values", details: null }, "schema_in_use",
+      "Empty the collection or clear all draft and live field values before removal."]
+  ] as const;
+  const store = new SupabaseAgencyStore("https://db.example.test", "fixture");
+  let guard: unknown;
+  let refusal: object = {};
+  t.mock.method(globalThis, "fetch", async (input: URL | string) => String(input).endsWith("/rpc/source_schema_guard")
+    ? Response.json(guard) : Response.json({ code: "PT409", hint: null, ...refusal }, { status: 409 }));
+  // The checks before schema/shared/008_dashboard.sql answered true.
+  for (guard of [true, null, 7]) assert.equal(await store.schemaGuardsInstalled(), false);
+  guard = 8;
+  assert.equal(await store.schemaGuardsInstalled(), true);
+  for (const [answer, code, message] of answers) {
+    refusal = answer;
+    await assert.rejects(store.write(sampleAgency(), 1), { status: 409, code, message });
+  }
+});
+
 test("shared sites expose only their declared editorial schema and cannot select starter collections", async t => {
   await useAgency(t);
   setEnv(t, { SOURCE_SHARED_CMS: "1", AGENCY_SUPABASE_URL: "https://db.example.test", AGENCY_SUPABASE_SERVICE_ROLE_KEY: "fixture" });
@@ -1063,7 +1179,8 @@ test("shared sites expose only their declared editorial schema and cannot select
   assert.deepEqual(await listed("blank"), system);
   assert.deepEqual(await listed("journal"), system);
   assert.deepEqual(await listed("sibling"), system);
-  assert.deepEqual(data(await api<SiteFeatureSettings>("GET", root + "/sites/blank/features", ama)).available, ["auth", "commerce", "forms", "order-history", "analytics"]);
+  const blank = data(await api<SiteFeatureSettings>("GET", root + "/sites/blank/features", ama));
+  assert.deepEqual([blank.available, blank.defaults], [["auth", "commerce", "forms", "order-history", "analytics"], []]);
   const builtins = ["articles", "authors", "article-categories", "faqs", "testimonials", "clients", "services", "case-studies", "composer-examples"];
   for (const collectionId of builtins) {
     const query = { collectionId };

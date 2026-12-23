@@ -31,7 +31,7 @@ A signed-in checkout writes its verified customer UUID. Project history delivers
 
 Site identifiers route requests. A browser signs in separately on each website. The API verifies the requesting site, the current shared owner configuration and the active customer account before reading or updating protected data. The owner can disable an account to stop it using all linked sites.
 
-Rotate `sessionVersion` on each activation, ownership change, membership change and reinstatement. Before leaving project sharing, set a fresh site-scoped `SHOP_SESSION_VERSION` for the affected websites and remove the project config in the same deployment. For example, a non-main portal can use `WORKSPACE_CEDAR_HOUSE__SITE_PORTAL_SHOP_SESSION_VERSION`. This returns the site to its own data with a fresh token key. Have users sign in again after any boundary change. The workspace must reconcile its binding before its owner or any linked portal can be retired. Retain the original Finance route and provider settings until its pending payments have reached a known outcome.
+Rotate `sessionVersion` on each activation, ownership change, membership change and reinstatement. Before leaving project sharing, set a fresh site-scoped `SHOP_SESSION_VERSION` for the affected websites and remove the project config in the same deployment. For example, a non-main portal can use `WORKSPACE_CEDAR_HOUSE__SITE_PORTAL_SHOP_SESSION_VERSION`. This returns the site to its own data with a fresh token key. Have users sign in again after any boundary change. The workspace must reconcile its binding before its owner or any linked portal can be retired. Keep the original website, its provider keys and its address until its open payments have ended.
 
 ## Verify
 
