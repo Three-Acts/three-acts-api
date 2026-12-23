@@ -23,7 +23,8 @@ test("stdio tools bind a fixed host and session, and reject ambiguous paths", as
   assert.equal((await run("create_site", { ...args, name: "Shop" })).isError, false);
   assert.equal((await run("read_site_schema", args)).isError, false);
   const update = { expectedVersion: 2, collections: [{ id: "custom-books", label: "Books", fields: [] }] };
-  assert.equal((await run("update_site_schema", { ...args, ...update })).isError, false);
+  const confirmed = { ...args, confirm: true };
+  assert.equal((await run("update_site_schema", { ...confirmed, ...update })).isError, false);
   assert.deepEqual(calls[2], ["PATCH", "/api/cms/agency/workspaces/studio/sites/shop/schema", "Bearer fixture", update]);
   assert.equal((await run("read_site_schema", { ...args, workspace: "../escape" })).isError, true);
   const field = { key: "level", label: "Level", type: "select" };
@@ -31,12 +32,12 @@ test("stdio tools bind a fixed host and session, and reject ambiguous paths", as
     { ...field, helpText: "How hard it is.", options: [{ value: "easy", label: "Easy" }] },
     ...["image", "file", "video", "link"].map(type => ({ key: type + "Field", label: type, type }))
   ];
-  const typed = { ...args, expectedVersion: 3, collections: [{ id: "custom-books", label: "Books", fields }] };
+  const typed = { ...confirmed, expectedVersion: 3, collections: [{ id: "custom-books", label: "Books", fields }] };
   assert.equal((await run("update_site_schema", typed)).isError, false);
   assert.deepEqual(calls.pop()[3].collections[0].fields, fields);
   const badOption = { id: "custom-books", label: "Books", fields: [{ ...field, options: [{ value: "Not allowed", label: "Easy" }] }] };
   for (const entry of [badOption, { id: "articles" }, { id: "articles", label: "Articles", fields: [] }]) {
-    assert.equal((await run("update_site_schema", { ...args, expectedVersion: 2, collections: [entry] })).isError, true);
+    assert.equal((await run("update_site_schema", { ...confirmed, expectedVersion: 2, collections: [entry] })).isError, true);
   }
   assert.equal(calls.length, 3);
 });
@@ -61,6 +62,8 @@ test("every advertised tool makes its documented scoped request and rejects miss
       return;
     }
     let data = { sites: [], projects: [], records: [{ id: "entry", modifiedAt: "now", values: { title: "Demo" } }], total: 2 };
+    if (url.pathname === "/api/cms/collections") data = [{ id: "custom-books", titleField: "title", fields: [], queuedCount: 0 }];
+    if (url.pathname.endsWith("/import") || url.pathname.endsWith("/status")) data = parsed.match ? { records: data.records, unmatched: 0 } : data.records;
     if (url.pathname.endsWith("/assets/file")) data = parsed.mode ? { mode: "bridge" } : { url: "https://media.example/a.csv", size: 1 };
     if (url.pathname.includes("/invitations")) data = { delivery: "link", link: "private-invite", invitationId: "inv" };
     res.end(JSON.stringify({ ok: true, data }));
@@ -164,7 +167,7 @@ test("every advertised tool makes its documented scoped request and rejects miss
 
   await check("list_collections", site, "GET", "/api/cms/collections");
   await check("list_items", { ...scope, search: "a & b", offset: 1 }, "GET", records);
-  assert.deepEqual(calls.at(-1).query, { limit: "25", offset: "1", search: "a & b" });
+  assert.deepEqual(calls.at(-1).query, { limit: "10", offset: "1", search: "a & b" });
   await check("get_item", { ...scope, recordId }, "GET", records + "/entry");
   await check("create_item", { ...scope, values }, "POST", records, { values });
   const patch = { record: { id: recordId, values, publishStatus: "draft" }, expectedModifiedAt };
@@ -256,4 +259,128 @@ test("direct upload is bound to R2, strips credentials and blocks redirects", as
   assert.equal(put.mock.callCount(), 0);
   assert.deepEqual(await upload(prepare("https://a.r2.cloudflarestorage.com/file"), args), asset);
   assert.equal(put.mock.callCount(), 1);
+});
+
+/** A fixture API with one large editorial queue, as an agent meets it. */
+async function bigQueue(t) {
+  const body = "## Heading\n\n" + "A long paragraph of article copy. ".repeat(140);
+  const records = Array.from({ length: 30 }, (_, i) => ({ id: "a" + i, publishStatus: "queued_to_publish", createdAt: "then", modifiedAt: "m" + i,
+    values: { title: "Article " + i, body, readingTime: 4 }, liveValues: { title: "Old " + i, body } }));
+  const collections = [{ id: "articles", label: "Articles", tableName: "articles", titleField: "title", queuedCount: 30, count: 30,
+    listColumns: [{ key: "title", width: 320 }], fields: [{ key: "body", label: "Body", type: "textarea", format: "rich-text", column: "body", size: "long" }] },
+  { id: "authors", label: "Authors", tableName: "authors", titleField: "name", queuedCount: 0, count: 1, listColumns: [], fields: [] }];
+  const calls = [];
+  const api = createServer(async (req, res) => {
+    let text = "";
+    for await (const chunk of req) text += chunk;
+    const url = new URL(req.url, "http://fixture.invalid");
+    calls.push({ method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), body: text ? JSON.parse(text) : undefined });
+    let data = records[0];
+    if (url.pathname === "/api/cms/collections") data = collections;
+    else if (url.pathname.endsWith("/records") && req.method === "GET") {
+      const limit = Number(url.searchParams.get("limit") ?? records.length);
+      data = { records: records.slice(0, limit), total: records.length };
+    } else if (url.pathname.endsWith("/status")) data = records;
+    else if (url.pathname.endsWith("/import")) data = JSON.parse(text).match ? { records, unmatched: 2 } : records;
+    res.end(JSON.stringify({ ok: true, data }));
+  });
+  api.listen(0, "127.0.0.1");
+  await once(api, "listening");
+  t.after(() => api.close());
+  const client = await connect(api, "fixture");
+  t.after(() => client.close());
+  const site = { workspace: "studio", site: "shop" };
+  const run = async (name, input) => {
+    const result = await client.callTool({ name, arguments: { ...site, ...input } });
+    return { ...result, text: result.content[0].text };
+  };
+  const ok = async (name, input) => {
+    const result = await run(name, input);
+    assert.equal(result.isError, false, result.text);
+    return { ...JSON.parse(result.text), text: result.text, data: JSON.parse(result.text) };
+  };
+  return { client, run, ok, calls, records, body };
+}
+
+test("publish tools answer briefly and never pass a shortened value off as the real one", async t => {
+  const { run, ok, calls, body, records } = await bigQueue(t);
+  const queue = await ok("review_queue", {});
+  assert.deepEqual(Object.keys(queue.data).slice(0, 4), ["total", "collections", "reviewed", "offset"]);
+  assert.deepEqual(queue.reviewed, records.map(({ id, modifiedAt }) => ({ collectionId: "articles", id, modifiedAt })));
+  assert.ok(queue.text.length < 40000, "review_queue was " + queue.text.length);
+  const [first] = queue.items;
+  assert.equal(first.values.title, "Article 0");
+  assert.ok(!("body" in first.values));
+  assert.match(first.shortenedValues.body, /\[shortened by Source: \d+ characters/);
+
+  const full = await ok("review_queue", { includeValues: true, limit: 2, offset: 0 });
+  assert.equal(full.items.length, 2);
+  assert.equal(full.items[0].values.body, body);
+  assert.equal(full.nextOffset, 2);
+  assert.equal(full.reviewed.length, 30);
+
+  const list = await ok("list_items", { collectionId: "articles" });
+  assert.equal(calls.at(-1).query.limit, "10");
+  assert.ok(list.text.length < 10000, "list_items was " + list.text.length);
+  assert.ok(!("body" in list.records[0].values) && !("liveValues" in list.records[0]));
+  assert.match(list.records[0].shortenedValues.body, /shortened by Source/);
+  assert.equal((await ok("list_items", { collectionId: "articles", includeValues: true })).records[0].values.body, body);
+  assert.equal((await ok("get_item", { collectionId: "articles", recordId: "a0" })).values.body, body);
+  assert.equal((await ok("export_items", { collectionId: "articles" })).rows[0].body, body);
+
+  const summary = { id: "a0", title: "Article 0", publishStatus: "queued_to_publish", modifiedAt: "m0" };
+  const status = await ok("set_item_status", { collectionId: "articles", recordIds: ["a0"], publishStatus: "draft", confirm: true });
+  assert.deepEqual(status.data[0], summary);
+  const imported = await ok("import_items", { collectionId: "articles", rows: [{ title: "x" }], confirm: true });
+  assert.deepEqual(imported.data[0], summary);
+  const matched = await ok("import_items", { collectionId: "articles", rows: [{ title: "x" }], match: "slug", confirm: true });
+  assert.deepEqual([matched.records[0], matched.unmatched], [summary, 2]);
+
+  // Writing a preview back over the article is refused before it reaches the API.
+  const before = calls.length;
+  const preview = list.records[0].shortenedValues.body;
+  for (const [name, input] of [
+    ["update_item", { collectionId: "articles", recordId: "a0", expectedModifiedAt: "m0", values: { body: preview } }],
+    ["create_item", { collectionId: "articles", values: { body: "Intro " + preview } }],
+    ["import_items", { collectionId: "articles", rows: [{ body: preview }], confirm: true }]
+  ]) assert.equal((await run(name, input)).isError, true, name);
+  assert.equal(calls.length, before);
+});
+
+test("import_items can copy linked images, and only when inserting", async t => {
+  const { run, ok, calls } = await bigQueue(t);
+  const rows = [{ title: "x", coverImage: "https://images.example/a.jpg" }];
+  await ok("import_items", { collectionId: "articles", rows, downloadImages: true, confirm: true });
+  assert.equal(calls.at(-1).body.downloadImages, true);
+  const before = calls.length;
+  assert.equal((await run("import_items", { collectionId: "articles", rows, downloadImages: true, match: "slug", confirm: true })).isError, true);
+  assert.equal(calls.length, before);
+});
+
+test("list_collections keeps what an agent needs and can return one collection", async t => {
+  const { ok, run } = await bigQueue(t);
+  const all = await ok("list_collections", {});
+  assert.deepEqual(all.data.map(c => c.id), ["articles", "authors"]);
+  assert.deepEqual(all.data[0].fields[0], { key: "body", label: "Body", type: "textarea", format: "rich-text" });
+  assert.ok(!all.text.includes("listColumns") && !all.text.includes("tableName"));
+  assert.deepEqual((await ok("list_collections", { collectionId: "authors" })).data.map(c => c.id), ["authors"]);
+  assert.equal((await run("list_collections", { collectionId: "nope" })).isError, true);
+});
+
+test("agents are told the rich-text format, and risky tools ask before acting", async t => {
+  const { client, ok, calls } = await bigQueue(t);
+  const { tools } = await client.listTools();
+  const byName = new Map(tools.map(tool => [tool.name, tool]));
+  assert.match(client.getInstructions(), /HTML .*shows as text/);
+  for (const name of ["create_item", "update_item", "import_items"]) {
+    for (const part of ["## ", "### ", "[text](", "HTML"]) assert.ok(byName.get(name).description.includes(part), name + " " + part);
+  }
+  for (const name of ["restrict_editor", "update_site_schema", "delete_collection", "set_site_features"]) {
+    assert.ok(byName.get(name).inputSchema.required.includes("confirm"), name);
+  }
+  const item = { collectionId: "authors", recordId: "a0", expectedModifiedAt: "m0", confirm: true };
+  await ok("delete_item", item);
+  assert.equal(calls.at(-1).query.referenceCheck, "1");
+  await ok("delete_item", { ...item, deleteReferenced: true });
+  assert.equal(calls.at(-1).query.referenceCheck, undefined);
 });

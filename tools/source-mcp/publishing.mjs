@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { cms, confirm, id, modified, site } from "./client.mjs";
+import { cms, confirm, id, modified, page, site } from "./client.mjs";
+import { brief } from "./content.mjs";
 
 const target = z.enum(["production","staging"]);
 const revision = z.string().min(1).max(128).optional();
@@ -10,15 +11,23 @@ const domain = { ...site, name: z.string().max(253).regex(/^(?:[a-z0-9](?:[a-z0-
 
 export function publishing({ request, read, change }) {
   read("get_publishing", "Inspect domains, verification, destinations and publishing readiness.", site, a => request(a, cms + "/publishing"));
-  read("review_queue", "Read the exact queued items and reviewed identifiers. Inspect the values before passing reviewed to publish_site.",
-    { ...site, collectionId: id.optional() }, async a => {
+  read("review_queue", "Read the queue. reviewed always lists every queued item: pass it unchanged to publish_site after inspecting the values. " +
+    "items are paged (limit, offset, nextOffset), and long values appear as previews under shortenedValues; " +
+    "read get_item or set includeValues for the stored text.",
+    { ...site, collectionId: id.optional(), limit: page.limit, offset: page.offset, includeValues: z.boolean().optional() }, async a => {
       const ids = a.collectionId ? [a.collectionId] : (await request(a, cms + "/collections")).filter(c => c.queuedCount > 0).map(c => c.id);
-      const items = [];
+      const items = [], collections = {};
       for (const collectionId of ids) {
         const result = await request(a, cms + "/collections/" + id.parse(collectionId) + "/records", "GET", undefined, { publishStatus: "queued_to_publish" });
         for (const record of result.records) items.push({ collectionId, id: record.id, modifiedAt: record.modifiedAt, values: record.values });
+        collections[collectionId] = result.records.length;
       }
-      return { items, reviewed: items.map(({ collectionId, id, modifiedAt }) => ({ collectionId, id, modifiedAt })) };
+      const offset = a.offset ?? 0, end = offset + (a.limit ?? 50);
+      // The identities come first, so a client that cuts off a long answer keeps them.
+      return { total: items.length, collections,
+        reviewed: items.map(({ collectionId, id, modifiedAt }) => ({ collectionId, id, modifiedAt })),
+        offset, nextOffset: end < items.length ? end : null,
+        items: items.slice(offset, end).map(item => a.includeValues ? item : brief(item)) };
     });
   change("publish_site", "Publish the exact reviewed queue to a configured destination. Staging requires the entire queue. Deploy separately.",
     { ...site, target, collectionId: id.optional(), reviewed, ...confirm },

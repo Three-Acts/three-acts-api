@@ -26,16 +26,17 @@ See [Three Acts Source](../../tools/source-mcp/README.md) for the hosted connect
 
 Every shared website starts with an empty CMS. Site creation writes the directory entry and one published site settings record with the site's name, production indexing on and staging indexing off. If the settings cannot be written, the site is still created and Source adds the record the first time someone saves settings. There are no starter collections, sample records or presets. Pages, media, redirects and site settings use independent system definitions. The CMS shows exactly the custom collections defined for the site, including collections with zero records. References must point to another definition in the same schema or to the collection itself. The editor and published content endpoints return HTTP 404 for undeclared collections.
 
-Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolute/path/to/tools/source-mcp/server.mjs` as a stdio server. Supply a signed-in Source session through a secret environment variable named `SOURCE_SESSION_TOKEN`. The default API origin is `https://api.threeacts.dev`. Set `SOURCE_API_ORIGIN` only for a trusted deployment. Renew expired sessions and never commit them.
+Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolute/path/to/tools/source-mcp/server.mjs` as a stdio server. Supply a signed-in Source session through a secret environment variable named `SOURCE_SESSION_TOKEN`. [Sign in](../../tools/source-mcp/README.md#sign-in) shows how to get one; it lasts 14 days. The default API origin is `https://api.threeacts.dev`. Set `SOURCE_API_ORIGIN` only for a trusted deployment. Renew expired sessions and never commit them.
 
 1. Use `create_site` with `workspace`, `site`, `name` and optionally `projectKey`, or use New site in Source.
-2. Call `read_site_schema`. Pass the returned version and complete collection list with edits to `update_site_schema`. For a site with no custom collections, a first call might look like this.
+2. Call `read_site_schema`. Pass the returned version and complete collection list with edits to `update_site_schema`, with explicit confirmation. For a site with no custom collections, a first call might look like this.
 
 ```json
 {
   "workspace": "studio",
   "site": "journal",
   "expectedVersion": 0,
+  "confirm": true,
   "collections": [
     {
       "id": "custom-events",
@@ -69,7 +70,7 @@ Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolut
    | Any other type | Never. Add a new field instead. |
 
    Collection definitions belong to the agency. Only agency owners and administrators can read or change them, over HTTP or MCP. Client workspace administrators and agency editors receive HTTP 403. The workspace view reports this as `capabilities.manageCollections`. Everyone with access to the site still edits its items.
-4. Use `restrict_editor` with `workspace`, `personId`, `projects` and `sites` to restrict an existing editor. This tool cannot make someone an administrator.
+4. Use `restrict_editor` with `workspace`, `personId`, `projects`, `sites` and explicit confirmation to restrict an existing editor. This tool cannot make someone an administrator.
 
 ## Forms
 

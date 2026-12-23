@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { cms, confirm, id, key, modified, page, site, values, SourceError } from "./client.mjs";
+import { cms, confirm, id, key, modified, page, shortened, site, values, SourceError } from "./client.mjs";
+
+// The subset parsed by src/contracts/cms/rich-text.ts.
+export const richText = "Rich-text fields (format rich-text in list_collections) take only this Markdown subset: " +
+  "## and ### headings, lines starting \"- \" or \"1. \" for lists, \"> \" for quotes, **bold**, *italic*, `code` and " +
+  "[text](https://… or /path) links, with a blank line between blocks. HTML, # headings, tables and images are not supported: " +
+  "HTML shows as text.";
 
 const collection = { ...site, collectionId: id };
 const item = { ...collection, recordId: id };
@@ -24,25 +30,67 @@ export function update(request, a, collectionId, values) {
   }, strict);
 }
 
+// Record values are stored strings; a long one is an article body or markup.
+const longValue = 500;
+
+/** A record small enough to browse. Long values leave \`values\`, so a preview can't pass for stored content. */
+export function brief(record) {
+  const kept = {}, previews = {};
+  for (const [name, value] of Object.entries(record.values)) {
+    if (typeof value !== "string" || value.length <= longValue) kept[name] = value;
+    else previews[name] = value.slice(0, 200) + "… " + shortened + ": " + value.length +
+      " characters in full. Read get_item before changing it.]";
+  }
+  return { ...without(record, "liveValues"), values: kept, ...(Object.keys(previews).length && { shortenedValues: previews }) };
+}
+
+const without = (object, ...names) => Object.fromEntries(Object.entries(object).filter(([name]) => !names.includes(name)));
+
+/** Drops the editor's table and database layout. */
+function forAgent(collection) {
+  const trim = field => ({ ...without(field, "column", "storageType", "editorSection", "size", "bucket"),
+    ...(field.fields && { fields: field.fields.map(trim) }) });
+  return { ...without(collection, "tableName", "listColumns", "systemColumns", "columnNaming", "createDefaults", "group"),
+    fields: collection.fields.map(trim) };
+}
+
+/** Returns a way to report written records by identity rather than repeating their content. */
+async function summarize(request, a) {
+  const collections = await request(a, cms + "/collections");
+  const titleField = collections.find(c => c.id === a.collectionId)?.titleField;
+  return records => records.map(({ id, values, publishStatus, modifiedAt }) =>
+    ({ id, title: String(values?.[titleField] ?? ""), publishStatus, modifiedAt }));
+}
+
 export function content({ read, create, change, request }) {
   const list = (a, collectionId, extra = {}) => request(a, records(collectionId), "GET", undefined, {
     limit: a.limit ?? 25, offset: a.offset, search: a.search, sortKey: a.sortKey, sortDirection: a.sortDirection,
     publishStatus: a.publishStatus, ...extra
   });
-  const drop = (a, collectionId) => request(a, records(collectionId) + "/" + a.recordId,
-    "DELETE", undefined, { expectedModifiedAt: a.expectedModifiedAt });
-  read("list_collections", "List enabled CMS collections with fields, settings views, counts and queue sizes.", site,
-    a => request(a, cms + "/collections"));
-  read("list_items", "Search or page through records, including drafts. Defaults to 25 per page.",
-    { ...collection, ...filters }, a => list(a, a.collectionId));
+  const drop = (a, collectionId, referenceCheck) => request(a, records(collectionId) + "/" + a.recordId,
+    "DELETE", undefined, { expectedModifiedAt: a.expectedModifiedAt, referenceCheck });
+  read("list_collections", "List enabled CMS collections with fields, settings views, counts and queue sizes. Pass collectionId for one.",
+    { ...site, collectionId: id.optional() }, async a => {
+      const collections = (await request(a, cms + "/collections")).filter(c => !a.collectionId || c.id === a.collectionId);
+      if (a.collectionId && !collections.length) throw new SourceError("not_found", "Unknown collection: " + a.collectionId);
+      return collections.map(forAgent);
+    });
+  read("list_items", "Search or page through records, including drafts. Defaults to 10 per page. Values over " + longValue +
+    " characters appear as previews under shortenedValues; read get_item or set includeValues for the stored text.",
+    { ...collection, ...filters, includeValues: z.boolean().optional() }, async a => {
+      const result = await list({ ...a, limit: a.limit ?? 10 }, a.collectionId);
+      return a.includeValues ? result : { ...result, records: result.records.map(brief) };
+    });
   read("get_item", "Read a record, including its current modifiedAt and field values.", item,
     a => request(a, records(a.collectionId) + "/" + a.recordId));
-  create("create_item", "Create an item using field keys from list_collections. Editorial content starts unpublished. Data collections take effect immediately.",
+  create("create_item", "Create an item using field keys from list_collections. Editorial content starts unpublished. Data collections take effect immediately. " + richText,
     { ...collection, values }, a => save(request, a, a.collectionId, a.values));
-  change("update_item", "Patch only the supplied fields. Preserves live content and removes editorial items from the queue. Data collections update immediately.",
+  change("update_item", "Patch only the supplied fields. Preserves live content and removes editorial items from the queue. Data collections update immediately. " + richText,
     { ...edit, collectionId: id }, a => update(request, a, a.collectionId, a.values));
-  change("delete_item", "Delete the selected item including its live copy. Check references first.",
-    { ...remove, collectionId: id }, a => drop(a, a.collectionId));
+  change("delete_item", "Delete the selected item including its live copy. Refused while other records use it, naming them. " +
+    "Change those first. Set deleteReferenced only when the user accepts that they will point at nothing.",
+    { ...remove, collectionId: id, deleteReferenced: z.literal(true).optional() },
+    a => drop(a, a.collectionId, a.deleteReferenced ? undefined : 1));
   read("export_items", "Export one page of JSON values and matching record identities. Continue until nextOffset is null.",
     { ...collection, ...filters }, async a => {
       const { records, total } = await list(a, a.collectionId, { purpose: "export" });
@@ -50,16 +98,26 @@ export function content({ read, create, change, request }) {
       return { rows: records.map(r => r.values), items: records.map(({ id, modifiedAt, publishStatus }) => ({ id, modifiedAt, publishStatus })),
         total, nextOffset: records.length && next < total ? next : null };
     });
-  change("import_items", "Import field maps. Omit match to insert. Match updates existing rows on a unique field only, one at a time. Review rows before calling.",
-    { ...collection, rows: z.array(values).min(1).max(1000), match: key.optional(), onExisting: z.literal("skip").optional(), ...confirm },
-    a => {
+  change("import_items", "Import field maps. Omit match to insert. Match updates existing rows on a unique field only, one at a time. Review rows before calling. " +
+    "When inserting, downloadImages copies each image field given as an https address into the media library. " +
+    "Returns each written record's id, title, status and modifiedAt. " + richText,
+    { ...collection, rows: z.array(values).min(1).max(1000), match: key.optional(), onExisting: z.literal("skip").optional(),
+      downloadImages: z.boolean().optional(), ...confirm },
+    async a => {
       if (a.match && a.onExisting) throw new SourceError("validation", "Choose match or onExisting.");
-      return request(a, cms + "/collections/" + a.collectionId + "/import", "POST",
-        { rows: a.rows, match: a.match, onExisting: a.onExisting }, strict);
+      if (a.match && a.downloadImages) throw new SourceError("validation", "Images are downloaded only when inserting. Omit match or downloadImages.");
+      const brief = await summarize(request, a);
+      const result = await request(a, cms + "/collections/" + a.collectionId + "/import", "POST",
+        { rows: a.rows, match: a.match, onExisting: a.onExisting, downloadImages: a.downloadImages }, strict);
+      return a.match ? { ...result, records: brief(result.records) } : brief(result);
     });
-  change("set_item_status", "Queue items for review, return them to draft or withdraw live content with not_published.",
+  change("set_item_status", "Queue items for review, return them to draft or withdraw live content with not_published. Returns each record's id, title, status and modifiedAt.",
     { ...collection, recordIds: z.array(id).min(1).max(3000), publishStatus: status, ...confirm },
-    a => request(a, cms + "/collections/" + a.collectionId + "/status", "POST", { recordIds: a.recordIds, publishStatus: a.publishStatus }));
+    async a => {
+      const brief = await summarize(request, a);
+      return brief(await request(a, cms + "/collections/" + a.collectionId + "/status", "POST",
+        { recordIds: a.recordIds, publishStatus: a.publishStatus }));
+    });
 
   read("list_pages", "Read page metadata and the website route manifest.", { ...site, ...filters },
     a => list(a, "page-settings", { pageRoutes: 1 }));
