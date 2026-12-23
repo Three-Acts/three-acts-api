@@ -14,6 +14,29 @@ function validationError(field: CmsField, message: string): CmsError {
   return new CmsError("validation", message, { details: { field: field.key } });
 }
 
+/** The longest slug a website can build: each page is a folder, and a folder name ends at 255 bytes. */
+const MAX_SLUG_BYTES = 255;
+const slugBytes = (slug: string) => new TextEncoder().encode(slug).length;
+
+/**
+ * A slug is one part of a page's address. Anything else publishes a page nobody
+ * can open, or stops the whole website from building. Checked when an item is
+ * about to go live, so drafts stay lenient.
+ */
+export function validateSlugSegment(collection: CmsCollection, values: CmsRecord["values"], liveValues?: CmsRecord["values"] | null): void {
+  const field = collection.fields.find((item) => item.key === "slug" && item.type === "slug");
+  const slug = field ? String(values.slug ?? "") : "";
+  if (!slug) return;
+  // "." and ".." name folders, a slash makes more of them, and a long name can't be one.
+  const breaksBuild = slug === "." || slug === ".." || /[^/]\/+[^/]/.test(slug) || slugBytes(slug) > MAX_SLUG_BYTES;
+  // An address that is already live and builds stays saveable until it changes.
+  if (!breaksBuild && liveValues?.slug === slug) return;
+  const problem = slugBytes(slug) > MAX_SLUG_BYTES ? `${field!.label} is too long for a web address. Make it shorter.`
+    : breaksBuild || /[/\\?#%\p{Cc}]/u.test(slug) ? `${field!.label} can’t be “.” or “..”, or contain / \\ ? # % or line breaks. Use letters, numbers and hyphens.`
+    : "";
+  if (problem) throw new CmsError("validation", problem, { details: { field: field!.key } });
+}
+
 /** A zero count is a valid draft. Only an explicit preorder can sell without units. */
 export function validateStockAvailability(collection: CmsCollection, values: CmsRecord["values"]): void {
   if (collection.id === "products" && values.inventory === 0 && (values.availability === "in_stock" || values.availability === "low_stock")) {

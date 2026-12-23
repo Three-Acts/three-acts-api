@@ -23,6 +23,7 @@ import {
   defaultValueForField,
   discountCodeKey,
   validateFieldValue,
+  validateSlugSegment,
   validateStockAvailability,
   validateUniqueFieldValues,
   validateReferences,
@@ -130,12 +131,12 @@ function assertCanCreate(collection: CmsCollection): CmsCollection {
 }
 
 /** Every publish entry point applies the same field rules before any batch mutation. */
-async function validateForPublish(collection: CmsCollection, values: Record<string, CmsRecordValue>): Promise<void> {
-  await buildRecordValues(collection, values, values, { enforceRequired: true });
+async function validateForPublish(collection: CmsCollection, { values, liveValues }: CmsRecord): Promise<void> {
+  await buildRecordValues(collection, values, values, { enforceRequired: true, liveValues });
 }
 
 async function validatePublishRecords(collection: CmsCollection, records: CmsRecord[], action: string): Promise<void> {
-  const outcomes = await Promise.allSettled(records.map((record) => validateForPublish(collection, record.values)));
+  const outcomes = await Promise.allSettled(records.map((record) => validateForPublish(collection, record)));
   const refusals = outcomes.flatMap((outcome, index) => {
     if (outcome.status !== "rejected" || !isCmsError(outcome.reason) || outcome.reason.code !== "validation") return [];
     const record = records[index];
@@ -204,7 +205,10 @@ async function buildRecordValues(
     values[field.key] = issues.attempt(() => validateFieldValue(field, protectedRaw, enforceRequired), protectedRaw);
   }
 
-  if (enforceRequired && !allowReadOnlyInput) issues.attempt(() => validateStockAvailability(collection, values), undefined);
+  if (enforceRequired && !allowReadOnlyInput) {
+    issues.attempt(() => validateStockAvailability(collection, values), undefined);
+    issues.attempt(() => validateSlugSegment(collection, values, liveValues), undefined);
+  }
   issues.throwIfAny();
   await checkReferences(getDataStore(), collection, values);
   if (collection.id === MEDIA_LIBRARY && existingValues) trackAssetReplacement(existingValues, values);

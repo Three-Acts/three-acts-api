@@ -218,3 +218,23 @@ test("redirect code cannot become ambiguous on save or import", async (t) => {
   assert.equal(imported.values.permanent, true);
   await assert.rejects(importRecords("redirect-rules", [{ sourcePath: "redirect-blank-code", targetUrl: "/about", statusCode: "" }]), /Status code is required/);
 });
+
+test("a slug that cannot be one part of a web address is refused before it can go live", async (t) => {
+  setDataStoreForTests(new MemoryDataStore());
+  t.after(() => setDataStoreForTests(undefined));
+  const author = await createRecord("authors", { name: "Ada", slug: "ada", bio: "Bio" });
+  await setPublishStatus("authors", [author.id], "queued_to_publish");
+  await publishQueued();
+
+  // Drafts stay lenient, as they are for missing required values.
+  for (const slug of ["spring/summer", "..", ".", "a?b", "a#b", "100%", "back\\slash", "line\nbreak", "é".repeat(128)]) {
+    const draft = await createRecord("authors", { name: "Draft", slug, bio: "Bio" });
+    await assert.rejects(setPublishStatus("authors", [draft.id], "queued_to_publish"), (error: unknown) =>
+      isValidation(error) && /Slug/.test((error as Error).message), JSON.stringify(slug));
+    await assert.rejects(saveRecord("authors", draft.id, { ...draft, publishStatus: "queued_to_publish" }, draft.modifiedAt), /Slug/);
+  }
+  for (const slug of ["Spring Summer", "été", "v1.2", "a".repeat(200)]) {
+    const fine = await createRecord("authors", { name: "Fine", slug, bio: "Bio" });
+    await setPublishStatus("authors", [fine.id], "queued_to_publish");
+  }
+});
