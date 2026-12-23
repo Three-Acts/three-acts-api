@@ -59,7 +59,7 @@ export default withApi(["POST"], async (request, response) => {
   }
   if (body.action !== "accept") throw new ApiError(400, "invalid_action", "Send action preview or accept.");
 
-  await limitRequest(request, "sign-in", invitation.email, 15, true);
+  await limitRequest(request, "invitation", invitation.email, 15, { agency: true });
   const password = typeof body.password === "string" ? body.password : "";
   const existing = findPersonByEmail(doc, invitation.email);
   let input: Parameters<typeof acceptInvitation>[2];

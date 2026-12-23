@@ -7,6 +7,6 @@ export default withApi(["POST"], async (request, response) => {
   response.setHeader("Cache-Control", "no-store");
   if (!agencyEnabled()) throw new ApiError(400, "invalid_link", "Contact your workspace administrator.");
   const body = readJsonBody<{ token?: unknown; password?: unknown }>(request);
-  await limitRequest(request, "editor-password", body?.token, 10, true);
+  await limitRequest(request, "editor-password", body?.token, 10, { agency: true, siteWide: false });
   ok(response, await resetEditorPassword(body?.token, body?.password));
 });
