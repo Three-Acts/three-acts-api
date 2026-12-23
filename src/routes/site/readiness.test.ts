@@ -37,5 +37,12 @@ test("a broken collection setup is logged with its cause and the site isn't read
   assert.equal(status, 503);
   const lines = logged.mock.calls.map((call) => call.arguments.join(" ")).filter((line) => line.startsWith("[collections]"));
   assert.equal(lines.length, 1, "once, not on every request");
-  assert.match(lines[0], /\[collections\] \S.+/);
+  assert.match(lines[0], /^\[collections\] CMS_EDITORIAL_COLLECTIONS: \S.+/);
+  // A second broken setting on the same server doesn't make the first one repeat.
+  const broken = process.env.CMS_EDITORIAL_COLLECTIONS;
+  for (const input of ["{", broken, "{", broken]) {
+    process.env.CMS_EDITORIAL_COLLECTIONS = input;
+    assert.throws(() => siteCollectionRegistry(), { code: "collections_unconfigured" });
+  }
+  assert.equal(logged.mock.calls.filter((call) => String(call.arguments[0]).startsWith("[collections]")).length, 2);
 });

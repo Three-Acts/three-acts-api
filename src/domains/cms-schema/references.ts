@@ -2,7 +2,7 @@ import { CmsError } from "./errors.js";
 import { collectionRegistry } from "./registry.js";
 import type { CmsCollection, CmsRecord, CmsRecordValue, PrimitiveField } from "./types.js";
 import type { CmsField } from "./types.js";
-import { parseMultipleValue, parseObjectValue } from "./structured.js";
+import { parseMultipleValue, parseObjectValue, readable } from "./structured.js";
 
 /** A field in some collection that stores another collection's `valueField` (see `PrimitiveField.reference`). */
 export type ReferencingField = { collection: CmsCollection; field: PrimitiveField; valueField: string };
@@ -175,13 +175,14 @@ function referenceChoices(fields: CmsField[], values: Record<string, CmsRecordVa
 /**
  * The references a publish or a save has to check. What the live copy already
  * has in the same field keeps publishing, even if its target is gone or has been
- * withdrawn: websites leave it out, and nothing else should wait for it.
+ * withdrawn: websites leave it out, and nothing else should wait for it. A live
+ * value stored before its field changed shape can't be read, and excuses nothing.
  */
 export function newReferences(
   fields: CmsField[], values: Record<string, CmsRecordValue>, liveValues?: Record<string, CmsRecordValue> | null
 ): ReferenceChoice[] {
   const key = ({ path, value }: ReferenceChoice) => JSON.stringify([path, value]);
-  const live = new Set(liveValues ? referenceChoices(fields, liveValues).map(key) : []);
+  const live = new Set(liveValues ? fields.flatMap((field) => readable(() => referenceChoices([field], liveValues))).map(key) : []);
   return referenceChoices(fields, values).filter((choice) => !live.has(key(choice)));
 }
 

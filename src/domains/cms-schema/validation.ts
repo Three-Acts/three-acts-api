@@ -8,7 +8,7 @@ import { parseImageGallery, parseImageValue, serializeImageGallery, serializeIma
 import { parseLinkValue, resolveLinkValue, serializeLinkValue, validateLinkValue } from "./links.js";
 import { parseSchemaMarkup } from "./schema-markup.js";
 import { validateFaqTranslations, validateLanguages } from "./languages.js";
-import { parseMultipleValue, parseObjectValue } from "./structured.js";
+import { parseMultipleValue, parseObjectValue, readable } from "./structured.js";
 
 function validationError(field: CmsField, message: string): CmsError {
   return new CmsError("validation", message, { details: { field: field.key } });
@@ -152,7 +152,7 @@ function imageSources(field: CmsField, raw: CmsRecordValue): string[] {
  * the live item already uses stays allowed, so old content can't get stuck.
  */
 export function requireLoadableImages(field: CmsField, value: CmsRecordValue, liveValue: CmsRecordValue) {
-  const live = new Set(imageSources(field, liveValue));
+  const live = new Set(readable(() => imageSources(field, liveValue)));
   if (imageSources(field, value).some((src) => !live.has(src) && !/^(?:https?:\/\/[^/\s]|\/)/i.test(src))) {
     throw validationError(field, `${field.label} needs an uploaded image or an address starting with https:// or /.`);
   }

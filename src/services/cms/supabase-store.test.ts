@@ -247,3 +247,12 @@ test("search text reaches PostgREST as one quoted value per field, and shared sh
   const where = call.input.where as Array<{ or: Array<{ value: string }> }>;
   assert.deepEqual(where[0].or.map(({ value }) => value), items.map(() => pattern));
 });
+
+test("an ID that no record can have reads as not found, not as a server error", async () => {
+  const answer = (code: string) => new SupabaseDataStore(() => createClient("https://cms-provider.invalid", "local-test-key", {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: async () => new Response(JSON.stringify({ code, message: "refused", details: null, hint: null }), { status: 400, headers: { "content-type": "application/json" } }) }
+  })).getRecord(collection, "Alpha");
+  assert.equal(await answer("22P02"), null);
+  await assert.rejects(answer("42P01"), { code: "42P01" });
+});

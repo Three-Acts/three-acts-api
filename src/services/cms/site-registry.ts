@@ -273,7 +273,7 @@ function forSite(registry: CmsCollection[]): CmsCollection[] {
   return withoutShopFields(withFormOptions(registry));
 }
 
-let reported: string | undefined;
+const reported = new Set<string>();
 
 export function siteCollectionRegistry(): CmsCollection[] {
   const shared = sharedCms();
@@ -289,9 +289,10 @@ export function siteCollectionRegistry(): CmsCollection[] {
     return forSite(registry);
   } catch (error) {
     // Once for each broken setting: every request meets it.
-    if (reported !== input) {
-      reported = input;
-      console.error(`[collections] ${error instanceof Error ? error.message : String(error)}`);
+    if (!reported.has(input)) {
+      reported.add(input);
+      const setting = shared ? `the collections of site ${currentSite()?.slug}` : "CMS_EDITORIAL_COLLECTIONS";
+      console.error(`[collections] ${setting}: ${error instanceof Error ? error.message : String(error)}`);
     }
     throw new ApiError(503, "collections_unconfigured", "Check the website's editorial collection configuration.");
   }

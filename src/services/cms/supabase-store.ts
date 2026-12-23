@@ -303,6 +303,8 @@ export class SupabaseDataStore implements CmsDataStore {
     const sys = systemColumnsFor(collection);
     const { data, error } = await client.from(collection.tableName).select<string, Record<string, unknown>>(recordColumns(collection)).eq(sys.id, recordId).maybeSingle();
     if (error) {
+      // Not a UUID, so no record can have it.
+      if (error.code === "22P02") return null;
       throw error;
     }
     return data ? mapRowToRecord(collection, data as Record<string, unknown>) : null;
