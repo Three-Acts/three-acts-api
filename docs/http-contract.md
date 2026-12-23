@@ -30,7 +30,7 @@ Build ordinary editorial pages from these public snapshots. Make authenticated a
 
 An authorised editor can request `GET /api/cms/collections/page-settings/records?pageRoutes=1&limit=1`. Alongside the usual records, `pageRoutes` returns the live build's UTC timestamp, canonical origin, site title template and public defaults as `{builtAt,canonicalOrigin,titleTemplate,routes:[{path,title,description}]}`. Discovery reads only `/three-acts-pages.json` on the site's configured `PUBLISH_VERIFY_ORIGIN`. The built canonical origin must match `PUBLISH_CANONICAL_ORIGIN` when configured, otherwise the verified serving origin. Discovery returns null if unconfigured and 503 for an unreachable, invalid, oversized (over 256 KiB) or wrong-site manifest. Ordinary record reads remain independent.
 
-Creating page settings verifies the exact path again against that deployment. Updates cannot change the path. CSV import uses `match: "pagePath"` to update existing settings only. To hand off a new path, deploy the website route first and then initialise its settings in Source.
+Creating page settings verifies the exact path again against that deployment. Updates cannot change the path. CSV import uses `match: "pagePath"` to update existing settings only. To hand off a new path, deploy the website route first and then initialise its settings in Source. Rows save one at a time. If some are refused, the error says which rows were saved and which were not, and `details` lists them as `saved` and `unsaved`; importing the same file again is safe.
 
 
 ### Website capability settings

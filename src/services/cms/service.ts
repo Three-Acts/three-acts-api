@@ -1235,7 +1235,7 @@ const FORM_SUBMISSIONS = "form-submissions";
  * An import that updates: each row updates the record whose `matchField`
  * value (a page's URL) matches; rows that match none are counted, not
  * created. Only the columns a row carries change. Every row is checked before
- * anything is written; the records then save one by one.
+ * anything is written; the records then save one by one (see saveImportUpdates).
  */
 export async function importUpdates(collectionId: string, matchField: string, rows: Array<Record<string, CmsRecordValue>>): Promise<ImportUpdateResult> {
   const collection = assertWritable(getCollectionOrThrow(collectionId));
@@ -1252,7 +1252,7 @@ export async function importUpdates(collectionId: string, matchField: string, ro
   const store = getDataStore();
   const { records } = await store.listRecords(collection, {});
   const matches = matchImportRows(records, matchField, rows, match.type === "text" && match.commerce === "discount-code" ? discountCodeKey : undefined);
-  const updates = new Map<string, { record: CmsRecord; values: Record<string, CmsRecordValue> }>();
+  const updates = new Map<string, { record: CmsRecord; values: Record<string, CmsRecordValue>; rows: number[] }>();
   let unmatched = 0;
   for (const [index, row] of rows.entries()) {
     const record = matches[index];
@@ -1268,7 +1268,7 @@ export async function importUpdates(collectionId: string, matchField: string, ro
       // The same checks the save below makes, so a bad row stops the import before anything is written.
       const enforceRequired = !hasPublishWorkflow(collection) || publishStatus === "published" || publishStatus === "queued_to_publish";
       const values = await buildRecordValues(collection, { ...current, ...changes }, record.values, { enforceRequired, liveValues: record.liveValues });
-      updates.set(record.id, { record, values });
+      updates.set(record.id, { record, values, rows: [...updates.get(record.id)?.rows ?? [], index + 1] });
     } catch (error) {
       throw rowError(error, index);
     }
@@ -1284,12 +1284,53 @@ export async function importUpdates(collectionId: string, matchField: string, ro
     await assertReferencesKept(collection, record.values, values, async (referencing) => (await store.listRecords(referencing, {})).records);
   }
 
+  return { records: await saveImportUpdates(collection, [...updates.values()]), unmatched };
+}
+
+/**
+ * The records save one by one, so a failure part way leaves some saved. The
+ * error then names every row that was saved and every row that wasn't.
+ */
+async function saveImportUpdates(collection: CmsCollection, updates: Array<{ record: CmsRecord; values: Record<string, CmsRecordValue>; rows: number[] }>): Promise<CmsRecord[]> {
   const updated: CmsRecord[] = [];
-  for (const { record, values } of updates.values()) {
-    const publishStatus = hasPublishWorkflow(collection) ? importUpdateStatus(record.publishStatus) : record.publishStatus;
-    updated.push(await saveRecord(collection.id, record.id, { ...record, publishStatus, values }, record.modifiedAt));
+  const saved: Array<{ row: number; id: string }> = [];
+  const unsaved: Array<{ row: number; id: string; message?: string }> = [];
+  let failure: unknown;
+  let uncertain: number | undefined;
+  let stopped = false;
+  for (const { record, values, rows } of updates) {
+    const entries = rows.map((row) => ({ row, id: record.id }));
+    if (stopped) {
+      unsaved.push(...entries);
+      continue;
+    }
+    try {
+      const publishStatus = hasPublishWorkflow(collection) ? importUpdateStatus(record.publishStatus) : record.publishStatus;
+      updated.push(await saveRecord(collection.id, record.id, { ...record, publishStatus, values }, record.modifiedAt));
+      saved.push(...entries);
+    } catch (error) {
+      failure ??= error;
+      // A refused row says nothing about the next one. An outage or a busy site does.
+      const refused = isCmsError(error) && ["validation", "conflict", "not_found"].includes(error.code);
+      if (!refused) {
+        stopped = true;
+        if (!isRefusal(error)) uncertain = rows[0];
+      }
+      unsaved.push(...entries.map((entry) => ({ ...entry, ...(refused && { message: (error as Error).message }) })));
+    }
   }
-  return { records: updated, unmatched };
+  if (!failure) return updated;
+  if (!saved.length) throw failure;
+  saved.sort((a, b) => a.row - b.row);
+  unsaved.sort((a, b) => a.row - b.row);
+  const named = unsaved.slice(0, 10).map(({ row, message }) => message ? `row ${row} (${message.replace(/\.$/, "")})` : `${row}`);
+  const list = unsaved.some(({ message }) => message) ? named.map((item) => item.startsWith("row ") ? item : `row ${item}`).join(", ")
+    : `${unsaved.length === 1 ? "row" : "rows"} ${named.join(", ")}`;
+  const more = unsaved.length > 10 ? ` and ${unsaved.length - 10} more` : "";
+  const doubt = uncertain === undefined ? "" : ` Row ${uncertain} may have been saved, so check it.`;
+  throw new CmsError(isCmsError(failure) ? failure.code : "unavailable",
+    `${saved.length} of ${saved.length + unsaved.length} items were updated. Not updated: ${list}${more}.${doubt} Import the file again to update the rest.`,
+    { details: { saved, unsaved } });
 }
 
 function assetLocation(
