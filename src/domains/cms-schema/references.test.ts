@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { newReferences, validateReferences } from "./references.js";
-import type { CmsField } from "./types.js";
+import { assertTypedDeleteAllowed, newReferences, typedReferenceDetails, validateReferences } from "./references.js";
+import type { CmsCollection, CmsField, CmsRecord } from "./types.js";
 import { requireLoadableImages } from "./validation.js";
 
 const course = (key: string, cardinality: "single" | "multiple" = "single") =>
@@ -28,4 +28,24 @@ test("a live copy stored before its field changed shape never blocks a save", as
   const image = { key: "photos", label: "Photos", type: "image", cardinality: "multiple" } as CmsField;
   requireLoadableImages(image, JSON.stringify(["/a.webp"]), "/a.webp");
   assert.throws(() => requireLoadableImages(image, JSON.stringify(["a.webp"]), "a.webp"), /Photos needs an uploaded image/);
+});
+
+test("a live copy in an old shape still counts as a use, and blocks no other delete", async () => {
+  const [used, unused] = [crypto.randomUUID(), crypto.randomUUID()];
+  const block = { key: "blocks", label: "Blocks", type: "object", cardinality: "multiple", fields: [course("course")] } as CmsField;
+  const shapes: Array<[CmsField, string, string]> = [
+    // The field now, the working value in that shape, and the live copy from before.
+    [course("rel", "multiple"), "[]", used],
+    [course("rel"), "", JSON.stringify([used])],
+    [block, "[]", used],
+    [block, "[]", JSON.stringify([used])]
+  ];
+  for (const [field, working, live] of shapes) {
+    const lessons = { id: "lessons", label: "Lessons", titleField: "title", fields: [field] } as unknown as CmsCollection;
+    const record = { id: "l1", values: { title: "Lesson", [field.key]: working }, liveValues: { title: "Lesson", [field.key]: live } } as unknown as CmsRecord;
+    const [use, ...others] = typedReferenceDetails(lessons, [record], "courses", new Set([used, unused]));
+    assert.deepEqual([use.targetId, use.live, use.working, others.length], [used, true, false, 0], live);
+    await assertTypedDeleteAllowed([lessons], "courses", unused, () => [record]);
+    await assert.rejects(assertTypedDeleteAllowed([lessons], "courses", used, () => [record]), /Used by “Lesson” in/);
+  }
 });

@@ -67,22 +67,32 @@ export function typedReferenceDetails(collection: CmsCollection, records: readon
         const key = path + field.key;
         const name = label + field.label;
         const raw = values[field.key];
-        const items = field.cardinality === "multiple" ? parseMultipleValue(raw) : [raw];
-        for (const item of items) {
-          if (field.type === "object") {
-            const object = parseObjectValue(item);
-            if (object) visit(field.fields, object.values, live, key + ".", name + " › ");
-          } else if (typeof item === "string" && ids.has(item)) {
-            const index = JSON.stringify([record.id, key, item]);
-            const use = uses.get(index) ?? {
-              collectionId: collection.id, collectionLabel: collection.label, id: record.id,
-              title: String((collection.titleField ? record.values[collection.titleField] : "") || "Untitled"),
-              field: key, fieldLabel: name, targetId: item, live: false, working: false
-            };
-            if (live) use.live = true;
-            else use.working = true;
-            uses.set(index, use);
+        const found = (id: string) => {
+          const index = JSON.stringify([record.id, key, id]);
+          const use = uses.get(index) ?? {
+            collectionId: collection.id, collectionLabel: collection.label, id: record.id,
+            title: String((collection.titleField ? record.values[collection.titleField] : "") || "Untitled"),
+            field: key, fieldLabel: name, targetId: id, live: false, working: false
+          };
+          if (live) use.live = true;
+          else use.working = true;
+          uses.set(index, use);
+        };
+        try {
+          for (const item of field.cardinality === "multiple" ? parseMultipleValue(raw) : [raw]) {
+            if (field.type === "object") {
+              const object = parseObjectValue(item);
+              if (object) visit(field.fields, object.values, live, key + ".", name + " › ");
+            } else if (typeof item === "string" && ids.has(item)) {
+              found(item);
+            } else if (typeof item === "string" && /^[[{]/.test(item)) {
+              throw new CmsError("validation", "Not a single reference.");
+            }
           }
+        } catch (error) {
+          if (!(error instanceof CmsError)) throw error;
+          // Stored before the field changed shape. An ID it mentions is still in use.
+          for (const id of ids) if (String(raw).includes(id)) found(id);
         }
       }
     }

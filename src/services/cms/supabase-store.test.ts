@@ -249,10 +249,12 @@ test("search text reaches PostgREST as one quoted value per field, and shared sh
 });
 
 test("an ID that no record can have reads as not found, not as a server error", async () => {
-  const answer = (code: string) => new SupabaseDataStore(() => createClient("https://cms-provider.invalid", "local-test-key", {
+  const store = (code: string) => new SupabaseDataStore(() => createClient("https://cms-provider.invalid", "local-test-key", {
     auth: { persistSession: false, autoRefreshToken: false },
     global: { fetch: async () => new Response(JSON.stringify({ code, message: "refused", details: null, hint: null }), { status: 400, headers: { "content-type": "application/json" } }) }
-  })).getRecord(collection, "Alpha");
-  assert.equal(await answer("22P02"), null);
-  await assert.rejects(answer("42P01"), { code: "42P01" });
+  }));
+  assert.equal(await store("22P02").getRecord(collection, "Alpha"), null);
+  assert.equal(await store("22P02").deleteRecord(collection, "Alpha"), false);
+  await assert.rejects(store("42P01").getRecord(collection, "Alpha"), { code: "42P01" });
+  await assert.rejects(store("42P01").deleteRecord(collection, "Alpha"), { code: "42P01" });
 });

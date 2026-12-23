@@ -439,6 +439,7 @@ export class SupabaseDataStore implements CmsDataStore {
     if (expectedModifiedAt !== undefined) deletion = deletion.eq(sys.modifiedAt, expectedModifiedAt);
     const { data, error } = await deletion.select(sys.id);
     if (error?.code === "PT409") throw new CmsError("conflict", error.message);
+    if (error?.code === "22P02" && !(await this.getRecord(collection, recordId))) return false;
     if (error) throw error;
     if (expectedModifiedAt !== undefined && !data?.length && await this.getRecord(collection, recordId)) {
       throw new CmsError("conflict", "This record changed while it was being checked. Reload and try again.");
