@@ -256,6 +256,9 @@ test("a site with its own database counts its content and messages without limit
   assert.ok(usage.bytes >= bytes && usage.bytes < bytes * 3, `${usage.bytes} bytes for ${bytes}`);
   assert.equal(list.mock.calls.some(({ arguments: [collection] }) => ["form-submissions", "products", "customers"].includes(collection.id)), false);
   refused(await api("GET", path, daniel), 403, "forbidden");
+  // Forms are off on a new site. Its usage is still known.
+  setEnv(t, { WORKSPACE_CEDAR_HOUSE_PLATFORM_FEATURES: "" });
+  assert.deepEqual({ ...data(await api<{ bytes: number }>("GET", path, hannah)), bytes: 0 }, { records: 3, bytes: 0, submissions: 2 });
 });
 
 test("linked portals and shop owners reject incompatible capability settings", async (t) => {

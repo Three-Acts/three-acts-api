@@ -158,7 +158,8 @@ export async function saveSiteForms(doc: AgencyDocument, person: Person, target:
 /** The same numbers for a site with its own database. Messages are counted, never loaded. */
 async function ownUsage(): Promise<SiteUsage> {
   const store = getDataStore();
-  const content = siteCollectionRegistry().filter((collection) => !isShopCollection(collection) && collection.id !== "form-submissions");
+  const registry = siteCollectionRegistry();
+  const content = registry.filter((collection) => !isShopCollection(collection) && collection.id !== "form-submissions");
   let records = 0;
   let bytes = Buffer.byteLength(JSON.stringify(await store.listFileDeletions()));
   for (const collection of content) {
@@ -166,7 +167,9 @@ async function ownUsage(): Promise<SiteUsage> {
     records += page.total;
     for (const record of page.records) bytes += Buffer.byteLength(JSON.stringify(record));
   }
-  return { records, bytes, submissions: await store.countRecords(getCollectionOrThrow("form-submissions")) };
+  // Messages that arrived before forms were turned off still take up space, so they count.
+  const inbox = registry.find(({ id }) => id === "form-submissions");
+  return { records, bytes, submissions: inbox ? await store.countRecords(inbox) : 0 };
 }
 
 export async function readSiteUsage(doc: AgencyDocument, person: Person, target: Target): Promise<SiteUsage> {
