@@ -65,9 +65,13 @@ function resolveSortColumn(collection: CmsCollection, key: string): string {
   }
 }
 
-/** Escapes ILIKE's own wildcard and the `.or()` filter separator so user input is matched literally. */
-function escapeSearchTerm(term: string): string {
-  return term.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/,/g, "\\,");
+/**
+ * A "contains" pattern for one `.or()` filter. ILIKE's wildcards are escaped so
+ * the text matches literally, then the whole value is quoted so its commas,
+ * brackets and quotes can't end it.
+ */
+function containsPattern(term: string): string {
+  return postgrestQuoted(`%${term.replace(/[\\%_]/g, (character) => `\\${character}`)}%`);
 }
 
 function toRecordValue(field: CmsField, raw: unknown): CmsRecordValue {
@@ -223,8 +227,8 @@ export class SupabaseDataStore implements CmsDataStore {
       if (options.search) {
         const fields = collection.fields.filter((field) => SEARCHABLE_FIELD_TYPES.has(field.type));
         if (fields.length > 0) {
-          const term = escapeSearchTerm(options.search);
-          query = query.or(fields.map((field) => `${live ? `${sys.liveValues}->>${field.key}` : columnForField(collection, field)}.ilike.%${term}%`).join(","));
+          const pattern = containsPattern(options.search);
+          query = query.or(fields.map((field) => `${live ? `${sys.liveValues}->>${field.key}` : columnForField(collection, field)}.ilike.${pattern}`).join(","));
         }
       }
       // Draft saves and inventory updates must not move a live record
