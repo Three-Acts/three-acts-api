@@ -252,7 +252,7 @@ async function rpc<T>(operation: string, input: object = {}, shop?: ShopRelease)
     conflict();
   }
   if (error?.code === "PT403") throw new ApiError(403, "forbidden", "Site access was revoked.");
-  if (error?.code === "PT413") throw new ApiError(413, "site_full", "The shared site reached its content limit.");
+  if (error?.code === "PT413") throw new ApiError(413, "site_full", "The site is full. Remove or shorten content, then try again. Publishing keeps a second copy, so it needs spare room.");
   if (shop && error) throw shopError(error) === error ? new CmsError("unavailable", "Could not confirm publication. Refresh the queue and check the site database.") : shopError(error);
   if (error || data == null) unavailable();
   return data;
