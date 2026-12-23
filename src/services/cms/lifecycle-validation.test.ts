@@ -271,3 +271,15 @@ test("writes that would be silently changed or invented are refused", async (t) 
     await assert.rejects(importRecords("authors", [{ name: "Ok" }, row] as unknown as Array<Record<string, CmsRecordValue>>), /Import row 2: .*column/, JSON.stringify(row));
   }
 });
+
+test("a long unique value stored earlier doesn't stop the rest of its record from saving", async (t) => {
+  const store = new MemoryDataStore();
+  setDataStoreForTests(store);
+  t.after(() => setDataStoreForTests(undefined));
+  const long = "s".repeat(2100);
+  const authors = collectionRegistry.find(({ id }) => id === "authors")!;
+  const [stored] = await store.insertRecords(authors, [{ publishStatus: "not_published", values: { name: "Ada", slug: long, bio: "Bio" } }]);
+  const saved = await saveRecord("authors", stored.id, { ...stored, values: { ...stored.values, bio: "Edited" } }, stored.modifiedAt);
+  assert.equal(saved.values.bio, "Edited");
+  await assert.rejects(saveRecord("authors", saved.id, { ...saved, values: { ...saved.values, slug: long + "x" } }, saved.modifiedAt), /too long/);
+});

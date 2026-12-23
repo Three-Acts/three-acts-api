@@ -169,12 +169,16 @@ test("a redirect that can never apply is refused, and blank or unsafe rules stay
   t.after(() => setDataStoreForTests(undefined));
   const add = (sourcePath: string, targetUrl: string) => createRecord(redirects, { sourcePath, targetUrl });
 
-  for (const target of ["//evil.example", "/\\evil.example", "/ok\r\nSet-Cookie: a=b", "/a\u0001b", "about", "javascript:alert(1)", "/two words", "/$1", "https://user:pw@host.test/", "https:///x"]) {
+  for (const target of ["//evil.example", "/\\evil.example", "/ok\r\nSet-Cookie: a=b", "/a\u0001b", "javascript:alert(1)", "mailto:a@b.test", "/$1", "https://user:pw@host.test/", "https:///x", "https://x.test/two words"]) {
     await assert.rejects(add("from-here", target), /Target URL/, JSON.stringify(target));
   }
-  for (const source of ["/", "api/hello", "/sitemap.xml", "a b", "page?id=1", "été", "a//b", "a/../b", "https://old.example/x"]) {
+  for (const source of ["/", "api/hello", "/sitemap.xml", "a b", "page?id=1", "page#part", "été", "a%20b", "a//b", "https://old.example/x"]) {
     await assert.rejects(add(source, "/new"), /Source path/, JSON.stringify(source));
   }
+  // Websites serve these, so they are still accepted.
+  for (const [source, target] of [
+    [" spaced ", "/new "], ["//doubled", "about"], ["trailing//", "./about"], ["old%2Dpage", "/my page\n"], ["a/../dotted", "../up"]
+  ]) await add(source, target);
   // Source adds an empty rule first and fills it in afterwards.
   await createRecord(redirects);
   await add("half-done", "");

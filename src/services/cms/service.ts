@@ -3,6 +3,7 @@ import { referencedAssetUrls } from "./asset-references.js";
 import { randomUUID } from "node:crypto";
 import { validateRedirectPaths, validateRouteChanges } from "../../domains/cms-schema/redirects.js";
 import { validateReleaseRedirects } from "./redirects.js";
+import { ApiError } from "../http.js";
 import { lookup as dnsLookup, type LookupAddress } from "node:dns";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
@@ -23,6 +24,7 @@ import {
   defaultValueForField,
   discountCodeKey,
   validateFieldValue,
+  validateIndexedLength,
   referencingFields,
   referenceUses,
   requireLoadableImages,
@@ -171,9 +173,13 @@ async function buildRecordValues(
   collection: CmsCollection,
   input: Partial<Record<string, CmsRecordValue>> | undefined,
   existingValues: Record<string, CmsRecordValue> | undefined,
-  options: { enforceRequired?: boolean; allowReadOnlyInput?: boolean; liveValues?: Record<string, CmsRecordValue> | null } = {}
+  options: {
+    enforceRequired?: boolean; allowReadOnlyInput?: boolean; liveValues?: Record<string, CmsRecordValue> | null;
+    /** An import checks redirect paths itself, to report every refused row. */
+    listPathProblems?: boolean;
+  } = {}
 ): Promise<Record<string, CmsRecordValue>> {
-  const { enforceRequired = false, allowReadOnlyInput = false, liveValues } = options;
+  const { enforceRequired = false, allowReadOnlyInput = false, liveValues, listPathProblems = false } = options;
   const values: Record<string, CmsRecordValue> = {};
   const issues = createValidationCollector();
   const analyticsDisabled = siteSettingsAnalyticsDisabled(collection.id);
@@ -218,7 +224,8 @@ async function buildRecordValues(
     }
   }
   if (!allowReadOnlyInput) issues.attempt(() => validateCanonicalUrl(collection, values, existingValues), undefined);
-  if (collection.id === "redirect-rules" && !allowReadOnlyInput) issues.attempt(() => validateRedirectPaths(values, existingValues), undefined);
+  if (collection.id === "redirect-rules" && !allowReadOnlyInput && !listPathProblems) issues.attempt(() => validateRedirectPaths(values, existingValues), undefined);
+  issues.attempt(() => validateIndexedLength(collection, values, existingValues), undefined);
   issues.throwIfAny();
   await checkReferences(getDataStore(), collection, values);
   if (collection.id === MEDIA_LIBRARY && existingValues) trackAssetReplacement(existingValues, values);
@@ -912,7 +919,7 @@ export async function importRecords(
       const input = { ...collection.createDefaults, ...row };
       const values = collection.id === FORM_SUBMISSIONS
         ? await restoreFormSubmission(collection, input)
-        : await buildRecordValues(collection, input, undefined, { enforceRequired: !hasPublishWorkflow(collection) });
+        : await buildRecordValues(collection, input, undefined, { enforceRequired: !hasPublishWorkflow(collection), listPathProblems: true });
       return { publishStatus: "not_published" as const, values };
     } catch (error) {
       throw rowError(error, index);
@@ -927,7 +934,19 @@ export async function importRecords(
   const keep = options.onExisting === "skip" && collection.fields.some(isUniqueField)
     ? new Set(withoutExistingUniqueValues(collection, prepared, (await getDataStore().listRecords(collection, {})).records).kept)
     : null;
-  const keptIndexes = prepared.flatMap((item, index) => (!keep || keep.has(item) ? [index] : []));
+  // A redirect that could never apply is left out, and every such row is named after the others are saved.
+  const refused: Array<{ row: number; message: string }> = [];
+  const keptIndexes = prepared.flatMap((item, index) => {
+    if (keep && !keep.has(item)) return [];
+    if (collection.id !== "redirect-rules") return [index];
+    try {
+      validateRedirectPaths(item.values);
+      return [index];
+    } catch (error) {
+      refused.push({ row: index + 1, message: (error as Error).message });
+      return [];
+    }
+  });
   let kept = keptIndexes.map((index) => prepared[index]);
 
   await assertSingletonCapacity(collection, kept.length);
@@ -963,6 +982,7 @@ export async function importRecords(
     await requireAvailableFiles(rowsToInsert.map(row => row.values));
     return rowsToInsert.length ? await insertRecords(collection, rowsToInsert) : [];
   };
+  let imported: CmsRecord[];
   try {
     if (links.length) {
       const wanted = new Set(keptIndexes);
@@ -971,7 +991,7 @@ export async function importRecords(
       storedFiles = [...stored.images.values()].map(({ src }) => src);
       images = stored.images;
     }
-    return await siteWrite(insert);
+    imported = await siteWrite(insert);
   } catch (error) {
     // A racing insert or a connection lost after commit can have completed this batch.
     const committed = await restore?.previous();
@@ -987,6 +1007,18 @@ export async function importRecords(
     }
     throw error;
   }
+  if (refused.length) refuseRows(refused, imported.length);
+  return imported;
+}
+
+/** One message naming every refused row, rows with the same problem together. */
+function refuseRows(refused: Array<{ row: number; message: string }>, imported: number): never {
+  const problems = new Map<string, number[]>();
+  for (const { row, message } of refused) problems.set(message, [...problems.get(message) ?? [], row]);
+  const list = [...problems].map(([message, rows]) => `${rows.length === 1 ? "Row" : "Rows"} ${rows.join(", ")}: ${message}`).join(" ");
+  const count = `${refused.length} ${refused.length === 1 ? "row wasn’t" : "rows weren’t"} imported`;
+  if (!imported) throw new CmsError("validation", `${count}. ${list}`, { details: { refused } });
+  throw new ApiError(422, "partial_import", `${imported} ${imported === 1 ? "row was" : "rows were"} imported and ${count}. ${list} Correct those rows and import the file again.`, { imported, refused });
 }
 
 /** An imported date as an ISO timestamp, or undefined (now) when empty, unreadable or in the future. */
@@ -1092,6 +1124,11 @@ async function downloadImageLinks(collection: CmsCollection, unique: ImageLink[]
     })))
     : [];
   return { images, libraryRecords };
+}
+
+/** The site or the editor's access to it went away. The database refuses before changing anything. */
+function isAccessLost(error: unknown): error is ApiError {
+  return error instanceof ApiError && (error.status === 403 || error.status === 404);
 }
 
 /** Whether a failure certainly saved nothing. */
@@ -1353,11 +1390,11 @@ async function saveImportUpdates(collection: CmsCollection, updates: Array<{ rec
       saved.push(...entries);
     } catch (error) {
       failure ??= error;
-      // A refused row says nothing about the next one. An outage or a busy site does.
+      // A refused row says nothing about the next one. An outage, a busy site or lost access does.
       const refused = isCmsError(error) && ["validation", "conflict", "not_found"].includes(error.code);
       if (!refused) {
         stopped = true;
-        if (!isRefusal(error)) uncertain = rows[0];
+        if (!isRefusal(error) && !isAccessLost(error)) uncertain = rows[0];
       }
       unsaved.push(...entries.map((entry) => ({ ...entry, ...(refused && { message: (error as Error).message }) })));
     }
@@ -1371,9 +1408,11 @@ async function saveImportUpdates(collection: CmsCollection, updates: Array<{ rec
     : `${unsaved.length === 1 ? "row" : "rows"} ${named.join(", ")}`;
   const more = unsaved.length > 10 ? ` and ${unsaved.length - 10} more` : "";
   const doubt = uncertain === undefined ? "" : ` Row ${uncertain} may have been saved, so check it.`;
-  throw new CmsError(isCmsError(failure) ? failure.code : "unavailable",
+  // Source shows its own words for the usual codes, which would hide this list.
+  const [status, code] = isAccessLost(failure) ? [failure.status, failure.code] : [422, "partial_import"];
+  throw new ApiError(status, code,
     `${saved.length} of ${saved.length + unsaved.length} items were updated. Not updated: ${list}${more}.${doubt} Import the file again to update the rest.`,
-    { details: { saved, unsaved } });
+    { saved, unsaved });
 }
 
 function assetLocation(

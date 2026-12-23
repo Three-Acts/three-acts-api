@@ -4,7 +4,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { CmsError, parseImageGallery, type CmsRecord, type ImportUpdateResult } from "../../domains/cms-schema/index.js";
 import { cloneSeedCollections } from "../../domains/cms-schema/seed/index.js";
 import importRoute from "../../routes/cms/collections/[collectionId]/import.js";
-import type { ApiResponse } from "../http.js";
+import { ApiError, type ApiResponse } from "../http.js";
 import { MemoryBlobStore, MemoryDataStore } from "./memory-store.js";
 import { setBlobStoreForTests, setDataStoreForTests } from "./resolve-store.js";
 import { Readable } from "node:stream";
@@ -304,8 +304,9 @@ test("a partly applied update import says which rows were saved and which were n
   const rows = [first, second, third].map((page) => ({ pagePath: page.values.pagePath, metaTitle: `New title ${page.values.pagePath}` }));
 
   await assert.rejects(importUpdates("page-settings", "pagePath", rows), (error: unknown) => {
-    assert.ok(error instanceof CmsError);
-    assert.equal(error.code, "conflict");
+    assert.ok(error instanceof ApiError);
+    // Not "conflict": Source would replace the message with its own.
+    assert.deepEqual([error.status, error.code], [422, "partial_import"]);
     assert.match(error.message, /^2 of 3 items were updated\. Not updated: row 2 \(.*changed.*\)\. Import the file again/);
     assert.deepEqual(error.details, { saved: [{ row: 1, id: first.id }, { row: 3, id: third.id }], unsaved: [{ row: 2, id: second.id, message: "This record was changed elsewhere. Reload and try again." }] });
     return true;
@@ -318,9 +319,29 @@ test("a partly applied update import says which rows were saved and which were n
     return update(collection, record, expected);
   };
   await assert.rejects(importUpdates("page-settings", "pagePath", rows), (error: unknown) => {
-    assert.ok(error instanceof CmsError);
-    assert.equal(error.code, "unavailable");
+    assert.ok(error instanceof ApiError);
+    assert.equal(error.code, "partial_import");
     assert.match(error.message, /^1 of 3 items were updated\. Not updated: rows 2, 3\. Row 2 may have been saved/);
     return true;
   });
+});
+
+test("a redirect import saves the good rows and names every refused one", async (t) => {
+  setup(t);
+  const sources = async () => (await findRecords("redirect-rules", () => true)).map((record) => record.values.sourcePath);
+  const rows = [
+    { sourcePath: "old-one", targetUrl: "/new" }, { sourcePath: "index.php?p=12", targetUrl: "/new" }, { sourcePath: "old-two", targetUrl: "about" },
+    { sourcePath: "été", targetUrl: "/new" }, { sourcePath: "old-three", targetUrl: "//evil.example" },
+    // Already redirects, so it is skipped rather than refused.
+    { sourcePath: "documentation", targetUrl: "//evil.example" }
+  ];
+  await assert.rejects(importRecords("redirect-rules", rows, { onExisting: "skip" }), (error: unknown) => {
+    assert.ok(error instanceof ApiError);
+    assert.deepEqual([error.status, error.code], [422, "partial_import"]);
+    assert.match(error.message, /^2 rows were imported and 3 rows weren’t imported\. Rows 2, 4: Source path .* Row 5: Target URL /);
+    return true;
+  });
+  const saved = await sources();
+  assert.ok(saved.includes("old-one") && saved.includes("old-two") && !saved.includes("old-three"));
+  await assert.rejects(importRecords("redirect-rules", [{ sourcePath: "a?b", targetUrl: "/new" }]), isValidation(/^1 row wasn’t imported\. Row 1: /));
 });

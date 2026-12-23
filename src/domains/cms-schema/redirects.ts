@@ -31,24 +31,36 @@ const RESERVED_PATHS = /^\/(?:api|_astro|_vercel|index\.html$|\.well-known|robot
 
 /** A target that can't point somewhere unexpected: no control characters, backslashes or leading "//". */
 export function isSafeRedirectTarget(target: string): boolean {
-  return !/\p{Cc}|\\|^\s*\/\//u.test(target);
+  return !/\p{Cc}|\\|^\/\//u.test(target.trim());
 }
 
-/** The same test a website makes before it serves a rule, so one it would drop is refused. */
-function canRedirectFrom(sourcePath: string): boolean {
-  if (!/^\/?[\w.~-]+(?:\/[\w.~-]+)*\/?$/.test(sourcePath)) return false;
-  const path = "/" + sourcePath.replace(/^\/|\/$/g, "");
-  return !RESERVED_PATHS.test(path) && new URL(path, "https://site.invalid").pathname === path;
+const SITE = "https://site.invalid";
+
+/**
+ * The address a website would answer for `sourcePath`, or null when it would
+ * never serve the rule. This follows the SDK's `planRedirects`, which trims and
+ * normalises the path, and then the website's own test of what is left.
+ */
+function servedPath(sourcePath: string): string | null {
+  const source = sourcePath.trim();
+  if (/[?#]/.test(source)) return null;
+  const url = new URL("/" + source.replace(/^\/+/, ""), SITE);
+  const path = url.pathname
+    .replace(/%[a-f0-9]{2}/gi, (code) => {
+      const char = String.fromCharCode(parseInt(code.slice(1), 16));
+      return /[\w.~-]/.test(char) ? char : code.toUpperCase();
+    })
+    .replace(/\/+$/, "") || "/";
+  return path !== "/" && /^(?:\/[\w.~-]+)+$/.test(path) && !RESERVED_PATHS.test(path) ? path : null;
 }
 
-function canRedirectTo(target: string): boolean {
-  if (!isSafeRedirectTarget(target) || !/^(?:\/|https?:\/\/[^/])/i.test(target) || /[\s$]|%0[ad]/i.test(target)) return false;
-  try {
-    const url = new URL(target, "https://site.invalid");
-    return !url.username && !url.password;
-  } catch {
-    return false;
-  }
+/** Relative targets are resolved against the source, as the SDK does before a website reads them. */
+function canRedirectTo(target: string, from: string): boolean {
+  const destination = target.trim();
+  if (!isSafeRedirectTarget(destination) || !URL.canParse(destination, SITE)) return false;
+  const url = new URL(destination, new URL(from, SITE));
+  const written = url.origin === SITE && !URL.canParse(destination) ? url.pathname + url.search + url.hash : destination;
+  return !url.username && !url.password && /^(?:\/(?!\/)|https?:\/\/[^/])/i.test(written) && !/[\s$]|%0[ad]/i.test(written);
 }
 
 /**
@@ -58,12 +70,13 @@ function canRedirectTo(target: string): boolean {
 export function validateRedirectPaths(values: CmsRecord["values"], previous?: CmsRecord["values"]): void {
   const changed = (key: string) => values[key] === previous?.[key] ? "" : String(values[key] ?? "");
   const sourcePath = changed("sourcePath");
-  if (sourcePath && !canRedirectFrom(sourcePath)) {
+  if (sourcePath.trim() && !servedPath(sourcePath)) {
     throw new CmsError("validation", "Source path must be a page address on this website, such as /old-page, using letters without accents, numbers and . _ ~ - /. The home page and the website’s own files can’t be redirected.", { details: { field: "sourcePath" } });
   }
   const target = changed("targetUrl");
-  if (target && !canRedirectTo(target)) {
-    throw new CmsError("validation", "Target URL must start with a single / or with https://, without spaces, line breaks, backslashes or $.", { details: { field: "targetUrl" } });
+  // A relative target is read from the source path.
+  if (target.trim() && !canRedirectTo(target, servedPath(String(values.sourcePath ?? "")) ?? "/")) {
+    throw new CmsError("validation", "Target URL must be a path such as /new-page or an https:// address, without backslashes, $ or line breaks, and can’t start with //.", { details: { field: "targetUrl" } });
   }
 }
 

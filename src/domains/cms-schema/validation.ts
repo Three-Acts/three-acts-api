@@ -37,6 +37,19 @@ export function validateSlugSegment(collection: CmsCollection, values: CmsRecord
   if (problem) throw new CmsError("validation", problem, { details: { field: field!.key } });
 }
 
+/**
+ * Checks only what is being written: a longer value stored earlier, where nothing
+ * indexes it, must not stop the rest of its record from being saved.
+ */
+export function validateIndexedLength(collection: CmsCollection, values: CmsRecord["values"], previous?: CmsRecord["values"]): void {
+  for (const field of collection.fields) {
+    const value = values[field.key];
+    if (isUniqueField(field) && typeof value === "string" && value !== previous?.[field.key] && slugBytes(value) > MAX_INDEXED_BYTES) {
+      throw validationError(field, `${field.label} is too long. Make it shorter.`);
+    }
+  }
+}
+
 /** A zero count is a valid draft. Only an explicit preorder can sell without units. */
 export function validateStockAvailability(collection: CmsCollection, values: CmsRecord["values"]): void {
   if (collection.id === "products" && values.inventory === 0 && (values.availability === "in_stock" || values.availability === "low_stock")) {
@@ -215,7 +228,6 @@ function parseDateTime(text: string): string | null {
 export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforceRequired: boolean): CmsRecordValue {
   if (typeof raw === "string") {
     if (UNSTORABLE_TEXT.test(raw)) throw validationError(field, `${field.label} contains characters that can’t be saved. Delete them or type the text again.`);
-    if (isUniqueField(field) && slugBytes(raw) > MAX_INDEXED_BYTES) throw validationError(field, `${field.label} is too long. Make it shorter.`);
   }
   if (["text", "textarea", "slug", "asset", "select", "datetime"].includes(field.type) && field.cardinality !== "multiple" && raw !== null && typeof raw === "object") {
     throw validationError(field, `${field.label} must be text.`);
