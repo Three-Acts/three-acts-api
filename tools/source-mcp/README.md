@@ -55,7 +55,7 @@ Rich-text fields take a small Markdown subset: `##` and `###` headings, `- ` and
 
 `list_items` returns 10 records by default. In it and in `review_queue`, a value over 500 characters moves from `values` to `shortenedValues` as a marked preview. Read `get_item`, or set `includeValues`, for the stored text. Writes that contain the preview marker are refused. `export_items` is always full.
 
-`delete_item` is refused while other records use the item, and names them. Set `deleteReferenced` only when the user accepts that those references will point at nothing.
+`delete_item` is refused while other records use the item, and names them. Set `deleteReferenced` only when the user accepts that records naming it by slug, such as articles by an author, will point at nothing. Links made with reference fields are refused even then, so change those first.
 
 ## Tool directory
 

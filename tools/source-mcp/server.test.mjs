@@ -387,6 +387,7 @@ test("agents are told the rich-text format, and risky tools ask before acting", 
   for (const name of ["restrict_editor", "update_site_schema", "delete_collection", "set_site_features"]) {
     assert.ok(byName.get(name).inputSchema.required.includes("confirm"), name);
   }
+  assert.match(byName.get("delete_item").description, /reference fields.*even with deleteReferenced/);
   const item = { collectionId: "authors", recordId: "a0", expectedModifiedAt: "m0", confirm: true };
   await ok("delete_item", item);
   assert.equal(calls.at(-1).query.referenceCheck, "1");

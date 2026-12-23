@@ -88,7 +88,8 @@ export function content({ read, create, change, request }) {
   change("update_item", "Patch only the supplied fields. Preserves live content and removes editorial items from the queue. Data collections update immediately. " + richText,
     { ...edit, collectionId: id }, a => update(request, a, a.collectionId, a.values));
   change("delete_item", "Delete the selected item including its live copy. Refused while other records use it, naming them. " +
-    "Change those first. Set deleteReferenced only when the user accepts that they will point at nothing.",
+    "Change those first. Set deleteReferenced only when the user accepts that records naming it by slug will point at nothing. " +
+    "Links made with reference fields are refused even with deleteReferenced.",
     { ...remove, collectionId: id, deleteReferenced: z.literal(true).optional() },
     a => drop(a, a.collectionId, a.deleteReferenced ? undefined : 1));
   read("export_items", "Export one page of JSON values and matching record identities. Continue until nextOffset is null.",
