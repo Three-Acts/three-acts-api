@@ -64,12 +64,12 @@ The public feature response is served without CDN caching. Hosted API instances 
 | `POST /api/auth/sign-out` | The SDK drops its local token. Current bearer tokens expire according to the configured lifetime. |
 | `GET, PUT /api/auth/account` | Reads or updates the signed-in shopper's profile. |
 | `POST /api/auth/password-reset` | Takes `{token,password}` from a site-specific shopper reset or invitation link. Shoppers ask support via `/contact` and an authorised People operator requests delivery. |
-| `POST /api/auth/editor-recovery` | Takes `{email}`. With agency mail configured, acknowledges every address with `{requested:true}`. Only existing editor password holders receive a link at their stored address. |
+| `POST /api/auth/editor-recovery` | Takes `{email}`. With agency mail configured, acknowledges every address with `{requested:true}`. Only existing editor password holders receive a link at their stored address. Hosted, one address can ask 5 times for an email in 10 minutes, and all addresses together 10 times. |
 | `POST /api/auth/editor-password` | Takes `{token,password}` from the single-use editor link. Returns `{updated:true,editorId}`, replaces the password and invalidates earlier editor sessions. Membership and invitations remain unchanged. |
 | `GET /api/shop/products` and `GET /api/shop/products/:slug` | Reads the live catalogue. |
 | `GET, POST /api/shop/products/:slug/reviews` | Reads approved reviews and accepts new reviews for moderation. |
 | `POST /api/shop/discounts/validate` | Checks a code for the current cart. A rejected code returns `{valid:false,reason}`. |
-| `POST /api/shop/quote` | Takes `{lines,discountCode?,country,shippingMethod}` and returns `{breakdown,currency,payment?}`. Uses current stock, prices and discounts. Hosted sites see their available payment method. |
+| `POST /api/shop/quote` | Takes `{lines,discountCode?,country,shippingMethod}` and returns `{breakdown,currency,payment?}`. Uses current stock, prices and discounts. Hosted sites see their available payment method. Hosted, a quote with a `discountCode` is limited to 300 per address in 10 minutes and then answers 429 `rate_limited`. Quotes without one are not limited. |
 | `POST /api/shop/checkout` | Returns `201` with `{order}` in mock mode. Hosted mode requires `Idempotency-Key` and returns `{payment}` with an attempt ID and, when available, a redirect to the provider. |
 | `GET /api/shop/checkout/status?attempt=:id` | Reads the status of a hosted attempt. It checks the signed-in shopper or the guest key attached to the attempt. |
 | `POST /api/finance/payments/notice` | A website asks the API to look at one payment. Signed over the exact bytes. 200 means the result is stored and 202 that the named refund isn't final yet. Any other answer means the provider should send its message again. |

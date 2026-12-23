@@ -55,6 +55,23 @@ export function requestAddress(request: VercelRequest): string | undefined {
   return typeof ip === "string" && ip ? addressBlock(ip) : undefined;
 }
 
+/** Customers are often given a whole /48, so anyone can move between its /64s. */
+function network(block: string): string {
+  return block.endsWith("::/64") ? block.split(":").slice(0, 3).join(":") + "::/48" : block;
+}
+
+/** The old refusal point for a website. Passing it is only worth a note. */
+const BUSY = 1000;
+const noted = new Map<string, number>();
+
+/** Once per window in each process. Never says who or from where. */
+function noteBusy(scope: string, action: string) {
+  const key = JSON.stringify([scope, action]);
+  if ((noted.get(key) ?? 0) > Date.now()) return;
+  noted.set(key, Date.now() + LOCAL_WINDOW_MS);
+  console.warn(`[limits] more than ${BUSY} ${action} requests in 10 minutes for ${scope}`);
+}
+
 const LOCAL_WINDOW_MS = 10 * 60 * 1000;
 const localBudgets = new Map<string, { hits: number; expires: number }>();
 
@@ -79,8 +96,9 @@ type Limits = {
   agency?: boolean;
   /**
    * For routes where anyone can name someone else's email: `max` then applies to
-   * that email from one address, so a stranger can't use up its owner's
-   * attempts, and this higher number caps it across every address.
+   * that email from one address (an IPv6 /48), so a stranger can't use up its
+   * owner's attempts, and this higher number caps it across every address.
+   * Without an address, `max` is all there is.
    */
   subjectCeiling?: number;
   /**
@@ -88,28 +106,36 @@ type Limits = {
    * where an anonymous caller can create records or send email.
    */
   siteWide?: boolean;
+  /** Requests from one address, whoever they name. An IPv6 /48 gets five times as many. */
+  perAddress?: number;
+  /** What to tell a person who is refused. */
+  refusal?: string;
 };
 
 /** Server-side budgets shared across replicas. Neither email nor address is stored. */
 export async function limitRequest(
   request: VercelRequest, action: string, subject: unknown, max: number,
-  { agency = false, subjectCeiling, siteWide = true }: Limits = {}
+  { agency = false, subjectCeiling, siteWide = true, perAddress = 80,
+    refusal = "Too many requests. Try again in a few minutes." }: Limits = {}
 ) {
   if (!isHosted()) return;
   const client = agency ? agencyLimitClient() : siteLimitClient();
   const scope = agency ? "cms" : siteKey();
   async function limit(kind: string, value: string, maximum: number) {
     if (!(await consume(client, [scope, action, kind, value], maximum))) {
-      throw new ApiError(429, "rate_limited", "Too many requests. Try again in a few minutes.");
+      throw new ApiError(429, "rate_limited", refusal);
     }
   }
   const ip = requestAddress(request);
-  if (ip) await limit("address", ip, 80);
+  const wider = ip && network(ip);
+  if (ip) await limit("address", ip, perAddress);
+  if (ip && wider && wider !== ip) await limit("network", wider, Math.min(perAddress * 5, 1000));
   const who = typeof subject === "string" ? subject.trim().toLowerCase() : "";
   if (who) {
     // Order matters: an address that is refused here adds nothing to the ceiling.
-    if (subjectCeiling && ip) await limit("subject-address", JSON.stringify([who, ip]), max);
-    await limit("subject", who, subjectCeiling ?? max);
+    if (subjectCeiling && wider) await limit("subject-address", JSON.stringify([who, wider]), max);
+    await limit("subject", who, (wider && subjectCeiling) || max);
   }
-  if (siteWide) await limit("site", "*", 1000);
+  if (siteWide) await limit("site", "*", BUSY);
+  else if (!(await consume(client, [scope, action, "total", "*"], BUSY))) noteBusy(scope, action);
 }

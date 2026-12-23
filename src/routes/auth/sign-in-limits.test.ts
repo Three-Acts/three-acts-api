@@ -5,12 +5,14 @@ import { createServer, type Server } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import type { AddressInfo } from "node:net";
 import test, { type TestContext } from "node:test";
+import type { VercelRequest } from "@vercel/node";
 import handler from "../../../api/index.js";
 import { SAMPLE_PEOPLE, sampleAgency } from "../../domains/agency/sample.js";
 import { hashPassword } from "../../domains/auth/server/index.js";
 import { invitationToken, setAgencyStoreForTests } from "../../services/agency/service.js";
 import { MemoryAgencyStore } from "../../services/agency/store.js";
 import { MemoryIdentityStore, setIdentityStoreForTests } from "../../services/auth/identity-store.js";
+import { limitRequest } from "../../services/request-limit.js";
 import { environmentPrefix } from "../../services/workspaces.js";
 
 async function listen(t: TestContext, server: Server) {
@@ -102,6 +104,7 @@ test("one address gets 80 attempts, and an IPv6 /64 counts as one address", asyn
 
 test("no crowd of strangers can refuse sign-in to everyone", async (t) => {
   const { owner, signIn } = await hosted(t);
+  const warn = t.mock.method(console, "warn", () => {});
   // 14 addresses using their full allowance went past the old agency-wide limit of 1,000.
   for (const scope of ["cms", "shop"] as const) {
     assert.equal(await answered(14 * 80, (index) =>
@@ -109,6 +112,10 @@ test("no crowd of strangers can refuse sign-in to everyone", async (t) => {
   }
   assert.equal(await signIn(owner.email, password, "198.51.100.7"), 200);
   assert.equal(await signIn("shopper@example.test", "guess", "198.51.100.7", "shop"), 401);
+  // Passing the old total is noted once per website, without saying who or from where.
+  const lines = warn.mock.calls.map(({ arguments: [line] }) => String(line)).filter((line) => line.startsWith("[limits]"));
+  assert.equal(lines.length, 2, lines.join("\n"));
+  for (const line of lines) assert.doesNotMatch(line, /@|203\.0\.113|random/);
 });
 
 test("a reset link works however many bad links strangers have tried", async (t) => {
@@ -149,6 +156,8 @@ test("discount code checks are limited by address", async (t) => {
 
 test("an unknown email costs the same password hash as a wrong password", async (t) => {
   const { owner, doc, signIn } = await hosted(t);
+  const identities = new MemoryIdentityStore();
+  setIdentityStoreForTests(identities);
   const scrypt = t.mock.method(crypto, "scrypt");
   syncBuiltinESMExports();
   t.after(() => { scrypt.mock.restore(); syncBuiltinESMExports(); });
@@ -166,6 +175,12 @@ test("an unknown email costs the same password hash as a wrong password", async 
   setAgencyStoreForTests(new MemoryAgencyStore(doc));
   assert.deepEqual(await work("gone@example.test", "cms"), known);
   assert.deepEqual(await work("nobody@example.test", "shop"), known);
+  // A shopper who hasn't chosen a password yet, invited or disabled, looks the same.
+  await identities.create({ email: "invited@example.test", passwordHash: null, customerId: "invited" });
+  assert.deepEqual(await work("invited@example.test", "shop"), known);
+  const disabled = await identities.create({ email: "disabled@example.test", passwordHash: null, customerId: "disabled" });
+  await identities.update(disabled.id, { disabledAt: new Date().toISOString() });
+  assert.deepEqual(await work("disabled@example.test", "shop"), known);
 });
 
 test("an email holding characters the database can't store is just a wrong login", async (t) => {
@@ -185,4 +200,50 @@ test("an email holding characters the database can't store is just a wrong login
   }
   const named = await post("/api/auth/sign-up", { email: "ok@example.test", name: "a\u0000b", password: "long-enough" }, "198.51.100.7", siteHeaders);
   assert.equal(named.status, 400, JSON.stringify(named.body));
+});
+
+test("one IPv6 /56 gets one address's guesses at an account", async (t) => {
+  const { owner, signIn } = await hosted(t);
+  for (const [email, scope] of [[owner.email, "cms"], ["shopper@example.test", "shop"]] as const) {
+    assert.equal(await answered(300, (index) => signIn(email, "guess", `2001:db8:0:${index % 10}::1`, scope)), 15, scope);
+  }
+  assert.equal(await signIn(owner.email, password, "198.51.100.7"), 200);
+});
+
+test("an IPv6 /48 has its own allowance beside each /64", async (t) => {
+  const { signIn } = await hosted(t);
+  assert.equal(await answered(480, (index) => signIn(`n${index}@example.test`, "guess", `2001:db8:7:${Math.floor(index / 80)}::1`)), 400);
+  assert.equal(await signIn("nobody@example.test", "guess", "2001:db8:8::1"), 401);
+});
+
+test("a request with no usable address gets no extra guesses", async (t) => {
+  await hosted(t);
+  const request = { headers: {}, socket: {} } as unknown as VercelRequest;
+  const send = () => limitRequest(request, "sign-in", "someone@example.test", 15, { agency: true, subjectCeiling: 150, siteWide: false })
+    .then(() => 200, (error: { status: number }) => error.status);
+  assert.equal(await answered(200, send), 15);
+});
+
+test("a stranger's reset requests don't stop the owner's, and mail stays bounded", async (t) => {
+  const { post } = await hosted(t);
+  Object.assign(process.env, { EMAIL_PROVIDER: "resend", RESEND_API_KEY: "fixture", EMAIL_FROM: "Source <source@example.test>", CMS_ORIGIN: "https://cms.example.test" });
+  // An unknown address is acknowledged like any other, and sends nothing.
+  const send = async (ip: string) => (await post("/api/auth/editor-recovery", { email: "nobody@example.test" }, ip)).status;
+  const stranger = await Promise.all(Array.from({ length: 12 }, (_, index) => send(`2001:db8:0:${index % 3}::1`)));
+  assert.equal(stranger.filter((status) => status === 200).length, 5);
+  assert.equal(await send("198.51.100.7"), 200);
+  const many = await Promise.all(Array.from({ length: 12 }, (_, index) => send("192.0.2." + index)));
+  assert.equal(many.filter((status) => status === 200).length, 4, "10 in all, across every address");
+});
+
+test("only quotes that carry a discount code are limited, and the refusal says what to do", async (t) => {
+  const { post, siteHeaders } = await hosted(t);
+  const quote = (ip: string, discountCode?: string) => post("/api/shop/quote", { discountCode }, ip, siteHeaders);
+  assert.equal(await answered(320, async () => (await quote("203.0.113.5", "GUESS")).status), 300);
+  const refused = await quote("203.0.113.5", "GUESS");
+  assert.deepEqual([refused.status, refused.body.error.message],
+    [429, "Too many discount code checks. Remove the discount code to check out without it, or try again in a few minutes."]);
+  // The same address still gets totals without a code, and code checks have their own allowance.
+  assert.equal(await answered(320, async () => (await quote("203.0.113.5")).status), 320);
+  assert.equal((await post("/api/shop/discounts/validate", { code: "" }, "203.0.113.5", siteHeaders)).status, 400);
 });

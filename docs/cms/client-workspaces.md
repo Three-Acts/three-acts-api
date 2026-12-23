@@ -99,7 +99,7 @@ Set `EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, `EMAIL_FROM` (an address on a dom
 
 A site can send its own emails, such as form replies and account links, from its own address. See [site settings](../site-settings.md#email). Invitations and editor emails always use the agency sender.
 
-Existing editors can choose **Forgot password?** from sign-in or their invitation. The agency uses the same email settings to send a single-use link to `<CMS_ORIGIN>/editor-password` with a fragment token that expires in an hour. Keep the original tab open. After resetting, sign in there or enter the new password to accept a still-valid invitation. Resetting ends earlier editor sessions and grants no access by itself. If delivery is unavailable, ask the agency administrator to check mail configuration. Credentials managed through `CMS_EDITORS` without the agency store require administrator assistance.
+Existing editors can choose **Forgot password?** from sign-in or their invitation. The agency uses the same email settings to send a single-use link to `<CMS_ORIGIN>/editor-password` with a fragment token that expires in an hour. Keep the original tab open. After resetting, sign in there or enter the new password to accept a still-valid invitation. Resetting ends earlier editor sessions and grants no access by itself. It does not cancel [scheduled publications](scheduled-publishing.md), so after a suspected break-in, review the pending ones. If delivery is unavailable, ask the agency administrator to check mail configuration. Credentials managed through `CMS_EDITORS` without the agency store require administrator assistance.
 
 ### Mock mode
 
