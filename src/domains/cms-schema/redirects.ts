@@ -26,6 +26,47 @@ export function articleHistory(values: CmsRecord["values"], previous?: CmsRecord
   }
 }
 
+/** The website's own addresses, which a redirect can't take over. */
+const RESERVED_PATHS = /^\/(?:api|_astro|_vercel|index\.html$|\.well-known|robots\.txt|llms\.txt|sitemap\.xml|three-acts-(?:(?:publication|staging|pages)\.json|thumbnail\.jpg))(?:\/|$)/i;
+
+/** A target that can't point somewhere unexpected: no control characters, backslashes or leading "//". */
+export function isSafeRedirectTarget(target: string): boolean {
+  return !/\p{Cc}|\\|^\s*\/\//u.test(target);
+}
+
+/** The same test a website makes before it serves a rule, so one it would drop is refused. */
+function canRedirectFrom(sourcePath: string): boolean {
+  if (!/^\/?[\w.~-]+(?:\/[\w.~-]+)*\/?$/.test(sourcePath)) return false;
+  const path = "/" + sourcePath.replace(/^\/|\/$/g, "");
+  return !RESERVED_PATHS.test(path) && new URL(path, "https://site.invalid").pathname === path;
+}
+
+function canRedirectTo(target: string): boolean {
+  if (!isSafeRedirectTarget(target) || !/^(?:\/|https?:\/\/[^/])/i.test(target) || /[\s$]|%0[ad]/i.test(target)) return false;
+  try {
+    const url = new URL(target, "https://site.invalid");
+    return !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks the paths an editor has just written. Blank is allowed, because a rule
+ * is added first and filled in afterwards, and unchanged values are left alone.
+ */
+export function validateRedirectPaths(values: CmsRecord["values"], previous?: CmsRecord["values"]): void {
+  const changed = (key: string) => values[key] === previous?.[key] ? "" : String(values[key] ?? "");
+  const sourcePath = changed("sourcePath");
+  if (sourcePath && !canRedirectFrom(sourcePath)) {
+    throw new CmsError("validation", "Source path must be a page address on this website, such as /old-page, using letters without accents, numbers and . _ ~ - /. The home page and the website’s own files can’t be redirected.", { details: { field: "sourcePath" } });
+  }
+  const target = changed("targetUrl");
+  if (target && !canRedirectTo(target)) {
+    throw new CmsError("validation", "Target URL must start with a single / or with https://, without spaces, line breaks, backslashes or $.", { details: { field: "targetUrl" } });
+  }
+}
+
 type Row = Pick<CmsRecord, "values" | "publishStatus"> & Partial<Pick<CmsRecord, "id" | "liveValues">>;
 
 /** Rows here are the effective snapshots for a single release, including only its reviewed changes. */

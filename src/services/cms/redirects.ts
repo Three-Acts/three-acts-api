@@ -1,3 +1,4 @@
+import { isSafeRedirectTarget } from "../../domains/cms-schema/redirects.js";
 import {
   CmsError, isPermanentRedirectCode, validateArticleRoutes, type CmsRecord, type SlugRedirectBody
 } from "../../domains/cms-schema/index.js";
@@ -142,6 +143,8 @@ export function publicRedirects(records: CmsRecord[], collections: Record<string
       }
       if (pages.get(targetUrl) !== link.page) continue;
     }
+    // Rules still being filled in, and unsafe ones stored earlier, are never served.
+    if (!sourcePath.trim() || !targetUrl.trim() || !isSafeRedirectTarget(targetUrl)) continue;
     const statusCode = statusCodeFrom(record.values.statusCode);
     redirects.push({ sourcePath, targetUrl, statusCode, permanent: isPermanentRedirectCode(statusCode) });
   }

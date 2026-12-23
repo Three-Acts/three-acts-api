@@ -1,7 +1,7 @@
 import { assetFileUrls, trackAssetReplacement } from "../../domains/cms-schema/asset-uses.js";
 import { referencedAssetUrls } from "./asset-references.js";
 import { randomUUID } from "node:crypto";
-import { validateRouteChanges } from "../../domains/cms-schema/redirects.js";
+import { validateRedirectPaths, validateRouteChanges } from "../../domains/cms-schema/redirects.js";
 import { validateReleaseRedirects } from "./redirects.js";
 import { lookup as dnsLookup, type LookupAddress } from "node:dns";
 import { request as httpsRequest } from "node:https";
@@ -209,6 +209,7 @@ async function buildRecordValues(
     issues.attempt(() => validateStockAvailability(collection, values), undefined);
     issues.attempt(() => validateSlugSegment(collection, values, liveValues), undefined);
   }
+  if (collection.id === "redirect-rules" && !allowReadOnlyInput) issues.attempt(() => validateRedirectPaths(values, existingValues), undefined);
   issues.throwIfAny();
   await checkReferences(getDataStore(), collection, values);
   if (collection.id === MEDIA_LIBRARY && existingValues) trackAssetReplacement(existingValues, values);
