@@ -38,6 +38,15 @@ export async function hashPassword(password: string): Promise<string> {
 }
 
 /**
+ * No password matches this. Verify against it when there's no account, so the
+ * answer takes as long as a wrong password and doesn't reveal who has one.
+ */
+export const DUMMY_PASSWORD_HASH = [
+  HASH_PREFIX, SCRYPT_N, SCRYPT_R, SCRYPT_P,
+  Buffer.alloc(SALT_BYTES).toString("base64"), Buffer.alloc(KEY_LENGTH).toString("base64")
+].join("$");
+
+/**
  * Verifies a password against a hash produced by `hashPassword`. Never
  * throws: a malformed hash (wrong prefix, wrong segment count, unparsable
  * numbers/base64) is treated as "does not match" and returns `false`, same
