@@ -4,7 +4,9 @@ Run the suite on Node 24 from the standalone API repository root. It uses the HT
 
 ## Install and run
 
-Use matching candidate checkouts for all four repositories. Install SDK and API with `npm ci`. In Source and Web run `node scripts/install-platform.mjs` before `npm ci` to install their pinned release files. Set `THREE_ACTS_RELEASE_DIR` to the directory of the matching candidate release files when testing before publication.
+Use matching candidate checkouts for all four repositories. Install SDK and API with `npm ci`. In Source and Web run `node scripts/install-platform.mjs` before `npm ci` to install their pinned release files.
+
+To test unpublished candidates, set `THREE_ACTS_RELEASE_DIR` to a directory holding every archive named in both Source's and Web's `platform-release.json`, each matching its pinned SHA-256. It replaces all other sources, including Web's `vendor/`. The two can pin different versions, so copy Web's `vendor/*.tgz` there too. The suite reruns Web's installer, so the same applies while it is set.
 
 ```sh
 cd three-acts-api
