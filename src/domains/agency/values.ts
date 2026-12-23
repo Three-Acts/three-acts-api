@@ -147,10 +147,19 @@ export function checkLogo(contentType: string, bytes: Uint8Array): LogoType {
     return contentType;
   }
   if (contentType === "image/svg+xml") {
-    const text = new TextDecoder().decode(bytes);
+    // Only UTF-8 is checked. A browser would also run a UTF-16 file, which reads here as NULs or bad bytes.
+    let text = "";
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      // Left empty, and refused below.
+    }
+    if (!text || text.includes("\0")) throw invalid("logo", "Save the SVG as UTF-8, then upload it again.", "logo_rejected");
     // Logos only ever show in <img>, but the file is still served as-is: keep active content out.
     // A namespace prefix (`<x:script`) or a DTD declaration can bring a script in too.
-    if (/<(?:[^\s<>/]+:)?(?:script|foreignObject)\b|<!(?:ENTITY|ATTLIST)\b|\son[a-z]+\s*=|javascript:/i.test(text)) throw rejected();
+    // Older Illustrator exports declare harmless entities, so the refusal names them.
+    if (/<!(?:ENTITY|ATTLIST)\b/i.test(text)) throw invalid("logo", "Export the SVG without scripts or DTD entities, then upload it again.", "logo_rejected");
+    if (/<(?:[^\s<>/]+:)?(?:script|foreignObject|iframe|object|embed)\b|\son[a-z]+\s*=|javascript:/i.test(text)) throw rejected();
     const size = svgSize(text);
     if (!size || size.width <= 0 || Math.abs(size.width - size.height) > size.width * 0.01) throw rejected();
     return contentType;

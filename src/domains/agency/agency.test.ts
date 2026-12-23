@@ -657,6 +657,15 @@ test("workspace logos: square PNGs of 128 px or more, square SVGs without script
   rejected("image/svg+xml", svg('<svg viewBox="0 0 24 24"><x:script xmlns:x="http://www.w3.org/2000/svg">alert(1)</x:script></svg>'));
   rejected("image/svg+xml", svg('<!DOCTYPE svg [<!ENTITY s "&#60;script&#62;alert(1)&#60;/script&#62;">]><svg viewBox="0 0 24 24">&s;</svg>'));
   rejected("image/svg+xml", svg('<!DOCTYPE svg [<!ATTLIST svg onload CDATA "alert(1)">]><svg viewBox="0 0 24 24"></svg>'));
+  // A browser reads UTF-16 and runs what a UTF-8 check can't see.
+  const wide = '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"></svg>';
+  for (const mark of [[0xff, 0xfe], []]) rejected("image/svg+xml", new Uint8Array([...mark, ...Buffer.from(wide, "utf16le")]));
+  for (const tag of ['h:iframe xmlns:h="http://www.w3.org/1999/xhtml" srcdoc="&#60;script&#62;"', "object", "embed"]) {
+    rejected("image/svg+xml", svg(`<svg viewBox="0 0 24 24"><${tag}/></svg>`));
+  }
+  // Older Illustrator exports declare entities. Say what to change.
+  assert.throws(() => checkLogo("image/svg+xml", svg('<!DOCTYPE svg [<!ENTITY ns_svg "http://www.w3.org/2000/svg">]><svg viewBox="0 0 24 24" xmlns="&ns_svg;"></svg>')),
+    { message: "Export the SVG without scripts or DTD entities, then upload it again." });
   // Design tools still write a plain doctype.
   assert.equal(checkLogo("image/svg+xml", svg('<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg viewBox="0 0 24 24"></svg>')), "image/svg+xml");
 });
