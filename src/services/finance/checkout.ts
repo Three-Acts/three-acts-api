@@ -266,7 +266,14 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
       const requestHash = createHmac("sha256", key).update(JSON.stringify({ scope, principal, request })).digest("hex");
       let attempt = await store.getByKey(scope, digest);
       if (!attempt) {
-        await admit?.();
+        // Refused, but a request with our key may have stored its attempt meanwhile.
+        attempt = await admit?.().then(() => null, async (error: unknown) => {
+          const existing = await store.getByKey(scope, digest);
+          if (existing) return existing;
+          throw error;
+        }) ?? null;
+      }
+      if (!attempt) {
         const description = await provider.describe(true);
         if (!description.methods.includes(request.paymentMethod)) {
           throw new ApiError(400, "unsupported_payment_method", "This payment method is unavailable for this site.");

@@ -30,6 +30,8 @@ async function hosted(t: TestContext) {
   const original = process.env;
   const hits = new Map<string, number>();
   const attempts: unknown[] = [];
+  // Runs when the limit database refuses a request.
+  const on: { refused?: () => void } = {};
   const limits = await listen(t, createServer(async (req, res) => {
     // The site's own database, which is only read for payment attempts.
     if (req.method === "GET") {
@@ -44,6 +46,7 @@ async function hosted(t: TestContext) {
     const count = Math.min((hits.get(bucket_key) ?? 0) + 1, maximum + 1);
     hits.set(bucket_key, count);
     res.setHeader("content-type", "application/json");
+    if (count > maximum) on.refused?.();
     res.end(JSON.stringify(count <= maximum));
   }));
   const doc = sampleAgency();
@@ -79,7 +82,7 @@ async function hosted(t: TestContext) {
   }
   const signIn = async (email: string, attempt: string, ip: string, scope: "cms" | "shop" = "cms") =>
     (await post("/api/auth/sign-in", { email, password: attempt, scope }, ip, scope === "shop" ? siteHeaders : {})).status;
-  return { doc, owner, post, signIn, siteHeaders, limitKeys: hits, attempts, scope: `${workspace.key}/${site.slug}` };
+  return { doc, owner, post, signIn, siteHeaders, limitKeys: hits, attempts, scope: `${workspace.key}/${site.slug}`, on };
 }
 
 /** How many of `count` attempts were answered rather than refused by a limit. */
@@ -283,4 +286,23 @@ test("checkout can't be used to guess codes after quotes are refused", async (t)
   const retry = await order("203.0.113.5", "GUESS");
   assert.equal(retry.status, 201, JSON.stringify(retry.body));
   assert.equal(retry.body.data.payment.orderNumber, "TA-1");
+});
+
+test("a checkout refused by the limit is answered with the attempt its own key has just made", async (t) => {
+  const { post, siteHeaders, attempts, scope, on } = await hosted(t);
+  await answered(300, async () => (await post("/api/shop/quote", { discountCode: "GUESS" }, "203.0.113.5", siteHeaders)).status);
+  const key = crypto.randomUUID();
+  const cart = {
+    lines: [{ slug: "missing", quantity: 1 }], customer: { name: "Sam", email: "sam@example.test" },
+    shipping: { name: "Sam", address: "1 Main Road", city: "Cape Town", postalCode: "8001", country: "ZA", method: "domestic" },
+    paymentMethod: "card", discountCode: "GUESS"
+  };
+  // Another request with the same key stores its attempt while this one is being counted.
+  on.refused = () => attempts.push({
+    id: crypto.randomUUID(), status: "paid", order_number: "TA-2", principal: "guest", created_at: new Date().toISOString(),
+    request_hash: crypto.createHmac("sha256", key).update(JSON.stringify({ scope, principal: "guest", request: validateCheckout(cart) })).digest("hex")
+  });
+  const answer = await post("/api/shop/checkout", cart, "203.0.113.5", { ...siteHeaders, "idempotency-key": key });
+  assert.equal(answer.status, 201, JSON.stringify(answer.body));
+  assert.equal(answer.body.data.payment.orderNumber, "TA-2");
 });
