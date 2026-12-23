@@ -34,6 +34,11 @@ test("checkout bounds typed text and refuses what the database can't store", () 
   assert.equal(accepted.shipping.address, real.address);
   assert.equal(accepted.notes?.length, 5000);
 
+  // Text pasted from office documents and PDFs carries controls the database stores.
+  const pasted = "O\u0092Brien\u000B\u000C\u0002";
+  const kept = validateCheckout(build({ name: pasted, phone: "1\u0092" }, { name: pasted, address: pasted }, { notes: pasted }));
+  assert.deepEqual([kept.customer.name, kept.shipping.address, kept.notes], [pasted, pasted, pasted]);
+
   // Deployed websites mark a field named by the first word of a validation error.
   const email = "a".repeat(250) + "@example.com";
   for (const [input, field] of [

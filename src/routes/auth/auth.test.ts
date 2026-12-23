@@ -197,4 +197,9 @@ test("sign-up and account update refuse text that can't be stored, and keep addr
   const { customer } = await updateAccount(session.user, { address, phone: "" });
   assert.equal(customer.address, address);
   assert.equal(customer.name, "Text Holder");
+
+  const pasted = "O\u0092Brien\u000B\u000C\u0002";
+  const other = await signUp({ name: pasted, email: "pasted@example.com", password: "account-password" });
+  assert.equal(other.user.name, pasted);
+  assert.equal((await updateAccount(other.user, { address: pasted })).customer.address, pasted);
 });

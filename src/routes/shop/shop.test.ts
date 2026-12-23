@@ -283,5 +283,6 @@ test("submitReview refuses an over-long email and text that can't be stored", as
     await assert.rejects(submitReview(slug, { ...review, ...bad }), { code: "validation_error", message: /characters that can't be used/ });
   }
   await assert.rejects(submitReview(slug, { ...review, customerEmail: "a".repeat(250) + "@example.com" }), { code: "validation_error" });
-  assert.equal((await submitReview(slug, review)).body, review.body);
+  const body = "O\u0092Brien\u000B\u000C\u0002 liked it.";
+  assert.equal((await submitReview(slug, { ...review, body })).body, body);
 });

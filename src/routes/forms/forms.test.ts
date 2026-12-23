@@ -372,9 +372,15 @@ test("POST /api/forms/submit refuses text that can't be stored instead of report
     for (const bad of ["a\u0000b@example.com", "a\udc00b@example.com"]) {
       const { status, body } = await submitForm({ ...enquiry, [field]: bad });
       assert.equal(status, 400, field);
-      assert.equal((body as ApiFailure).error.code, "validation_error");
+      const { error } = body as ApiFailure;
+      assert.equal(error.code, "validation_error");
+      const label = { name: "name", email: "email address", message: "message", company: "company name", phone: "phone number" }[field];
+      assert.equal(error.message, `The ${label} has characters that can't be used. Type it again.`);
+      assert.deepEqual(error.details, { [field]: error.message });
     }
   }
   assert.equal((await findRecords("form-submissions", (record) => record.values.email === enquiry.email)).length, 0);
-  assert.equal((await submitForm({ ...enquiry, message: "Line one\r\n\tLine two 🙂" })).status, 201);
+  // Text pasted from office documents and PDFs carries controls the database stores.
+  const pasted = "Line one\r\n\tLine two 🙂 soft\u000Bbreak, page\u000Cbreak, \u0002, O\u0092Brien";
+  assert.equal((await submitForm({ ...enquiry, name: "O\u0092Brien", message: pasted })).status, 201);
 });
