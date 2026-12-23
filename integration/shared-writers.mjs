@@ -343,6 +343,28 @@ for (const [label, mine, b, key, value] of [
 }
 console.log("Passed writes that name no version, and partly applied imports");
 
+// A save inside a larger write that has already committed is run again itself:
+// running the whole write again would repeat what it saved.
+{
+  const slugs = ["outer-" + made++, "inner-" + made++];
+  await edit(() => siteWrite(async () => {
+    await createRecord(venues, { title: "Outer", slug: slugs[0] });
+    meanwhile = async () => { await create(venues, { title: "Elsewhere", slug: "elsewhere-" + made++ }); };
+    await createRecord(venues, { title: "Inner", slug: slugs[1] });
+  }));
+  assert.equal(meanwhile, undefined, "the second commit collided");
+  const saved = (await all(venues)).map(row => row.values.slug);
+  assert.deepEqual(slugs.map(slug => saved.filter(item => item === slug).length), [1, 1], "nested write");
+}
+
+// A delete that names an older version is refused, with nothing else writing.
+{
+  const old = await venue();
+  await save(venues, old, { city: "Newer" });
+  await assert.rejects(edit(() => deleteRecord(venues, old.id, undefined, { expectedModifiedAt: old.modifiedAt })), { code: "conflict" });
+  assert.equal((await stored(venues, old.id)).values.city, "Newer");
+}
+
 // Every other operation that is made again after a write elsewhere.
 const elsewhere = () => ({ meanwhile: (meanwhile = async () => { await create(venues, { title: "Elsewhere", slug: "elsewhere-" + made++ }); }) });
 {
