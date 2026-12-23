@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import test from "node:test";
+import handler from "../../../api/index.js";
 import { CmsError, collectionRegistry, hasPublishWorkflow, type CmsCollection } from "../../domains/cms-schema/index.js";
 import { devSeed } from "./dev-seed.js";
 import { MemoryDataStore } from "./memory-store.js";
@@ -93,4 +97,24 @@ test("delete can refuse an item that other records name by slug", async (t) => {
   await deleteRecord("authors", spare.id, undefined, { refuseReferenced: true });
   // Source warns in the browser and then deletes, so the default is unchanged.
   await deleteRecord("authors", author.id);
+});
+
+test("the delete route refuses a referenced item only when asked to check", async (t) => {
+  const env = process.env;
+  process.env = { NODE_ENV: "test", CMS_AUTH_MODE: "open", AUTH_SECRET: "local-reference-check-secret" };
+  setDataStoreForTests(new MemoryDataStore(devSeed));
+  const api = createServer(handler);
+  t.after(() => { api.close(); process.env = env; setDataStoreForTests(undefined); });
+  api.listen(0, "127.0.0.1");
+  await once(api, "listening");
+  const author = await createRecord("authors", { name: "Sam Writer", slug: "sam-writer" });
+  await createRecord("articles", { title: "Uses Sam", slug: "uses-sam", author: "sam-writer" });
+  const url = `http://127.0.0.1:${(api.address() as AddressInfo).port}/api/cms/collections/authors/records/${author.id}`;
+  const refused = await fetch(url + "?referenceCheck=1", { method: "DELETE" });
+  assert.equal(refused.status, 400, await refused.clone().text());
+  assert.match((await refused.json()).error.message, /used by 1 record/);
+  assert.equal((await getRecord("authors", author.id)).id, author.id);
+  // Source and older clients send no check and delete as before.
+  const deleted = await fetch(url, { method: "DELETE" });
+  assert.equal(deleted.status, 200, await deleted.text());
 });
