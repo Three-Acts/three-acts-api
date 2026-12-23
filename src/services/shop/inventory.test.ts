@@ -5,7 +5,7 @@ import { CmsError, type CmsRecord } from "../../domains/cms-schema/index.js";
 import { seedCollections, seedRecord } from "../../domains/cms-schema/seed/index.js";
 import { MemoryDataStore } from "../cms/memory-store.js";
 import { setDataStoreForTests } from "../cms/resolve-store.js";
-import { getRecord, importRecords, importUpdates, listPublishedRecords, publishQueued, saveRecord, setPublishStatus, updateSystemRecord } from "../cms/service.js";
+import { createRecord, getRecord, importRecords, importUpdates, listPublishedRecords, publishQueued, saveRecord, setPublishStatus, updateSystemRecord } from "../cms/service.js";
 import { findDiscount, getLiveProduct } from "./catalogue.js";
 import { quote } from "./checkout.js";
 
@@ -94,6 +94,18 @@ test("legacy drafts are revalidated before publication and malformed live offers
     assert.equal(isPurchasable(item), false);
     assert.equal(availabilityLabel(item), "Out of stock");
   }
+});
+
+test("a discount code without a type is refused on save, and one already stored is refused everywhere", async t => {
+  const untyped = seedRecord({ id: "untyped", createdAt, values: { code: "NOTYPE", amount: 50, active: true } });
+  setup(t, [{ ...one, publishStatus: "published", liveValues: one.values }], [untyped]);
+  await assert.rejects(createRecord("discount-codes", { code: "NEW", amount: 50, active: true }),
+    { message: "Choose a discount type: percentage, fixed amount or free shipping." });
+  // Source creates an empty code and fills it in afterwards.
+  await createRecord("discount-codes");
+  const unavailable = "That discount code is unavailable. Contact the store for help.";
+  assert.deepEqual(await findDiscount("notype"), { reason: unavailable });
+  await assert.rejects(request(1, "NOTYPE"), { message: unavailable });
 });
 
 test("authoring, same-file conflicts, skip-existing imports and redemption agree on Unicode keys", async t => {

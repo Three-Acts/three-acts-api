@@ -437,6 +437,10 @@ async function createOnce(collectionId: string, values?: Partial<Record<string, 
   if (collection.id === "page-settings") await requirePageRoute(values?.pagePath);
   await assertSingletonCapacity(collection, 1);
   const normalizedValues = await buildRecordValues(collection, { ...collection.createDefaults, ...values }, undefined);
+  // An empty code can be filled in later. A named one could be tried at checkout.
+  if (collection.id === "discount-codes" && normalizedValues.code && !normalizedValues.discountType) {
+    throw new CmsError("validation", "Choose a discount type: percentage, fixed amount or free shipping.", { details: { field: "discountType" } });
+  }
   await assertUniqueValues(collection, [{ values: normalizedValues }]);
   if (collection.id === MEDIA_LIBRARY) return createLibraryAsset(collection, normalizedValues);
   await requireAvailableFiles([normalizedValues]);

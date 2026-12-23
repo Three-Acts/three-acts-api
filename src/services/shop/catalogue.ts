@@ -169,6 +169,10 @@ export async function findDiscount(code: string): Promise<DiscountLookup> {
   if (record.values.active !== true) {
     return { reason: "That discount code is no longer active." };
   }
+  // The database's reservation refuses a type it doesn't know, so a quote must too.
+  if (!discountKinds.includes(record.values.discountType as DiscountKind)) {
+    return { reason: "That discount code is unavailable. Contact the store for help." };
+  }
 
   const now = Date.now();
   const startsAt = parseDate(record.values.startsAt);
