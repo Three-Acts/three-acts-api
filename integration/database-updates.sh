@@ -2,6 +2,9 @@
 # Runs scripts/update-database.mjs against a disposable database, as the kind of
 # role Supabase gives: no superuser. No production credentials.
 set -euo pipefail
+# Keep GitHub's masking commands out of captured test output and fixture
+# migrations out of the job summary. The deployment runs in a separate job.
+unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY
 cd "$(dirname "$0")/.."
 base="$(mktemp -d /tmp/source-updates.XXXXXX)"
 trap 'if [ -e "$base/pg/postmaster.pid" ]; then pg_ctl -D "$base/pg" -m fast -w stop >/dev/null; fi; rm -rf -- "$base"' EXIT
