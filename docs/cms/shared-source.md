@@ -125,7 +125,7 @@ When another write reaches the site first, the API reads the site again and runs
 | `503 busy` | The site kept changing, or the database was too slow to try again. Nothing from this operation was saved. Try again. |
 | `503 unavailable` | The database didn't answer. The change may have been saved, so the API doesn't send it again. Check before retrying. |
 
-A write answers within 17 seconds of reaching the database, inside Source's 20-second limit.
+Each save answers within 17 seconds of reaching the database, inside Source's 20-second limit. The limit is for one save, not a whole request: deleting an asset saves a second time to queue its file, and an update import saves row by row, so both can take longer.
 
 Restoring a whole website isn't run again: it replaces everything based on what the person reviewed, so it returns `409 conflict`.
 
