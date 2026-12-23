@@ -26,6 +26,60 @@ export function articleHistory(values: CmsRecord["values"], previous?: CmsRecord
   }
 }
 
+/** The website's own addresses, which a redirect can't take over. */
+const RESERVED_PATHS = /^\/(?:api|_astro|_vercel|index\.html$|\.well-known|robots\.txt|llms\.txt|sitemap\.xml|three-acts-(?:(?:publication|staging|pages)\.json|thumbnail\.jpg))(?:\/|$)/i;
+
+/** A target that can't point somewhere unexpected: no control characters, backslashes or leading "//". */
+export function isSafeRedirectTarget(target: string): boolean {
+  return !/\p{Cc}|\\|^\/\//u.test(target.trim());
+}
+
+const SITE = "https://site.invalid";
+
+/**
+ * The address a website would answer for `sourcePath`, or null when it would
+ * never serve the rule. This follows the SDK's `planRedirects`, which trims and
+ * normalises the path, and then the website's own test of what is left.
+ */
+function servedPath(sourcePath: string): string | null {
+  const source = sourcePath.trim();
+  if (/[?#]/.test(source)) return null;
+  const url = new URL("/" + source.replace(/^\/+/, ""), SITE);
+  const path = url.pathname
+    .replace(/%[a-f0-9]{2}/gi, (code) => {
+      const char = String.fromCharCode(parseInt(code.slice(1), 16));
+      return /[\w.~-]/.test(char) ? char : code.toUpperCase();
+    })
+    .replace(/\/+$/, "") || "/";
+  return path !== "/" && /^(?:\/[\w.~-]+)+$/.test(path) && !RESERVED_PATHS.test(path) ? path : null;
+}
+
+/** Relative targets are resolved against the source, as the SDK does before a website reads them. */
+function canRedirectTo(target: string, from: string): boolean {
+  const destination = target.trim();
+  if (!isSafeRedirectTarget(destination) || !URL.canParse(destination, SITE)) return false;
+  const url = new URL(destination, new URL(from, SITE));
+  const written = url.origin === SITE && !URL.canParse(destination) ? url.pathname + url.search + url.hash : destination;
+  return !url.username && !url.password && /^(?:\/(?!\/)|https?:\/\/[^/])/i.test(written) && !/[\s$]|%0[ad]/i.test(written);
+}
+
+/**
+ * Checks the paths an editor has just written. Blank is allowed, because a rule
+ * is added first and filled in afterwards, and unchanged values are left alone.
+ */
+export function validateRedirectPaths(values: CmsRecord["values"], previous?: CmsRecord["values"]): void {
+  const changed = (key: string) => values[key] === previous?.[key] ? "" : String(values[key] ?? "");
+  const sourcePath = changed("sourcePath");
+  if (sourcePath.trim() && !servedPath(sourcePath)) {
+    throw new CmsError("validation", "Source path must be a page address on this website, such as /old-page, using letters without accents, numbers and . _ ~ - /. The home page and the website’s own files can’t be redirected.", { details: { field: "sourcePath" } });
+  }
+  const target = changed("targetUrl");
+  // A relative target is read from the source path.
+  if (target.trim() && !canRedirectTo(target, servedPath(String(values.sourcePath ?? "")) ?? "/")) {
+    throw new CmsError("validation", "Target URL must be a path such as /new-page or an https:// address, without backslashes, $ or line breaks, and can’t start with //.", { details: { field: "targetUrl" } });
+  }
+}
+
 type Row = Pick<CmsRecord, "values" | "publishStatus"> & Partial<Pick<CmsRecord, "id" | "liveValues">>;
 
 /** Rows here are the effective snapshots for a single release, including only its reviewed changes. */

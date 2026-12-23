@@ -2,6 +2,26 @@
 
 The MCP server identifies itself as **Three Acts Source** with the ID `three_acts_source`. It uses the same Source session, workspace membership and site permissions as the editor. Keep unrelated MCP connections under their own IDs.
 
+## Sign in
+
+The MCP needs a Source CMS session token in `SOURCE_SESSION_TOKEN`. Get one in the terminal that will start the client. The password is read from a hidden prompt, so it never becomes an argument or part of the shell history. This works in bash and zsh.
+
+```sh
+printf 'Source email: '; read -r email
+printf 'Source password: '; read -rs password; echo
+export SOURCE_SESSION_TOKEN="$(SOURCE_EMAIL="$email" SOURCE_PASSWORD="$password" node -e '
+const { SOURCE_EMAIL: email, SOURCE_PASSWORD: password } = process.env;
+fetch("https://api.threeacts.dev/api/auth/sign-in", { method: "POST", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ email, password, scope: "cms" }) })
+  .then(response => response.json()).then(result => {
+    if (!result.ok) { console.error(result.error.message); process.exit(1); }
+    process.stdout.write(result.data.token);
+  });')"
+unset password
+```
+
+A session lasts 14 days unless the deployment sets `AUTH_TOKEN_TTL_SECONDS`. When tools answer `unauthorized`, run these commands again and restart the client. Treat the token like the password.
+
 ## Connect
 
 Use Streamable HTTP at [the production MCP endpoint](https://api.threeacts.dev/api/mcp) with a signed Source CMS session as a bearer token. Each POST authenticates independently. For Codex, supply the session in the client environment and register the URL once.
@@ -17,17 +37,25 @@ npm ci --ignore-scripts --prefix tools/source-mcp
 node tools/source-mcp/server.mjs
 ```
 
-Keep session tokens out of chat, arguments, source control and tool inputs. Renew expired sessions and restart the client. Use a scoped editor for content work. An agency owner can reach every workspace. Before sending invitations, changing access, deleting data, uploading files or publishing, obtain specific user authorization. The `confirm` input records intent. Server permissions apply independently.
+Keep session tokens out of chat, arguments, source control and tool inputs. Use a scoped editor for content work. An agency owner can reach every workspace. Before sending invitations, changing access, deleting data, uploading files or publishing, obtain specific user authorization. The `confirm` input records intent. Server permissions apply independently.
 
 ## Workflows
 
-Use immutable workspace keys and site slugs. Use `list_collections` to find writable field keys, settings views and queue counts. A new website has no custom collections. Follow the [schema example](../../docs/cms/shared-source.md) to define them. The schema tools need an agency owner or administrator. Client workspace administrators are refused.
+Use immutable workspace keys and site slugs. Use `list_collections` to find writable field keys, settings views and queue counts. Pass `collectionId` for one collection. A new website has no custom collections. Follow the [schema example](../../docs/cms/shared-source.md) to define them. The schema tools need an agency owner or administrator. Client workspace administrators are refused.
 
 1. Read an item using `get_item`. For a partial edit send `update_item` with only changed fields and the exact previous `modifiedAt` under `expectedModifiedAt`. A conflict requires re-reading the item and reviewing the new values. Editorial edits preserve the previous live copy. Data collections, including media and redirects, take effect immediately.
-2. Import arrays of field maps. With `match`, updates use a unique field and commit one at a time. Check results before retrying a failed batch. Export pages use `nextOffset`. Exclude computed and read-only fields before reimporting. Prefer individual timestamp-checked edits when other people are editing.
+2. Import arrays of field maps. With `match`, updates use a unique field and commit one at a time, at most 200 rows in a call. Check results before retrying a failed batch. When inserting, `downloadImages: true` copies image fields given as `https` addresses into the media library. Use it instead of sending image files as base64. `import_items` and `set_item_status` return each record's id, title, status and `modifiedAt`. Export pages use `nextOffset`. Exports leave out computed and read-only fields where the rows can be imported again. Orders and customers keep every field. Prefer individual timestamp-checked edits when other people are editing.
 3. Add page metadata only for paths returned by the website manifest. Page tools edit Source metadata. The website repository owns the routes. Upload public assets as raw base64, without a data URL prefix. Direct storage uses a signed R2 PUT. The bridge accepts up to 4 MiB and direct storage up to 100 MiB. Hosted request limits apply to the entire encoded message. Use stdio for larger direct uploads.
-4. Set the status to `queued_to_publish`. Read `review_queue`, inspect the values and pass the exact returned `reviewed` list to `publish_site` for the same scope. Explicitly select a configured staging or production destination. Staging needs the full site queue. Pass the returned revision to `deploy_site` and poll `get_deployment_status` with the baseline and trigger time. A successful trigger alone does not verify the live build.
+4. Set the status to `queued_to_publish`. Read `review_queue`, inspect the values (page through `items` with `nextOffset`) and pass the exact `reviewed` list from the first page (offset 0), which covers the whole queue, to `publish_site` for the same scope. Later pages have no list, so anything changed while you were reading is refused. If the queue is too large to pass back, review and publish one collection at a time with `collectionId`, queue it in smaller batches, or publish from Source. Then read the queue again. Explicitly select a configured staging or production destination. Staging needs the full site queue. Pass the returned revision to `deploy_site` and poll `get_deployment_status` with the baseline and trigger time. A successful trigger alone does not verify the live build.
 5. On shared sites an administrator can read published versions, staging builds included, and restore one item. Restoring a whole website is done in Source. The current schema and references must be compatible. Use the current timestamp for an existing item, or explicit null to recreate a deleted item with a new ID. Review and publish separately. Versions exclude unpublished drafts, binary files and website code.
+
+## Content format and long values
+
+Rich-text fields take a small Markdown subset: `##` and `###` headings, `- ` and `1. ` lists, `> ` quotes, `**bold**`, `*italic*`, `` `code` `` and `[text](https://… or /path)` links. HTML is not interpreted and shows as text. `#` headings, tables and images are not supported. The parser is `src/contracts/cms/rich-text.ts`.
+
+`list_items` returns 10 records by default. In it and in `review_queue`, a value over 500 characters moves from `values` to `shortenedValues` as a marked preview. Read `get_item`, or set `includeValues`, for the stored text. Writes that contain the preview marker are refused. `export_items` is always full.
+
+`delete_item` is refused while other records use the item, and names them. Set `deleteReferenced` only when the user accepts that records naming it by slug, such as articles by an author, will point at nothing. Links made with reference fields are refused even then, so change those first.
 
 ## Tool directory
 

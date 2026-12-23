@@ -25,6 +25,15 @@ const CREATED_BY = {
   "006_shops.sql": "source_private.shops",
 };
 
+/** Comments, strings and function bodies can hold any words. What is left runs as statements. */
+const QUOTED = /--[^\n]*|\/\*[\s\S]*?\*\/|\b[eE]'(?:[^'\\]|\\[\s\S]|'')*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|(\$(?:[A-Za-z_]\w*)?\$)[\s\S]*?\1/g;
+/** A SQL-standard function body. Its closing "end" is not the statement that ends a transaction. */
+const ATOMIC_BODY = /\bbegin\s+atomic\b(?:\s*|[\s\S]*?;\s*)end\b/gi;
+const TRANSACTION = /^(?:begin|commit|end|rollback|abort|start\s+transaction|prepare\s+transaction)\b/i;
+
+/** Only one run changes the database at a time. The lock ends with its transaction. */
+const TURN = "select pg_advisory_xact_lock(hashtext('source_updates'));";
+
 export class UpdateError extends Error {}
 
 /** Reads the connection string as people paste it: the password may hold characters a URL would need escaped. */
@@ -56,7 +65,8 @@ export function readFiles(directory) {
     numbers.add(name.slice(0, 3));
     const sql = readFileSync(join(directory, name), "utf8").replaceAll("\r\n", "\n");
     // One transaction per file, so a file that fails leaves nothing behind.
-    if (!/^(?:\s*(?:--.*)?\n)*begin;\n/.test(sql) || !/\ncommit;\s*$/.test(sql) || sql.match(/^(?:begin|commit);$/gm).length !== 2) {
+    const transaction = sql.replace(QUOTED, " ").replace(ATOMIC_BODY, " ").split(";").filter((statement) => TRANSACTION.test(statement.trim()));
+    if (!/^(?:\s*(?:--.*)?\n)*begin;\n/.test(sql) || !/\ncommit;\s*$/.test(sql) || transaction.length !== 2) {
       throw new UpdateError(`${name} must start with "begin;" and end with "commit;", each once and on its own line.`);
     }
     return { name, sql, checksum: createHash("sha256").update(sql).digest("hex") };
@@ -68,6 +78,10 @@ export function planUpdates(files, { recorded, found }) {
   return files.flatMap(({ name, sql, checksum }) => {
     const earlier = recorded[name];
     if (earlier === checksum) return [];
+    const renamed = !earlier && Object.keys(recorded).find((other) => recorded[other] === checksum);
+    if (renamed) {
+      throw new UpdateError(`${name} is the same as ${renamed}, which already ran. Give the file its old name back.`);
+    }
     if (earlier && !REPEATABLE.has(name)) {
       throw new UpdateError(`${name} changed after it ran on the database. Put it back as it was and add a new file instead.`);
     }
@@ -75,14 +89,22 @@ export function planUpdates(files, { recorded, found }) {
   });
 }
 
-/** Adds the record to the file's own transaction, so the two can't disagree. Line numbers stay those of the file. */
+/**
+ * Adds the record to the file's own transaction, so the two can't disagree. The plan was read before this run had
+ * its turn, so the record is read again and psql stops if another run got there first. Everything added before the
+ * file's own statements shares the line of its "begin;", so line numbers stay those of the file.
+ */
 export function statementsFor({ name, sql, checksum, action }) {
-  const record = `insert into source_updates.files(name,checksum,already_there) values('${name}','${checksum}',${action === "note"})
-  on conflict (name) do update set checksum=excluded.checksum, applied_at=now();`;
-  if (action === "note") return record;
+  const record = `insert into source_updates.files(name,checksum,already_there) values('${name}','${checksum}',${action === "note"})${
+    REPEATABLE.has(name) ? "\n  on conflict (name) do update set checksum=excluded.checksum, applied_at=now()" : ""};`;
+  const begin = `begin; set local statement_timeout='10min'; ${TURN} set local lock_timeout='20s'; `
+    + `select exists(select from source_updates.files where name='${name}' and checksum='${checksum}') as source_done \\gset `
+    + `\\\\ \\if :source_done \\\\ \\echo source_done \\\\ \\q \\\\ \\endif`;
+  // Exit status 0 is not proof: psql can leave early, or carry on past an error and roll back.
+  const committed = `select 'source_committed' where exists(select from source_updates.files where name='${name}' and checksum='${checksum}');`;
+  if (action === "note") return `${begin}\n${record}\ncommit;\n${committed}\n`;
   const end = sql.lastIndexOf("\ncommit;");
-  return sql.slice(0, end).replace(/^begin;$/m, () => "begin; set local lock_timeout='20s'; set local statement_timeout='10min';")
-    + `\n${record}\nnotify pgrst,'reload schema';\ncommit;\n`;
+  return sql.slice(0, end).replace(/^begin;$/m, () => begin) + `\n${record}\nnotify pgrst,'reload schema';\ncommit;\n${committed}\n`;
 }
 
 /** Details, hints and context can quote saved content, and so can an error about a value (class 22). */
@@ -97,7 +119,8 @@ function psql(connection, input) {
     input, encoding: "utf8", maxBuffer: 64 * 1024 * 1024,
     env: { PATH: process.env.PATH, HOME: process.env.HOME, LC_ALL: "C", PGCONNECT_TIMEOUT: "15", ...connection },
   });
-  if (result.error) throw new UpdateError(`psql could not start (${result.error.code}).`);
+  // psql that quits early (see statementsFor) leaves the rest of a long file unread, which is not a failure.
+  if (result.error && result.error.code !== "EPIPE") throw new UpdateError(`psql could not start (${result.error.code}).`);
   if (result.status !== 0) throw new UpdateError(publicError(result.stderr));
   return result.stdout.trim();
 }
@@ -158,13 +181,19 @@ export async function main(args) {
       ? `${name} is already in the database. It will be recorded, not run.` : `${name} will run when this is merged.`));
   }
   psql(connection, `begin;
+${TURN}
 create schema if not exists source_updates;
 create table if not exists source_updates.files (
   name text primary key, checksum text not null, already_there boolean not null, applied_at timestamptz not null default now());
 commit;`);
   for (const update of updates) {
-    await apply(connection, update);
-    report([update.action === "note" ? `${update.name} was already in the database. Recorded.` : `${update.name} ran.`]);
+    const output = await apply(connection, update);
+    const lines = output.split("\n");
+    if (!lines.includes("source_committed") && !lines.includes("source_done")) {
+      throw new UpdateError(`${update.name} did not run to the end, so it isn't recorded as run. Take out psql commands such as \\q.`);
+    }
+    const done = update.action === "note" ? `${update.name} was already in the database. Recorded.` : `${update.name} ran.`;
+    report([lines.includes("source_done") ? `${update.name} was already run by another update. Nothing to do.` : done]);
   }
 }
 

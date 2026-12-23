@@ -22,6 +22,15 @@ export function parseObjectValue(raw: unknown): ObjectValue | null {
   if (Object.values(item.values).some(v => v !== null && !["string", "number", "boolean"].includes(typeof v))) return invalid("Object children must use CMS primitive values.");
   return item;
 }
+/** What `read` finds in a stored value, or nothing when the value doesn't have its field's shape. */
+export function readable<T>(read: () => T[]): T[] {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof CmsError) return [];
+    throw error;
+  }
+}
 export function moveValue<T>(items: T[], from: number, to: number): T[] {
   const next = [...items];
   if (from < 0 || to < 0 || from >= next.length || to >= next.length) return next;

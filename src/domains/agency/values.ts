@@ -39,8 +39,15 @@ export function emailDomain(email: string): string {
   return email.slice(email.lastIndexOf("@") + 1);
 }
 
+// Line breaks and other controls, then the marks and overrides that reorder text.
+const lineControls = / *(?:[\p{Cc}\u2028\u2029] *)+/gu;
+const directionMarks = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
 export function requireName(field: string, value: unknown, label: string): string {
-  const name = typeof value === "string" ? value.trim() : "";
+  // Names reach email subjects. Tidy rather than refuse, so a stored name can still be saved.
+  const name = typeof value === "string"
+    ? value.replace(directionMarks, "").replace(lineControls, " ").trim()
+    : "";
   if (!name) throw invalid(field, `Enter a ${label}.`, "required");
   if (name.length > NAME_MAX) throw invalid(field, `Use ${NAME_MAX} characters or fewer.`);
   return name;
@@ -140,9 +147,19 @@ export function checkLogo(contentType: string, bytes: Uint8Array): LogoType {
     return contentType;
   }
   if (contentType === "image/svg+xml") {
-    const text = new TextDecoder().decode(bytes);
+    // Only UTF-8 is checked. A browser would also run a UTF-16 file, which reads here as NULs or bad bytes.
+    let text = "";
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      // Left empty, and refused below.
+    }
+    if (!text || text.includes("\0")) throw invalid("logo", "Save the SVG as UTF-8, then upload it again.", "logo_rejected");
     // Logos only ever show in <img>, but the file is still served as-is: keep active content out.
-    if (/<script\b|<foreignObject\b|\son[a-z]+\s*=|javascript:/i.test(text)) throw rejected();
+    // A namespace prefix (`<x:script`) or a DTD declaration can bring a script in too.
+    // Older Illustrator exports declare harmless entities, so the refusal names them.
+    if (/<!(?:ENTITY|ATTLIST)\b/i.test(text)) throw invalid("logo", "Export the SVG without scripts or DTD entities, then upload it again.", "logo_rejected");
+    if (/<(?:[^\s<>/]+:)?(?:script|foreignObject|iframe|object|embed)\b|\son[a-z]+\s*=|javascript:/i.test(text)) throw rejected();
     const size = svgSize(text);
     if (!size || size.width <= 0 || Math.abs(size.width - size.height) > size.width * 0.01) throw rejected();
     return contentType;

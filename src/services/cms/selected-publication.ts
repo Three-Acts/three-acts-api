@@ -1,5 +1,5 @@
 import {
-  CmsError, assertReferencesKept, validateReferences, validateUniqueFieldValues,
+  CmsError, assertReferencesKept, newReferences, validateUniqueFieldValues,
   type CmsCollection, type CmsRecord
 } from "../../domains/cms-schema/index.js";
 
@@ -12,7 +12,9 @@ import {
 export async function validatePublicationProjection(
   collections: CmsCollection[],
   selected: Map<string, CmsRecord[]>,
-  published: (collectionId: string) => Promise<CmsRecord[]>
+  published: (collectionId: string) => Promise<CmsRecord[]>,
+  /** Any saved record, published or not, so a refusal can say which it is. */
+  find: (collectionId: string, id: string) => Promise<CmsRecord | null> = async () => null
 ) {
   const projection = new Map<string, Promise<CmsRecord[]>>();
   function projected(id: string) {
@@ -36,17 +38,18 @@ export async function validatePublicationProjection(
       if (candidate.liveValues) {
         await assertReferencesKept(collection, candidate.liveValues, candidate.values, related => projected(related.id));
       }
-      await validateReferences(collection.fields, candidate.values, async (target, id) =>
-        (await projected(target)).some(record => record.id === id)
-      );
-      for (const field of collection.fields) {
-        const reference = "reference" in field && field.reference;
-        const value = candidate.values[field.key];
-        if (!reference || !value) continue;
-        const targets = await projected(reference.collectionId);
-        if (!targets.some(row => row.values[reference.valueField] === value)) {
-          throw new CmsError("validation", `${field.label} “${value}” isn't on the site. Publish the referenced item first or review both items together.`, { details: { field: field.key } });
+      const title = String(candidate.values[collection.titleField ?? "title"] || "Untitled");
+      for (const { field, collectionId, valueField, value } of newReferences(collection.fields, candidate.values, candidate.liveValues)) {
+        const targets = await projected(collectionId);
+        if (targets.some(row => (valueField ? row.values[valueField] : row.id) === value)) continue;
+        const details = { field: field.key };
+        let named = value;
+        if (!valueField) {
+          const target = await find(collectionId, String(value));
+          if (!target) throw new CmsError("validation", `${field.label} on “${title}” points at an item that doesn't exist. Choose another item.`, { details });
+          named = target.values.title || target.values.name || target.values.question || "Untitled";
         }
+        throw new CmsError("validation", `${field.label} “${String(named)}” on “${title}” isn't on the site. Publish the referenced item first or review both items together.`, { details });
       }
     }
   }

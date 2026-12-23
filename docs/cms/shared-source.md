@@ -26,16 +26,17 @@ See [Three Acts Source](../../tools/source-mcp/README.md) for the hosted connect
 
 Every shared website starts with an empty CMS. Site creation writes the directory entry and one published site settings record with the site's name, production indexing on and staging indexing off. If the settings cannot be written, the site is still created and Source adds the record the first time someone saves settings. There are no starter collections, sample records or presets. Pages, media, redirects and site settings use independent system definitions. The CMS shows exactly the custom collections defined for the site, including collections with zero records. References must point to another definition in the same schema or to the collection itself. The editor and published content endpoints return HTTP 404 for undeclared collections.
 
-Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolute/path/to/tools/source-mcp/server.mjs` as a stdio server. Supply a signed-in Source session through a secret environment variable named `SOURCE_SESSION_TOKEN`. The default API origin is `https://api.threeacts.dev`. Set `SOURCE_API_ORIGIN` only for a trusted deployment. Renew expired sessions and never commit them.
+Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolute/path/to/tools/source-mcp/server.mjs` as a stdio server. Supply a signed-in Source session through a secret environment variable named `SOURCE_SESSION_TOKEN`. [Sign in](../../tools/source-mcp/README.md#sign-in) shows how to get one; it lasts 14 days. The default API origin is `https://api.threeacts.dev`. Set `SOURCE_API_ORIGIN` only for a trusted deployment. Renew expired sessions and never commit them.
 
 1. Use `create_site` with `workspace`, `site`, `name` and optionally `projectKey`, or use New site in Source.
-2. Call `read_site_schema`. Pass the returned version and complete collection list with edits to `update_site_schema`. For a site with no custom collections, a first call might look like this.
+2. Call `read_site_schema`. Pass the returned version and complete collection list with edits to `update_site_schema`, with explicit confirmation. For a site with no custom collections, a first call might look like this.
 
 ```json
 {
   "workspace": "studio",
   "site": "journal",
   "expectedVersion": 0,
+  "confirm": true,
   "collections": [
     {
       "id": "custom-events",
@@ -69,7 +70,7 @@ Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolut
    | Any other type | Never. Add a new field instead. |
 
    Collection definitions belong to the agency. Only agency owners and administrators can read or change them, over HTTP or MCP. Client workspace administrators and agency editors receive HTTP 403. The workspace view reports this as `capabilities.manageCollections`. Everyone with access to the site still edits its items.
-4. Use `restrict_editor` with `workspace`, `personId`, `projects` and `sites` to restrict an existing editor. This tool cannot make someone an administrator.
+4. Use `restrict_editor` with `workspace`, `personId`, `projects`, `sites` and explicit confirmation to restrict an existing editor. This tool cannot make someone an administrator.
 
 ## Forms
 
@@ -112,7 +113,21 @@ The [automatic database updates](database-updates.md) run the new `007_shop_temp
 
 ## Consistency and history
 
-Each CMS record has a workspace, site, collection, ID and JSONB payload. A request reads one bounded snapshot for collection queries and cross-collection validation. A commit writes only changed rows if the site generation still matches. Refresh and retry HTTP 409 after a concurrent edit. The initial adapter supports up to 3,000 records and 8 MiB of combined JSON payload and file queue per site. Plan database-side pagination before onboarding larger sites.
+Each CMS record has a workspace, site, collection, ID and JSONB payload. A request reads one bounded snapshot for collection queries and cross-collection validation. A commit writes only changed rows if the site generation still matches. The initial adapter supports up to 3,000 records and 8 MiB of combined JSON payload and file queue per site. Plan database-side pagination before onboarding larger sites.
+
+### Writing at the same time
+
+When another write reaches the site first, the API reads the site again and runs the whole operation again, so every check sees the content it saves. Callers don't need to do anything when different items are written at once. This covers creating, saving, deleting, status changes, imports, uploads, publishing and staging. It never runs an operation again over an item that someone else changed or removed in the meantime, even when the request named no version: that is a `409 conflict`. Submissions, orders and customers have tables of their own and don't wait for content writes.
+
+| Response | What to do |
+| --- | --- |
+| `409 conflict` | The item, or the reviewed queue, changed. Reload it, then decide. |
+| `503 busy` | The site kept changing, or the database was too slow to try again. Nothing from this operation was saved. Try again. |
+| `503 unavailable` | The database didn't answer. The change may have been saved, so the API doesn't send it again. Check before retrying. |
+
+Each save answers within 17 seconds of reaching the database, inside Source's 20-second limit. The limit is for one save, not a whole request: deleting an asset saves a second time to queue its file, and an update import saves row by row, so both can take longer.
+
+Restoring a whole website isn't run again: it replaces everything based on what the person reviewed, so it returns `409 conflict`.
 
 Editors can review and restore [previous changes to individual records](record-history.md) on their site. The private edit history retains up to 20 versions per editorial record and uses at most 2 MiB of the site's existing 8 MiB budget. Saving a draft leaves the live version untouched.
 

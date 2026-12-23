@@ -161,6 +161,24 @@ test("answers without a definition or an email are kept as sent, within their li
   assert.equal(rows.get(site)?.length, 2);
 });
 
+test("an open form takes pasted characters the database stores, and names the field that has ones it can't", async (t) => {
+  const { site, rows } = fixture(t);
+  const pasted = "soft\u000Bbreak, page\u000Cbreak, \u0002, O\u0092Brien";
+  assert.equal((await call(submit, site, { body: open({ message: pasted, list: [pasted] }, { name: "O\u0092Brien" }) })).status, 201);
+  const { values } = rows.get(site)!.at(-1)!.record;
+  assert.equal(values.submittedBy, "O\u0092Brien");
+  assert.equal(JSON.parse(String(values.customFields)).fields[0].value, pasted);
+
+  for (const [body, field, message] of [
+    [open({ yourNote: "a\u0000b" }), "fields.yourNote", "Your note has characters that can't be used. Type it again."],
+    [open({ note: ["ok", "\udc00"] }), "fields.note", "Note has characters that can't be used. Type it again."],
+    [open({ note: "x" }, { name: "a\u0000b" }), "name", "The name has characters that can't be used. Type it again."]
+  ] as const) {
+    const { status, error } = await call(submit, site, { body });
+    assert.deepEqual([status, error?.message, error?.details], [400, message, { [field]: message }]);
+  }
+});
+
 test("an open form can send the person's email and name among its answers", async (t) => {
   const { site, rows } = fixture(t);
   const contact = async (fields: Record<string, unknown>, extra: Record<string, unknown> = {}) => {

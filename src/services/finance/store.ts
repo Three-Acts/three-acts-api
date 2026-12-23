@@ -116,7 +116,7 @@ function paymentStoreError(error?: { code?: string; message?: string }, rpc?: st
   if (error?.code === "PT400") throw new ApiError(400, "invalid_checkout_attempt", "The checkout attempt could not be validated.");
   if (error?.code === "PT404") throw new ApiError(404, "checkout_not_found", "Payment attempt not found.");
   if (error?.code === "PT429") {
-    throw new ApiError(429, "checkout_attempt_limit", "Resume or reconcile an existing payment attempt before starting another.");
+    throw new ApiError(429, "checkout_attempt_limit", "You have three unfinished payments. Finish one of them, or try again in an hour.");
   }
   if (error?.code === "PT409") {
     if (rpc === "finance_close_checkout") throw alreadyPaid();

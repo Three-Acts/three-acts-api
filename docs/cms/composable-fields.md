@@ -31,6 +31,24 @@ legacy gallery data. Multiple number/boolean/select columns use text. Schema
 diffs record cardinality and warn when it changes: convert existing scalar/array
 values explicitly rather than assuming a SQL cast changes their meaning.
 
+Convert the live copies in `published_data` too. A site shows them until each item is
+published again, and the database reads them before it lets a linked item be deleted.
+For a custom Lessons collection whose `related` field changes from one link to a list,
+apply the regenerated extension SQL first, then:
+
+```sql
+begin;
+update public.cms_extra_lessons set
+  related = case when related <> '' and related not like '[%'
+    then jsonb_build_array(related)::text else related end,
+  published_data = case when published_data ->> 'related' <> '' and published_data ->> 'related' not like '[%'
+    then jsonb_set(published_data, '{related}', to_jsonb(jsonb_build_array(published_data ->> 'related')::text))
+    else published_data end;
+commit;
+```
+
+Publishing an unconverted item again also converts its live copy.
+
 ## References
 
 `{ type: "reference", collectionId: "clients", ... }` stores the target record ID.

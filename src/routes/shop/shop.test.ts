@@ -274,3 +274,15 @@ test("orders preserve old isolated history while new guest orders cannot be clai
   assert.equal(await getOrderForShopper(signed.order.orderNumber, stranger), null);
   assert.deepEqual(await listOrdersForShopper(stranger), []);
 });
+
+test("submitReview refuses an over-long email and text that can't be stored", async (t) => {
+  freshStore(t);
+  const { slug } = await purchasableProduct(0);
+  const review = { title: "Good", customerName: "Shopper", rating: 5, body: "Two lines.\nBoth fine." };
+  for (const bad of [{ title: "A\u0000" }, { customerName: "A\udc00" }, { body: "A\u0000B" }, { customerEmail: "a\u0000@example.com" }]) {
+    await assert.rejects(submitReview(slug, { ...review, ...bad }), { code: "validation_error", message: /characters that can't be used/ });
+  }
+  await assert.rejects(submitReview(slug, { ...review, customerEmail: "a".repeat(250) + "@example.com" }), { code: "validation_error" });
+  const body = "O\u0092Brien\u000B\u000C\u0002 liked it.";
+  assert.equal((await submitReview(slug, { ...review, body })).body, body);
+});

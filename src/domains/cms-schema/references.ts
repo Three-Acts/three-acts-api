@@ -2,7 +2,7 @@ import { CmsError } from "./errors.js";
 import { collectionRegistry } from "./registry.js";
 import type { CmsCollection, CmsRecord, CmsRecordValue, PrimitiveField } from "./types.js";
 import type { CmsField } from "./types.js";
-import { parseMultipleValue, parseObjectValue } from "./structured.js";
+import { parseMultipleValue, parseObjectValue, readable } from "./structured.js";
 
 /** A field in some collection that stores another collection's `valueField` (see `PrimitiveField.reference`). */
 export type ReferencingField = { collection: CmsCollection; field: PrimitiveField; valueField: string };
@@ -67,22 +67,32 @@ export function typedReferenceDetails(collection: CmsCollection, records: readon
         const key = path + field.key;
         const name = label + field.label;
         const raw = values[field.key];
-        const items = field.cardinality === "multiple" ? parseMultipleValue(raw) : [raw];
-        for (const item of items) {
-          if (field.type === "object") {
-            const object = parseObjectValue(item);
-            if (object) visit(field.fields, object.values, live, key + ".", name + " › ");
-          } else if (typeof item === "string" && ids.has(item)) {
-            const index = JSON.stringify([record.id, key, item]);
-            const use = uses.get(index) ?? {
-              collectionId: collection.id, collectionLabel: collection.label, id: record.id,
-              title: String((collection.titleField ? record.values[collection.titleField] : "") || "Untitled"),
-              field: key, fieldLabel: name, targetId: item, live: false, working: false
-            };
-            if (live) use.live = true;
-            else use.working = true;
-            uses.set(index, use);
+        const found = (id: string) => {
+          const index = JSON.stringify([record.id, key, id]);
+          const use = uses.get(index) ?? {
+            collectionId: collection.id, collectionLabel: collection.label, id: record.id,
+            title: String((collection.titleField ? record.values[collection.titleField] : "") || "Untitled"),
+            field: key, fieldLabel: name, targetId: id, live: false, working: false
+          };
+          if (live) use.live = true;
+          else use.working = true;
+          uses.set(index, use);
+        };
+        try {
+          for (const item of field.cardinality === "multiple" ? parseMultipleValue(raw) : [raw]) {
+            if (field.type === "object") {
+              const object = parseObjectValue(item);
+              if (object) visit(field.fields, object.values, live, key + ".", name + " › ");
+            } else if (typeof item === "string" && ids.has(item)) {
+              found(item);
+            } else if (typeof item === "string" && /^[[{]/.test(item)) {
+              throw new CmsError("validation", "Not a single reference.");
+            }
           }
+        } catch (error) {
+          if (!(error instanceof CmsError)) throw error;
+          // Stored before the field changed shape. An ID it mentions is still in use.
+          for (const id of ids) if (String(raw).includes(id)) found(id);
         }
       }
     }
@@ -147,17 +157,54 @@ export async function assertReferencesKept(
   }
 }
 
-/** Check nested typed reference IDs on writes; legacy slug metadata remains value based. */
-export async function validateReferences(fields: CmsField[], values: Record<string, CmsRecordValue>, exists: (collectionId: string, id: string) => Promise<boolean>): Promise<void> {
-  for (const field of fields) {
+/** One value that points at another record: a typed reference's ID, or a slug field's slug. */
+export type ReferenceChoice = {
+  field: CmsField; collectionId: string; value: unknown;
+  /** The target's field the value names. Typed references name the record's ID. */
+  valueField?: string;
+  /** Where the value sits, the same for every item of a list. */
+  path: string;
+};
+
+function referenceChoices(fields: CmsField[], values: Record<string, CmsRecordValue>, parent = ""): ReferenceChoice[] {
+  return fields.flatMap((field) => {
+    const path = parent + field.key;
+    const slug = !parent && "reference" in field ? field.reference : undefined;
+    if (slug) return values[field.key] ? [{ field, path, ...slug, value: values[field.key] }] : [];
     const items = field.cardinality === "multiple" ? parseMultipleValue(values[field.key]) : [values[field.key]];
-    for (const raw of items) {
+    return items.flatMap((raw): ReferenceChoice[] => {
       if (field.type === "object") {
         const item = parseObjectValue(raw);
-        if (item) await validateReferences(field.fields, item.values, exists);
-      } else if (field.type === "reference" && raw) {
-        if (typeof raw !== "string" || !(await exists(field.collectionId, raw))) throw new CmsError("validation", `${field.label}: referenced record is missing. Choose another item.`, { details: { field: field.key } });
+        return item ? referenceChoices(field.fields, item.values, path + ".") : [];
       }
+      return field.type === "reference" && raw ? [{ field, path, collectionId: field.collectionId, value: raw }] : [];
+    });
+  });
+}
+
+/**
+ * The references a publish or a save has to check. What the live copy already
+ * has in the same field keeps publishing, even if its target is gone or has been
+ * withdrawn: websites leave it out, and nothing else should wait for it. A live
+ * value stored before its field changed shape can't be read, and excuses nothing.
+ */
+export function newReferences(
+  fields: CmsField[], values: Record<string, CmsRecordValue>, liveValues?: Record<string, CmsRecordValue> | null
+): ReferenceChoice[] {
+  const key = ({ path, value }: ReferenceChoice) => JSON.stringify([path, value]);
+  const live = new Set(liveValues ? fields.flatMap((field) => readable(() => referenceChoices([field], liveValues))).map(key) : []);
+  return referenceChoices(fields, values).filter((choice) => !live.has(key(choice)));
+}
+
+/** Check nested typed reference IDs on writes; legacy slug metadata remains value based. */
+export async function validateReferences(
+  fields: CmsField[], values: Record<string, CmsRecordValue>, exists: (collectionId: string, id: string) => Promise<boolean>,
+  liveValues?: Record<string, CmsRecordValue> | null
+): Promise<void> {
+  for (const { field, collectionId, valueField, value } of newReferences(fields, values, liveValues)) {
+    if (valueField) continue;
+    if (typeof value !== "string" || !(await exists(collectionId, value))) {
+      throw new CmsError("validation", `${field.label}: referenced record is missing. Choose another item.`, { details: { field: field.key } });
     }
   }
 }

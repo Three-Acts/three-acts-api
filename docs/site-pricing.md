@@ -16,6 +16,12 @@ The API selects the delivery fee from the shipping country. The store cannot off
 
 Set `shipping.delivery` to `true` in the site policy for a delivery-only shop. Web asks for the recipient and offers a separate billing address. Send the recipient in `shipping`, then use `shipping.country` for discount validation and pricing. Delivery orders require a `billing` block with the same address fields without `method`, even when the addresses match. Both are shown on the authorised order and in Source. A blank account profile can be filled from billing only. For a digital shop, leave the flag off and omit `billing`. The existing `shipping` block then holds billing. A new purchase submitted in the wrong mode receives `409 fulfillment_changed`. Refresh the destination settings and ask the buyer to confirm the appropriate address before trying again. An exact replay keeps the original instructions.
 
+## Fixed-amount discounts and VAT
+
+A fixed-amount code comes off the subtotal **before VAT**. On a shop whose prices include VAT, the shopper saves the amount plus its VAT.
+
+For example, a shop with 15% VAT and VAT-inclusive prices sells an item for R575, which is R500 before VAT. A code with an amount of 100 leaves R400 before VAT, so the shopper pays R460. The order shows a discount of R100, and the price is R115 lower. To take R115 off what the shopper pays, enter 100. To take R100 off, enter 86.96. VAT is charged on domestic orders only, so on an international order the amount comes off as entered.
+
 ## Estimates and confirmation
 
 `GET /api/shop/quote` exposes only `defaultCountry` and `delivery`. The first estimate uses the shopper's selected country, their saved country, or the site's default, in that order. The default is `shipping.domesticCountry` (US on the unconfigured digital sample). Set `shipping.defaultCountry` to another uppercase two-letter code to override it, or to `null` to defer estimates until the shopper supplies a country. Web uses the same supported countries for Profile, Cart and Checkout. Adapt the sample list and FAQ together when changing a site's coverage. The list is a website choice. The API validates the two-letter format only.

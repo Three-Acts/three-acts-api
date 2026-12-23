@@ -81,7 +81,7 @@ A workspace's Members and Settings pages sit beside its sites, so no site can us
 
 A workspace's **key** is fixed when it's created: environment prefixes (`WORKSPACE_<KEY>_…`), R2 prefixes, local data directories, the `X-Workspace` header, shop sessions and the website's `PUBLIC_WORKSPACE` all use it. Its **address** (`/workspaces/<address>` in the CMS) starts equal to the key and admins can change it without touching any of those. A key or address in use, or the key of a deleted workspace, can't be taken again, and `default` is reserved.
 
-A logo uploads as soon as it's chosen, apart from **Save**: `POST /api/cms/agency/workspaces/<key>/logo` with `{ contentType, data }` (base64). It must be a square PNG or SVG at least 128 px wide and under 1 MB; SVGs with scripts, event handlers or `foreignObject` are refused (`logo_rejected`). Logos are stored outside any site, at `_agency/logos/<key>-<random>.<ext>` in R2 or local file storage; Supabase storage can't hold them yet (`logo_storage_unavailable`). Replaced logo files stay in storage. Mock mode keeps the logo in the tab.
+A logo uploads as soon as it's chosen, apart from **Save**: `POST /api/cms/agency/workspaces/<key>/logo` with `{ contentType, data }` (base64). It must be a square PNG or SVG at least 128 px wide and under 1 MB; SVGs with scripts, event handlers, `foreignObject` or DTD entity and attribute declarations are refused (`logo_rejected`). Logos are stored outside any site, at `_agency/logos/<key>-<random>.<ext>` in R2 or local file storage; Supabase storage can't hold them yet (`logo_storage_unavailable`). Replaced logo files stay in storage. Mock mode keeps the logo in the tab.
 
 Deleting a workspace removes it from the CMS and from everyone's access. Its websites stop receiving content, form submissions and orders through this API. Their databases, media and deployments stay with the hosting provider.
 
@@ -99,7 +99,7 @@ Set `EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, `EMAIL_FROM` (an address on a dom
 
 A site can send its own emails, such as form replies and account links, from its own address. See [site settings](../site-settings.md#email). Invitations and editor emails always use the agency sender.
 
-Existing editors can choose **Forgot password?** from sign-in or their invitation. The agency uses the same email settings to send a single-use link to `<CMS_ORIGIN>/editor-password` with a fragment token that expires in an hour. Keep the original tab open. After resetting, sign in there or enter the new password to accept a still-valid invitation. Resetting ends earlier editor sessions and grants no access by itself. If delivery is unavailable, ask the agency administrator to check mail configuration. Credentials managed through `CMS_EDITORS` without the agency store require administrator assistance.
+Existing editors can choose **Forgot password?** from sign-in or their invitation. The agency uses the same email settings to send a single-use link to `<CMS_ORIGIN>/editor-password` with a fragment token that expires in an hour. Keep the original tab open. After resetting, sign in there or enter the new password to accept a still-valid invitation. Resetting ends earlier editor sessions and grants no access by itself. It does not cancel [scheduled publications](scheduled-publishing.md), so after a suspected break-in, review the pending ones. If delivery is unavailable, ask the agency administrator to check mail configuration. Credentials managed through `CMS_EDITORS` without the agency store require administrator assistance.
 
 ### Mock mode
 

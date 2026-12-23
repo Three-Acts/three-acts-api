@@ -280,7 +280,7 @@ export const collectionRegistry: CmsCollection[] = [
       { key: "title", label: "Title", type: "text", required: true },
       { key: "product", label: "Product", type: "text", required: true, reference: { collectionId: "products", valueField: "slug" }, helpText: "The product this review is about." },
       { key: "customerName", label: "Customer name", type: "text", required: true, helpText: "Display name, e.g. Nadia J." },
-      { key: "customerEmail", label: "Customer email", type: "text", helpText: "Matches customers.email when the reviewer has an order. Not shown on the site." },
+      { key: "customerEmail", label: "Customer email", type: "text", helpText: "The address the reviewer ordered with, if they have an order. Not shown on the site." },
       { key: "rating", label: "Rating", type: "select", required: true, options: ratingOptions },
       { key: "body", label: "Review", type: "textarea" },
       { key: "verifiedPurchase", label: "Verified purchase", type: "boolean" },
@@ -318,7 +318,7 @@ export const collectionRegistry: CmsCollection[] = [
     description: "Storefront orders with fulfilment and payment status, totals and shipping destination.",
     fields: [
       { key: "orderNumber", label: "Order number", type: "text", required: true, unique: true, readOnly: true, helpText: "e.g. TA-10421." },
-      { key: "customerEmail", label: "Customer email", type: "text", required: true, readOnly: true, helpText: "Matches customers.email." },
+      { key: "customerEmail", label: "Customer email", type: "text", required: true, readOnly: true, helpText: "The address the order was placed with." },
       { key: "shopCustomerId", label: "Verified customer ID", type: "readonly", storageType: "uuid" },
       { key: "shopOwnershipRequired", label: "Requires verified customer", type: "boolean", readOnly: true },
       { key: "paymentAttemptId", label: "Verified payment attempt", type: "readonly", storageType: "uuid" },
@@ -371,15 +371,15 @@ export const collectionRegistry: CmsCollection[] = [
         type: "textarea",
         format: "json",
         readOnly: true,
-        helpText: "JSON array of line items written by checkout."
+        helpText: "What was ordered, as recorded at checkout."
       },
       { key: "subtotal", label: "Subtotal", type: "number", required: true, readOnly: true },
       { key: "discountTotal", label: "Discount", type: "number", readOnly: true },
-      { key: "discountCode", label: "Discount code", type: "text", readOnly: true, helpText: "Matches discount-codes.code when one was applied." },
+      { key: "discountCode", label: "Discount code", type: "text", readOnly: true, helpText: "The code used at checkout, if there was one." },
       { key: "taxTotal", label: "Tax", type: "number", readOnly: true },
       { key: "shippingTotal", label: "Shipping", type: "number", readOnly: true },
-      { key: "total", label: "Total", type: "number", required: true, readOnly: true, helpText: "subtotal − discount + tax + shipping." },
-      { key: "refundedTotal", label: "Amount refunded", type: "number", readOnly: true, helpText: "Verified refunds in the order currency." },
+      { key: "total", label: "Total", type: "number", required: true, readOnly: true, helpText: "Subtotal, less the discount, plus tax and shipping." },
+      { key: "refundedTotal", label: "Amount refunded", type: "number", readOnly: true, helpText: "Refunds the payment provider has confirmed." },
       { key: "testPayment", label: "Test payment", type: "boolean", readOnly: true, helpText: "Paid in the provider’s test mode. No money was taken, and sales totals leave it out." },
       { key: "currency", label: "Currency", type: "select", required: true, readOnly: true, options: currencyOptions },
       { key: "placedAt", label: "Placed at", type: "datetime", required: true, readOnly: true },
@@ -477,7 +477,7 @@ export const collectionRegistry: CmsCollection[] = [
           { label: "Free shipping", value: "free_shipping" }
         ]
       },
-      { key: "amount", label: "Amount", type: "number", helpText: "Percent off for percentage codes, currency amount for fixed codes, 0 for free shipping." },
+      { key: "amount", label: "Amount", type: "number", helpText: "Percent off for percentage codes, 0 for free shipping. A fixed amount comes off the subtotal before VAT." },
       { key: "minimumSubtotal", label: "Minimum subtotal", type: "number", helpText: "Cart subtotal required before the code applies. 0 for none." },
       { key: "usageLimit", label: "Usage limit", type: "number", helpText: "Total redemptions allowed. 0 for unlimited." },
       { key: "timesUsed", label: "Times used", type: "number" },

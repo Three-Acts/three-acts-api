@@ -1,4 +1,5 @@
 import { getAuthSecret } from "../../services/auth/config.js";
+import { siteCollectionRegistry } from "../../services/cms/site-registry.js";
 import { checkEditorLimits } from "../../services/request-limit.js";
 import { siteFeatures } from "../../services/features.js";
 import { publicPaymentOptions } from "../../services/finance/checkout.js";
@@ -21,6 +22,7 @@ async function checkDatabase() {
 export default withApi(["GET"], async (_request, response) => {
   try {
     getAuthSecret();
+    siteCollectionRegistry();
     const features = siteFeatures();
     if (features.includes("commerce")) {
       sitePricing();

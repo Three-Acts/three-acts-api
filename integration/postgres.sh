@@ -269,6 +269,7 @@ printf 'Verified article publication times across drafts and full and selected p
 db fixture_courses --file=integration/atomic-publish.sql
 db fixture_courses --file=src/services/finance/recovery.test.sql
 printf 'Verified payment recovery leases and retry isolation.\n'
+source integration/finance-races.sh
 db fixture_courses --file=integration/platform-safeguards.sql
 db fixture_courses --file=integration/scheduled-publish.sql
 printf 'Verified scheduling access, reservations, cancellation, atomic claims and timeouts.\n'

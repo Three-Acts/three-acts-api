@@ -7,7 +7,11 @@ export const page = { limit: z.int().min(1).max(100).optional(), offset: z.int()
 export const confirm = { confirm: z.literal(true).describe("Only after the user authorizes this specific action.") };
 export const modified = z.string().min(1).max(64).describe("Exact modifiedAt from the latest read. Refresh after a conflict.");
 export const key = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,95}$/).refine(k => !Object.hasOwn(Object.prototype, k) && k !== "prototype");
-export const values = z.record(key, z.unknown()).refine(v => Object.keys(v).length > 0, "Supply field values.");
+/** Ends every preview of a long value. A write that carries it is refused. */
+export const shortened = "[shortened by Source";
+export const values = z.record(key, z.unknown()).refine(v => Object.keys(v).length > 0, "Supply field values.")
+  .refine(v => !JSON.stringify(v).includes(shortened),
+    "A value is a shortened preview, not the stored text. Read the record with get_item and send the full value.");
 export const cms = "/api/cms";
 
 export class SourceError extends Error {
@@ -34,7 +38,8 @@ export function registerTools(server, { token, origin: base, transport }) {
       if (value !== undefined) url.searchParams.set(name, String(value));
     }
     const res = await transport(url, {
-      method, redirect: "error", signal: AbortSignal.timeout(method === "POST" && /\/(sites|provision)$/.test(path) ? 90000 : 30000),
+      method, redirect: "error", // Image imports fetch every file and update imports save row by row.
+      signal: AbortSignal.timeout(body?.downloadImages || body?.match ? 150000 : method === "POST" && /\/(sites|provision)$/.test(path) ? 90000 : 30000),
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json",
         ...(scope && { "X-Workspace": scope.workspace, "X-Site": scope.site }) },
       body: body === undefined ? undefined : JSON.stringify(body)

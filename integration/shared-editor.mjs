@@ -253,7 +253,7 @@ try {
   const schema = await asAdmin("read_site_schema");
   assert.equal(schema.version, 0);
   const extra = { id: "custom-empty", label: "Empty", fields: [{ key: "note", label: "Note", type: "text" }] };
-  await asAdmin("update_site_schema", { expectedVersion: 0, collections: [...schema.collections, extra] });
+  await asAdmin("update_site_schema", { confirm: true, expectedVersion: 0, collections: [...schema.collections, extra] });
   await asAdmin("delete_field", { ...blocked, fieldKey: "note", collectionId: extra.id }, 409);
   const removed = await asAdmin("delete_field", { ...blocked, fieldKey: "note", collectionId: extra.id, expectedVersion: 1 });
   assert.deepEqual(removed.collections[1].fields, []);
@@ -261,7 +261,7 @@ try {
   assert.deepEqual(final.collections, schema.collections);
   assert.equal(final.version, 3);
   const referencing = { ...extra, fields: [{ key: "show", label: "Show", type: "reference", collectionId: collection }] };
-  await asAdmin("update_site_schema", { expectedVersion: 3, collections: [...schema.collections, referencing] });
+  await asAdmin("update_site_schema", { confirm: true, expectedVersion: 3, collections: [...schema.collections, referencing] });
   await asAdmin("delete_collection", { ...blocked, expectedVersion: 4 }, 409);
   await asAdmin("delete_field", { ...blocked, fieldKey: "title", expectedVersion: 4 }, 404);
   await asAdmin("delete_item", { ...selection, expectedModifiedAt: restored.modifiedAt, confirm: true });
@@ -344,7 +344,7 @@ try {
     for (const asClient of [call(local), call(hosted)]) {
       assert.ok((await asClient("list_items", { collectionId: collection })).records);
       await asClient("read_site_schema", {}, 403);
-      await asClient("update_site_schema", { expectedVersion: definitions.version, collections: [] }, 403);
+      await asClient("update_site_schema", { confirm: true, expectedVersion: definitions.version, collections: [] }, 403);
       await asClient("delete_collection", { collectionId: extra.id, expectedVersion: definitions.version, confirm: true }, 403);
       await asClient("delete_field", { collectionId: extra.id, fieldKey: "show", expectedVersion: definitions.version, confirm: true }, 403);
     }
@@ -358,7 +358,7 @@ try {
     { key: "tour", label: "Tour", type: "video" }, { key: "booking", label: "Booking", type: "link", required: true },
     { key: "size", label: "Size", type: "select", options: [{ value: "small", label: "Small" }, { value: "large", label: "Large" }] }
   ] };
-  await asAdmin("update_site_schema", { expectedVersion: definitions.version, collections: [...definitions.collections, rooms] });
+  await asAdmin("update_site_schema", { confirm: true, expectedVersion: definitions.version, collections: [...definitions.collections, rooms] });
   const values = { title: "Garden", slug: "garden", booking: "/book", size: "large" };
   for (const bad of [{ booking: "javascript:alert(1)" }, { booking: " JaVaScRiPt:alert(1)" }, { booking: "data:text/html,x" }, { size: "huge" }]) {
     await asEditor("create_item", { collectionId: rooms.id, values: { ...values, ...bad } }, 400);
@@ -424,7 +424,7 @@ try {
   const people = "custom-people";
   const past = { id: "custom-past", label: "Past", fields: [] };
   const define = (expectedVersion, fields, others = [], failure) =>
-    harbour("update_site_schema", { expectedVersion, collections: [{ id: people, label: "People", fields }, ...others] }, failure);
+    harbour("update_site_schema", { confirm: true, expectedVersion, collections: [{ id: people, label: "People", fields }, ...others] }, failure);
   const add = (collectionId, fields) => harbour("create_item", { collectionId, values: fields });
   const item = (recordId, collectionId = people) => harbour("get_item", { collectionId, recordId });
   const change = async (id, fields) => harbour("update_item", { collectionId: people, recordId: id, expectedModifiedAt: (await item(id)).modifiedAt, values: fields });

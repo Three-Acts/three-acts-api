@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
-  CmsError, hasPublishWorkflow, validateReferences, type CmsCollection, type CmsRecord
+  CmsError, hasPublishWorkflow, newReferences, type CmsCollection, type CmsRecord
 } from "../../domains/cms-schema/index.js";
 import { buildRecord } from "../cms/build-record.js";
 import type { MemoryDataStore } from "../cms/memory-store.js";
@@ -14,12 +14,8 @@ export type LocalSnapshot = { collections: Record<string, CmsRecord[]>; redirect
 /** Only versions visible to this release can satisfy references. A later queued draft cannot. */
 export async function validateLocalReferences(snapshot: LocalSnapshot, selection: Selection) {
   for (const { collection, record, title } of selection) {
-    await validateReferences(collection.fields, record.values, async (target, id) =>
-      Boolean(snapshot.collections[target]?.some((row) => row.id === id)));
-    for (const field of collection.fields) {
-      if (!("reference" in field) || !field.reference || !record.values[field.key]) continue;
-      const { collectionId, valueField } = field.reference;
-      if (!snapshot.collections[collectionId]?.some((row) => row.values[valueField] === record.values[field.key])) {
+    for (const { field, collectionId, valueField, value } of newReferences(collection.fields, record.values, record.liveValues)) {
+      if (!snapshot.collections[collectionId]?.some((row) => (valueField ? row.values[valueField] : row.id) === value)) {
         throw new CmsError("validation", `Check ${field.label} on “${title}”. Publish its reference or include it in this release.`);
       }
     }

@@ -65,9 +65,13 @@ function resolveSortColumn(collection: CmsCollection, key: string): string {
   }
 }
 
-/** Escapes ILIKE's own wildcard and the `.or()` filter separator so user input is matched literally. */
-function escapeSearchTerm(term: string): string {
-  return term.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/,/g, "\\,");
+/**
+ * A "contains" pattern for one `.or()` filter. ILIKE's wildcards are escaped so
+ * the text matches literally, then the whole value is quoted so its commas,
+ * brackets and quotes can't end it.
+ */
+function containsPattern(term: string): string {
+  return postgrestQuoted(`%${term.replace(/[\\%_]/g, (character) => `\\${character}`)}%`);
 }
 
 function toRecordValue(field: CmsField, raw: unknown): CmsRecordValue {
@@ -223,8 +227,8 @@ export class SupabaseDataStore implements CmsDataStore {
       if (options.search) {
         const fields = collection.fields.filter((field) => SEARCHABLE_FIELD_TYPES.has(field.type));
         if (fields.length > 0) {
-          const term = escapeSearchTerm(options.search);
-          query = query.or(fields.map((field) => `${live ? `${sys.liveValues}->>${field.key}` : columnForField(collection, field)}.ilike.%${term}%`).join(","));
+          const pattern = containsPattern(options.search);
+          query = query.or(fields.map((field) => `${live ? `${sys.liveValues}->>${field.key}` : columnForField(collection, field)}.ilike.${pattern}`).join(","));
         }
       }
       // Draft saves and inventory updates must not move a live record
@@ -299,6 +303,8 @@ export class SupabaseDataStore implements CmsDataStore {
     const sys = systemColumnsFor(collection);
     const { data, error } = await client.from(collection.tableName).select<string, Record<string, unknown>>(recordColumns(collection)).eq(sys.id, recordId).maybeSingle();
     if (error) {
+      // Not a UUID, so no record can have it.
+      if (error.code === "22P02") return null;
       throw error;
     }
     return data ? mapRowToRecord(collection, data as Record<string, unknown>) : null;
@@ -395,9 +401,18 @@ export class SupabaseDataStore implements CmsDataStore {
     const patchedLive = options?.liveValuesPatch && storedLive ? { ...storedLive, ...options.liveValuesPatch } : storedLive;
     const { publishStatus: status, liveValues } = resolveSavedStatus(collection, { publishStatus: stored.publishStatus, liveValues: patchedLive }, record.publishStatus, record.values);
 
+    const row = mapRecordToRow(collection, record.values, stored.values);
+    // A paid order's database guard refuses a rewrite of any other column, and
+    // reading turns NULL into "", 0 or false. Only write what really changed.
+    if (collection.id === "orders") {
+      for (const field of collection.fields) {
+        if (record.values[field.key] === stored.values[field.key]) delete row[columnForField(collection, field)];
+      }
+    }
+
     const payload: Record<string, unknown> = {
       ...await this.checkedRoutes(collection, [{ ...record, publishStatus: status }]),
-      ...mapRecordToRow(collection, record.values, stored.values),
+      ...row,
       [sys.publishStatus]: status,
       [sys.modifiedAt]: new Date().toISOString(),
       // A normal article edit (including reverting to the live copy) must
@@ -424,6 +439,11 @@ export class SupabaseDataStore implements CmsDataStore {
     if (expectedModifiedAt !== undefined) deletion = deletion.eq(sys.modifiedAt, expectedModifiedAt);
     const { data, error } = await deletion.select(sys.id);
     if (error?.code === "PT409") throw new CmsError("conflict", error.message);
+    if (error?.code === "22P02") {
+      if (!(await this.getRecord(collection, recordId))) return false;
+      // The database's own reference check can't read a live copy from before its field became a list.
+      throw new CmsError("conflict", "An item that can link here was published before its link field became a list. Choose the links in that field again and publish those items, then delete this one.");
+    }
     if (error) throw error;
     if (expectedModifiedAt !== undefined && !data?.length && await this.getRecord(collection, recordId)) {
       throw new CmsError("conflict", "This record changed while it was being checked. Reload and try again.");

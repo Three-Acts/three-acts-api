@@ -67,7 +67,7 @@ export function directory({ request, read, create, change }) {
 
   read("read_site_schema", "Read the schema version and custom collection definitions. Agency administrators only.", site, a => agency(website(a) + "/schema"));
   change("update_site_schema", "Send the full custom collection list after read_site_schema. Title and slug are automatic. Agency administrators only. Add collections, fields or select options, edit labels and helpText, or change required. A field can only become required, or be added as required, when no saved item has it empty. Plain textarea becomes text only without saved paragraphs, and text can always become textarea. No other type changes. A select field needs options with permanent values. Existing options cannot be removed. References must stay in this schema.",
-    { ...site, ...version, collections },
+    { ...site, ...version, collections, ...confirm },
     a => agency(website(a) + "/schema", "PATCH", { expectedVersion: a.expectedVersion, collections: a.collections }));
   const removal = { ...site, ...version, collectionId, ...confirm };
   const remove = kind => ({ workspace, site, ...body }) =>
@@ -83,7 +83,7 @@ export function directory({ request, read, create, change }) {
   create("invite_workspace_member", "Invite a member to the entire workspace. Use invite_editor for limited access. May send email.",
     { ...workspace, email, role, ...confirm }, a => delivery(agency(ws(a) + "/invitations", "POST", { email: a.email, role: a.role })));
   change("restrict_editor", "Replace a workspace editor’s allowed projects and websites. Two empty lists revoke all site access.",
-    { ...member, ...access }, a => agency(person(a) + "/access", "PATCH", { access: { projects: a.projects, sites: a.sites } }));
+    { ...member, ...access, ...confirm }, a => agency(person(a) + "/access", "PATCH", { access: { projects: a.projects, sites: a.sites } }));
   change("grant_workspace_access", "Grant an editor access to every current and future site in this workspace.",
     { ...member, ...confirm }, a => agency(person(a) + "/access", "PATCH", { access: null }));
   change("set_member_role", "Change workspace role. Admin grants access across the workspace.",

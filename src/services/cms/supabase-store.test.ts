@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createClient } from "@supabase/supabase-js";
 import { collectionRegistry, type CmsRecord } from "../../domains/cms-schema/index.js";
 import { SupabaseDataStore } from "./supabase-store.js";
+import { translateShopRequest } from "../shop/shared-shop.js";
 import { fullSchemaSql, snapshotSupportSql } from "../../../scripts/schema/sql.js";
 import { diffSnapshots, snapshotOf } from "../../../scripts/schema/diff.js";
 
@@ -225,4 +226,45 @@ test("Supabase no-limit queries read beyond server response caps with stable pag
   const liveRecords = await store.listLiveRecords(collection, {});
   assert.equal(liveRecords.records.length, 1003);
   assert.equal(liveRecords.records.at(-1)?.values.title, "Live 1002");
+});
+
+test("search text reaches PostgREST as one quoted value per field, and shared shops read it the same way", async () => {
+  const { store, requests } = fixture();
+  const search = 'Tea (50%), "a_b" \\ .x:y';
+  await store.listRecords(collection, { search, limit: 1 });
+  const url = requests[0].url;
+  const filter = url.searchParams.get("or")!;
+  assert.match(filter, /^\(.*\)$/s);
+
+  // PostgREST's grammar: a quoted value ends at an unescaped quote, then a comma or the end.
+  const items = [...filter.slice(1, -1).matchAll(/([^,()."]+)\.ilike\."((?:\\.|[^"\\])*)"(?:,|$)/gs)];
+  assert.equal(items.map(([text]) => text).join(""), filter.slice(1, -1), "nothing falls outside the quoted values");
+  assert.ok(items.length > 1);
+  const pattern = '%Tea (50\\%), "a\\_b" \\\\ .x:y%';
+  for (const [, , quoted] of items) assert.equal(quoted.replace(/\\(.)/gs, "$1"), pattern);
+
+  const call = translateShopRequest("GET", url, new Headers(), undefined);
+  const where = call.input.where as Array<{ or: Array<{ value: string }> }>;
+  assert.deepEqual(where[0].or.map(({ value }) => value), items.map(() => pattern));
+});
+
+test("an ID that no record can have reads as not found, not as a server error", async () => {
+  const store = (code: string) => new SupabaseDataStore(() => createClient("https://cms-provider.invalid", "local-test-key", {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: async () => new Response(JSON.stringify({ code, message: "refused", details: null, hint: null }), { status: 400, headers: { "content-type": "application/json" } }) }
+  }));
+  assert.equal(await store("22P02").getRecord(collection, "Alpha"), null);
+  assert.equal(await store("22P02").deleteRecord(collection, "Alpha"), false);
+  await assert.rejects(store("42P01").getRecord(collection, "Alpha"), { code: "42P01" });
+  await assert.rejects(store("42P01").deleteRecord(collection, "Alpha"), { code: "42P01" });
+});
+
+test("a delete the database can't check says what to publish first", async () => {
+  const store = new SupabaseDataStore(() => createClient("https://cms-provider.invalid", "local-test-key", {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: async (_, init) => init?.method === "DELETE"
+      ? new Response(JSON.stringify({ code: "22P02", message: "invalid input syntax for type json", details: null, hint: null }), { status: 400, headers: { "content-type": "application/json" } })
+      : new Response(JSON.stringify({ id: "a", publish_status: "draft", created_at: timestamp, updated_at: timestamp }), { headers: { "content-type": "application/json" } }) }
+  }));
+  await assert.rejects(store.deleteRecord(collection, "a"), { code: "conflict", message: /publish those items, then delete this one/ });
 });

@@ -1,9 +1,8 @@
 import { timingSafeEqual } from "node:crypto";
 import type { AuthUser } from "../../domains/auth/index.js";
-import { canOpenSite } from "../../domains/agency/index.js";
+import { canOpenSite, canSignIn, findPerson } from "../../domains/agency/index.js";
 import type { PublicationSchedule, ReviewedRecord, ScheduledItem, SchedulePublication } from "../../domains/cms-schema/index.js";
 import { getCmsEditors } from "../auth/config.js";
-import { cmsPerson } from "../auth/sessions.js";
 import { getDataStore } from "../cms/resolve-store.js";
 import { validatedQueue } from "../cms/service.js";
 import { ApiError } from "../http.js";
@@ -60,8 +59,10 @@ export function canSchedule(actor: Actor) {
   if (agencyEnabled()) {
     const doc = currentAgency();
     const entry = doc?.workspaces.find(({ key }) => key === workspace.key);
-    return Boolean(doc && entry && cmsPerson(doc, { ...actor, scope: "cms", name: "" }) &&
-      canOpenSite(doc, actor.id, entry, currentSite()?.slug ?? ""));
+    // A stored actor has no session to compare. A request's session was checked
+    // before it got here; the worker needs the person and their access today.
+    return Boolean(doc && entry && findPerson(doc, actor.id)?.email === actor.email.trim().toLowerCase() &&
+      canSignIn(doc, actor.id) && canOpenSite(doc, actor.id, entry, currentSite()?.slug ?? ""));
   }
   const email = actor.email.trim().toLowerCase();
   return actor.id === "cms:" + email && getCmsEditors().some(editor => editor.email === email) &&

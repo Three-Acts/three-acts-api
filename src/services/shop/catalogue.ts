@@ -10,6 +10,7 @@ import {
   type SubmitReviewRequest
 } from "../../domains/ecommerce/index.js";
 import { ApiError } from "../http.js";
+import { typedTextProblem } from "../typed-text.js";
 import { listOrdersForShopper } from "./orders.js";
 import { createSystemRecord, findRecords, listPublishedRecords } from "../cms/service.js";
 
@@ -82,8 +83,11 @@ export function validateSubmitReview(body: unknown): SubmitReviewRequest {
   };
   if (isNonBlankString(input.customerEmail)) {
     const email = input.customerEmail.trim();
-    if (!isValidEmail(email)) reviewFail("customerEmail must be a valid email address.");
+    if (!isValidEmail(email) || email.length > 254) reviewFail("customerEmail must be a valid email address.");
     review.customerEmail = email;
+  }
+  if ([review.title, review.customerName, review.body, review.customerEmail ?? ""].some((text) => typedTextProblem(text))) {
+    reviewFail("Your review has characters that can't be used. Type them again.");
   }
   return review;
 }
@@ -164,6 +168,10 @@ export async function findDiscount(code: string): Promise<DiscountLookup> {
 
   if (record.values.active !== true) {
     return { reason: "That discount code is no longer active." };
+  }
+  // The database's reservation refuses a type it doesn't know, so a quote must too.
+  if (!discountKinds.includes(record.values.discountType as DiscountKind)) {
+    return { reason: "That discount code is unavailable. Contact the store for help." };
   }
 
   const now = Date.now();

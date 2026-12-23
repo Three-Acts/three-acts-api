@@ -29,6 +29,7 @@ for _ in first second; do run_query -f schema/shared/008_dashboard.sql; done
 # Concurrent sessions. They add template steps, so they use a copy.
 run_query -c 'create database races template postgres'
 node integration/shared-races.mjs "$base" races
+run_query -c 'create database writers template postgres'
 run_query -f integration/shared-forms.sql
 run_query -f integration/shared-dashboard.sql
 run_query -f integration/shared-source.sql
@@ -59,5 +60,6 @@ done
 printf 'Passed comparison of %s objects and grants with a dedicated site\n' "$(grep -cE '^(relation|column|constraint|index|trigger|policy|rule|function|type|grant|comment) ' "$base/dedicated")"
 
 node --import tsx integration/shared-editor.mjs "$base"
+node --import tsx integration/shared-writers.mjs "$base" writers
 node --import tsx integration/shared-forms.mjs "$base"
 node --import tsx integration/shared-shops.mjs "$base"

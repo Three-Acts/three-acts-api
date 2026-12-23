@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { CmsError, parseImageGallery, type CmsRecord, type ImportUpdateResult } from "../../domains/cms-schema/index.js";
+import { CmsError, parseImageGallery, validateFieldValue, type CmsField, type CmsRecord, type ImportUpdateResult } from "../../domains/cms-schema/index.js";
 import { cloneSeedCollections } from "../../domains/cms-schema/seed/index.js";
 import importRoute from "../../routes/cms/collections/[collectionId]/import.js";
-import type { ApiResponse } from "../http.js";
+import { ApiError, type ApiResponse } from "../http.js";
 import { MemoryBlobStore, MemoryDataStore } from "./memory-store.js";
 import { setBlobStoreForTests, setDataStoreForTests } from "./resolve-store.js";
 import { Readable } from "node:stream";
 import { getDataStore } from "./resolve-store.js";
-import { findRecords, getRecord, importRecords, importUpdates, isPrivateAddress, isPrivateImageHost, saveRecord, setImageRequesterForTests, type ImageResponse } from "./service.js";
+import { validateLocalReferences } from "../publishing/local-snapshot.js";
+import { createRecord, findRecords, getRecord, importRecords, importUpdates, getCollectionOrThrow, isPrivateAddress, isPrivateImageHost, publishQueued, saveRecord, setImageRequesterForTests, setPublishStatus, type ImageResponse } from "./service.js";
 
 const ENV_KEYS = ["AUTH_SECRET", "CMS_AUTH_MODE"] as const;
 
@@ -181,9 +182,8 @@ test("a product import fetches linked images into Assets and points the product 
   assert.equal(assets.length, assetsBefore + 1);
   assert.equal(assets.find((asset) => asset.values.file === image.src)?.values.assetName, "mug front.jpg");
 
-  // Without the option a link is left alone.
-  const [plain] = await importRecords("products", [{ title: "Cup", sku: "IMP-CUP-1", images: "https://cdn.example/cup.jpg" }]);
-  assert.deepEqual(parseImageGallery(plain.values.images), []);
+  // Without the option a gallery can't take a bare link. It is refused, not emptied.
+  await assert.rejects(importRecords("products", [{ title: "Cup", sku: "IMP-CUP-1", images: "https://cdn.example/cup.jpg" }]), isValidation(/^Import row 1: Images has an image that can’t be read/));
 });
 
 test("an image that can't be used refuses the import, names the row and adds nothing to Assets", async (t) => {
@@ -264,4 +264,202 @@ test("private hosts and addresses are recognised", () => {
   for (const address of ["93.184.216.34", "2606:4700:4700::1111", "172.32.0.1"]) {
     assert.equal(isPrivateAddress(address), false, address);
   }
+});
+
+test("a canonical URL follows Source's rule, and a stored bad one blocks nothing else", async (t) => {
+  setup(t);
+  const [about, home] = await Promise.all(["/about", "/"].map(async (path) =>
+    (await findRecords("page-settings", (record) => record.values.pagePath === path))[0]));
+  const save = async (values: CmsRecord["values"]) => {
+    const current = await getRecord("page-settings", about.id);
+    return saveRecord("page-settings", about.id, { ...current, values: { ...current.values, ...values }, publishStatus: "draft" }, current.modifiedAt);
+  };
+  for (const bad of ["javascript:alert(1)", "about", "www.example.com/about", "data:text/html,x", "https://", "https://a b", " https://example.com/"]) {
+    await assert.rejects(save({ canonicalUrl: bad }), isValidation(/^Canonical URL needs a full address \(https:\/\/…\) or a path starting with “\/”\.$/), bad);
+  }
+  await assert.rejects(save({ canonicalUrl: "/a b" }), isValidation(/^Canonical URL can’t contain spaces\.$/));
+  await assert.rejects(importUpdates("page-settings", "pagePath", [{ pagePath: "/about", canonicalUrl: "about" }]), isValidation(/Canonical URL/));
+  for (const good of ["", "/about", "https://example.com/about", "HTTP://example.com"]) {
+    assert.equal((await save({ canonicalUrl: good })).values.canonicalUrl, good);
+  }
+
+  // Saved before the rule existed.
+  const collection = getCollectionOrThrow("page-settings");
+  const stored = await getRecord("page-settings", about.id);
+  await getDataStore().updateRecord(collection, { ...stored, values: { ...stored.values, canonicalUrl: "about" } });
+  assert.equal((await save({ metaTitle: "Edited" })).values.canonicalUrl, "about");
+  await setPublishStatus("page-settings", [about.id, home.id], "queued_to_publish");
+  await publishQueued("page-settings");
+  assert.equal((await getRecord("page-settings", about.id)).liveValues?.canonicalUrl, "about");
+  await assert.rejects(save({ canonicalUrl: "still-bad" }), isValidation(/Canonical URL/));
+});
+
+test("a partly applied update import says which rows were saved and which were not", async (t) => {
+  setup(t);
+  const store = getDataStore();
+  const pages = await findRecords("page-settings", () => true);
+  const [first, second, third] = ["/", "/about", "/contact"].map((path) => pages.find((page) => page.values.pagePath === path)!);
+  const update = store.updateRecord.bind(store);
+  store.updateRecord = async (collection, record, expected) => record.id === second.id ? "conflict" : update(collection, record, expected);
+  const rows = [first, second, third].map((page) => ({ pagePath: page.values.pagePath, metaTitle: `New title ${page.values.pagePath}` }));
+
+  await assert.rejects(importUpdates("page-settings", "pagePath", rows), (error: unknown) => {
+    assert.ok(error instanceof ApiError);
+    // Not "conflict": Source would replace the message with its own.
+    assert.deepEqual([error.status, error.code], [422, "partial_import"]);
+    assert.match(error.message, /^2 of 3 items were updated\. Not updated: row 2 \(.*changed.*\)\. Import the file again/);
+    assert.deepEqual(error.details, { saved: [{ row: 1, id: first.id }, { row: 3, id: third.id }], unsaved: [{ row: 2, id: second.id, message: "This record was changed elsewhere. Reload and try again." }] });
+    return true;
+  });
+  assert.equal((await getRecord("page-settings", third.id)).values.metaTitle, "New title /contact");
+
+  // An outage stops the import, and the row it struck may or may not be saved.
+  store.updateRecord = async (collection, record, expected) => {
+    if (record.id === second.id) throw new CmsError("unavailable", "The website database is unavailable.");
+    return update(collection, record, expected);
+  };
+  await assert.rejects(importUpdates("page-settings", "pagePath", rows), (error: unknown) => {
+    assert.ok(error instanceof ApiError);
+    assert.equal(error.code, "partial_import");
+    assert.match(error.message, /^1 of 3 items were updated\. Not updated: rows 2, 3\. Row 2 may have been saved/);
+    return true;
+  });
+});
+
+test("a redirect import saves the good rows and names every refused one", async (t) => {
+  setup(t);
+  const sources = async () => (await findRecords("redirect-rules", () => true)).map((record) => record.values.sourcePath);
+  const rows = [
+    { sourcePath: "old-one", targetUrl: "/new" }, { sourcePath: "index.php?p=12", targetUrl: "/new" }, { sourcePath: "old-two", targetUrl: "about" },
+    { sourcePath: "été", targetUrl: "/new" }, { sourcePath: "old-three", targetUrl: "//evil.example" },
+    // Already redirects, so it is skipped rather than refused.
+    { sourcePath: "documentation", targetUrl: "//evil.example" }
+  ];
+  await assert.rejects(importRecords("redirect-rules", rows, { onExisting: "skip" }), (error: unknown) => {
+    assert.ok(error instanceof ApiError);
+    assert.deepEqual([error.status, error.code], [422, "partial_import"]);
+    assert.match(error.message, /^2 rows were imported and 3 rows weren’t imported\. Rows 2, 4: Source path .* Row 5: Target URL /);
+    // Importing the whole file again would be refused for the rows already saved.
+    assert.match(error.message, /Correct those rows and import only them\.$/);
+    return true;
+  });
+  const saved = await sources();
+  assert.ok(saved.includes("old-one") && saved.includes("old-two") && !saved.includes("old-three"));
+  await assert.rejects(importRecords("redirect-rules", [{ sourcePath: "a?b", targetUrl: "/new" }]), isValidation(/^1 row wasn’t imported\. Row 1: /));
+});
+
+test("an image, gallery, video or file value that can't be read is refused, never emptied", async (t) => {
+  setup(t);
+  const [product] = await findRecords("products", () => true);
+  const save = (collection: string, record: CmsRecord, values: CmsRecord["values"]) =>
+    saveRecord(collection, record.id, { ...record, publishStatus: "draft", values: { ...record.values, ...values } });
+  const bad = (field: string) => (error: unknown) => error instanceof CmsError && error.code === "validation" &&
+    (error.details as { field: string }).field === field && /can’t be read/.test(error.message);
+
+  for (const images of [[{ url: "https://a.example/new.webp" }], '[{"src":"/a.webp"}', "a.webp|b.webp", "https://a.example/new.webp", 5, ["/a.webp", {}, { alt: "b" }]]) {
+    await assert.rejects(save("products", product, { images: images as string }), bad("images"), JSON.stringify(images));
+    await assert.rejects(importUpdates("products", "slug", [{ slug: product.values.slug, images: images as string }]), /can’t be read/);
+  }
+  const [article] = await findRecords("articles", () => true);
+  for (const coverImage of [{ url: "/a.webp" }, 7, true, '{"src":"/a.webp"', ["/a.webp", "/b.webp"]]) {
+    await assert.rejects(save("articles", article, { coverImage: coverImage as string }), bad("coverImage"), JSON.stringify(coverImage));
+  }
+  assert.deepEqual((await getRecord("products", product.id)).values.images, product.values.images);
+
+  // Emptying, and the forms that were read before, still work.
+  assert.equal((await save("articles", article, { coverImage: "" })).values.coverImage, "");
+  const two = await save("products", await getRecord("products", product.id), { images: ["/a.webp", { src: "/b.webp" }] as unknown as string });
+  assert.deepEqual(parseImageGallery(two.values.images).map(({ src }) => src), ["/a.webp", "/b.webp"]);
+  assert.equal((await save("products", two, { images: "[]" })).values.images, "[]");
+
+  // What is already stored stays as it is while other fields are saved.
+  const store = getDataStore();
+  const collection = getCollectionOrThrow("products");
+  const current = await getRecord("products", product.id);
+  await store.updateRecord(collection, { ...current, values: { ...current.values, images: "a.webp|b.webp" } });
+  const renamed = await save("products", await getRecord("products", product.id), { title: "Renamed" });
+  assert.deepEqual([renamed.values.title, renamed.values.images], ["Renamed", "a.webp|b.webp"]);
+});
+
+test("an unknown author or category can't be queued, while one that is already live can be published again", async (t) => {
+  setup(t);
+  const [article] = (await findRecords("articles", () => true)).filter((record) => record.liveValues);
+  const save = async (values: CmsRecord["values"], publishStatus: CmsRecord["publishStatus"] = "draft") => {
+    const current = await getRecord("articles", article.id);
+    return saveRecord("articles", article.id, { ...current, publishStatus, values: { ...current.values, ...values } });
+  };
+  for (const [field, label] of [["author", "Author"], ["category", "Category"]]) {
+    const before = String(article.values[field]);
+    await save({ [field]: "nobody-here" });
+    const refusal = new RegExp(`${label} “nobody-here” doesn’t exist`);
+    await assert.rejects(setPublishStatus("articles", [article.id], "queued_to_publish"), refusal);
+    await assert.rejects(save({}, "queued_to_publish"), refusal);
+    await save({ [field]: before });
+  }
+  // An item that is live with a value nothing has keeps publishing.
+  const store = getDataStore();
+  const collection = getCollectionOrThrow("articles");
+  const current = await getRecord("articles", article.id);
+  const orphaned = { ...current.values, author: "left-long-ago" };
+  await store.updateRecord(collection, { ...current, publishStatus: "published", values: orphaned }, undefined, { liveValuesPatch: { author: "left-long-ago" } });
+  await save({ title: "Edited" });
+  const [queued] = await setPublishStatus("articles", [article.id], "queued_to_publish");
+  assert.equal(queued.publishStatus, "queued_to_publish");
+  await publishQueued("articles");
+  const published = await getRecord("articles", article.id);
+  assert.deepEqual([published.publishStatus, published.liveValues?.title], ["published", "Edited"]);
+  // A scheduled publish and a selected one name exact versions, and pass too.
+  const again = await save({ title: "Edited again" });
+  await publishQueued(undefined, [{ collectionId: "articles", id: again.id, modifiedAt: again.modifiedAt }], "selected");
+  assert.equal((await getRecord("articles", article.id)).liveValues?.title, "Edited again");
+  // The local staging content build makes the same exception.
+  const record = await getRecord("articles", article.id);
+  await validateLocalReferences({ collections: {}, redirects: [] }, [{ collection, record: { ...record, values: { ...record.values, category: "" } }, title: "Edited" }]);
+});
+
+test("a category that is live under its old name can still be chosen", async (t) => {
+  setup(t);
+  const category = await createRecord("article-categories", { name: "Old name", slug: "old-name" });
+  await setPublishStatus("article-categories", [category.id], "queued_to_publish");
+  await publishQueued("article-categories");
+  const live = await getRecord("article-categories", category.id);
+  await saveRecord("article-categories", category.id, { ...live, publishStatus: "draft", values: { ...live.values, slug: "new-name" } });
+  const [article] = (await findRecords("articles", () => true)).filter((record) => record.liveValues);
+  await saveRecord("articles", article.id, { ...article, publishStatus: "draft", values: { ...article.values, category: "old-name" } });
+  await setPublishStatus("articles", [article.id], "queued_to_publish");
+  await publishQueued("articles");
+  assert.equal((await getRecord("articles", article.id)).liveValues?.category, "old-name");
+});
+
+test("a required image that can't be read is never published", async (t) => {
+  setup(t);
+  const [article] = (await findRecords("articles", () => true)).filter((record) => record.liveValues);
+  const collection = getCollectionOrThrow("articles");
+  await getDataStore().updateRecord(collection, { ...article, publishStatus: "draft", values: { ...article.values, coverImage: '{"url":"/a.webp"}' } });
+  await assert.rejects(setPublishStatus("articles", [article.id], "queued_to_publish"), /Cover image can’t be read/);
+  const stored = await getRecord("articles", article.id);
+  await assert.rejects(saveRecord("articles", article.id, { ...stored, publishStatus: "published" }), isValidation(/Cover image can’t be read/));
+});
+
+test("a list whose first item is empty doesn't empty a single image, video or file", () => {
+  for (const type of ["image", "video", "file"] as const) {
+    const field = { key: "media", label: "Media", type } as CmsField;
+    for (const raw of [["", "https://example.test/x.webp"], [null, { src: "https://example.test/x.webp" }]]) {
+      assert.throws(() => validateFieldValue(field, raw as unknown as string, false), /Media can’t be read/, type + JSON.stringify(raw));
+      assert.throws(() => validateFieldValue(field, JSON.stringify(raw), false), /Media can’t be read/, type);
+    }
+    assert.equal(validateFieldValue(field, ["", null] as unknown as string, false), "");
+  }
+});
+
+test("values that aren't an object are refused instead of creating or saving a blank record", async (t) => {
+  setup(t);
+  const count = async () => (await findRecords("articles", () => true)).length;
+  const before = await count();
+  const [article] = await findRecords("articles", () => true);
+  for (const values of ["abc", [1], null, 5]) {
+    await assert.rejects(createRecord("articles", values as unknown as CmsRecord["values"]), isValidation(/object of field values/), JSON.stringify(values));
+    await assert.rejects(saveRecord("articles", article.id, { ...article, values: values as unknown as CmsRecord["values"] }), isValidation(/object of field values/));
+  }
+  assert.equal(await count(), before);
 });

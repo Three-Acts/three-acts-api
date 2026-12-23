@@ -14,7 +14,7 @@ cp .env.example .env
 npm run dev
 ```
 
-The local API listens on port 5175 by default. The configuration example covers local development and Supabase, R2, publishing, and provider settings. [Workspace setup](docs/cms/client-workspaces.md) · [Schema migrations](schema/README.md)
+The local API listens on port 5175 by default. The configuration example covers local development and Supabase, R2, publishing, and provider settings. [Workspace setup](docs/cms/client-workspaces.md) · [Schema migrations](schema/README.md) · [Automatic database updates](docs/cms/database-updates.md)
 
 ```sh
 npm run typecheck

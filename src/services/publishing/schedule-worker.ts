@@ -1,4 +1,4 @@
-import type { PublishTarget, ReviewedRecord } from "../../domains/cms-schema/index.js";
+import { isCmsError, type PublishTarget, type ReviewedRecord } from "../../domains/cms-schema/index.js";
 import { recordSitePublish } from "../agency/service.js";
 import { collectDeletedFilesQuietly, publishQueued } from "../cms/service.js";
 import { ApiError, toApiError } from "../http.js";
@@ -25,6 +25,18 @@ type Outcome =
   | { status: "failed"; message: string }
   | { status: "deploying"; deployment: Build }
   | { status: "published" };
+
+/** What stopped a publication, so the owner knows what to fix. */
+function refusedItems(error: unknown): string | undefined {
+  if (!isCmsError(error) || error.code !== "validation") return;
+  const records = (error.details as { records?: { title: string; message: string }[] } | undefined)?.records;
+  // A check on the release as a whole names no records; its message does.
+  if (!records?.length) return `${error.message.replace(/\.$/, "")}. Fix this and schedule again.`;
+  const named = records.slice(0, 3).map(({ title, message }) => `${title}: ${message.replace(/\.$/, "")}`).join("; ");
+  const more = records.length > 3 ? `; and ${records.length - 3} more` : "";
+  const one = records.length === 1;
+  return `${records.length} ${one ? "item" : "items"} can't be published. ${named}${more}. Fix ${one ? "this" : "these"} and schedule again.`;
+}
 
 async function start(job: Job): Promise<Outcome> {
   if (!canSchedule(job.actor)) {
@@ -58,6 +70,8 @@ async function start(job: Job): Promise<Outcome> {
     if (promoted) {
       return { status: "failed", message: "Content updated. Check the deployment before rebuilding the site." };
     }
+    const refused = refusedItems(error);
+    if (refused) return { status: "failed", message: refused };
     const reason = toApiError(error);
     if (reason instanceof ApiError && reason.status < 500) {
       return { status: "failed", message: "The content or destination changed. Review the items and schedule again." };

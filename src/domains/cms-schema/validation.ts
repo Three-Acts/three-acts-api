@@ -8,10 +8,46 @@ import { parseImageGallery, parseImageValue, serializeImageGallery, serializeIma
 import { parseLinkValue, resolveLinkValue, serializeLinkValue, validateLinkValue } from "./links.js";
 import { parseSchemaMarkup } from "./schema-markup.js";
 import { validateFaqTranslations, validateLanguages } from "./languages.js";
-import { parseMultipleValue, parseObjectValue } from "./structured.js";
+import { parseMultipleValue, parseObjectValue, readable } from "./structured.js";
 
 function validationError(field: CmsField, message: string): CmsError {
   return new CmsError("validation", message, { details: { field: field.key } });
+}
+
+/** The longest slug a website can build: each page is a folder, and a folder name ends at 255 bytes. */
+const MAX_SLUG_BYTES = 255;
+const slugBytes = (slug: string) => new TextEncoder().encode(slug).length;
+
+/**
+ * A slug is one part of a page's address. Anything else publishes a page nobody
+ * can open, or stops the whole website from building. Checked when an item is
+ * about to go live, so drafts stay lenient.
+ */
+export function validateSlugSegment(collection: CmsCollection, values: CmsRecord["values"], liveValues?: CmsRecord["values"] | null): void {
+  const field = collection.fields.find((item) => item.key === "slug" && item.type === "slug");
+  const slug = field ? String(values.slug ?? "") : "";
+  if (!slug) return;
+  // "." and ".." name folders, a slash makes more of them, and a long name can't be one.
+  const breaksBuild = slug === "." || slug === ".." || /[^/]\/+[^/]/.test(slug) || slugBytes(slug) > MAX_SLUG_BYTES;
+  // An address that is already live and builds stays saveable until it changes.
+  if (!breaksBuild && liveValues?.slug === slug) return;
+  const problem = slugBytes(slug) > MAX_SLUG_BYTES ? `${field!.label} is too long for a web address. Make it shorter.`
+    : breaksBuild || /[/\\?#%\p{Cc}]/u.test(slug) ? `${field!.label} can’t be “.” or “..”, or contain / \\ ? # % or line breaks. Use letters, numbers and hyphens.`
+    : "";
+  if (problem) throw new CmsError("validation", problem, { details: { field: field!.key } });
+}
+
+/**
+ * Checks only what is being written: a longer value stored earlier, where nothing
+ * indexes it, must not stop the rest of its record from being saved.
+ */
+export function validateIndexedLength(collection: CmsCollection, values: CmsRecord["values"], previous?: CmsRecord["values"]): void {
+  for (const field of collection.fields) {
+    const value = values[field.key];
+    if (isUniqueField(field) && typeof value === "string" && value !== previous?.[field.key] && slugBytes(value) > MAX_INDEXED_BYTES) {
+      throw validationError(field, `${field.label} is too long. Make it shorter.`);
+    }
+  }
 }
 
 /** A zero count is a valid draft. Only an explicit preorder can sell without units. */
@@ -96,12 +132,129 @@ function requireSafeSource(field: CmsField, src: string | undefined) {
   }
 }
 
+/** Every image address a field's value holds. */
+function imageSources(field: CmsField, raw: CmsRecordValue): string[] {
+  if (field.cardinality === "multiple") return parseMultipleValue(raw).flatMap((item) => imageSources({ ...field, cardinality: "single" } as CmsField, item));
+  if (field.type === "object") {
+    const item = parseObjectValue(raw);
+    return item ? field.fields.flatMap((child) => imageSources(child, item.values[child.key])) : [];
+  }
+  if (field.type === "image-gallery") return parseImageGallery(raw).map(({ src }) => src);
+  const image = field.type === "image" ? parseImageValue(raw) : null;
+  return image ? [image.src] : [];
+}
+
+/**
+ * An image address must be a web address or a path that starts at its root.
+ * The website template shows only https addresses on its own media origin, so
+ * relative and data: addresses never appear there. Other websites built on the
+ * API can also serve their own root paths. Checked when an item is queued or published, never on a draft. An address
+ * the live item already uses stays allowed, so old content can't get stuck.
+ */
+export function requireLoadableImages(field: CmsField, value: CmsRecordValue, liveValue: CmsRecordValue) {
+  const live = new Set(readable(() => imageSources(field, liveValue)));
+  if (imageSources(field, value).some((src) => !live.has(src) && !/^(?:https?:\/\/[^/\s]|\/)/i.test(src))) {
+    throw validationError(field, `${field.label} needs an uploaded image or an address starting with https:// or /.`);
+  }
+}
+
+/**
+ * The same rule as Source's page settings. The website drops a page from its
+ * sitemap when its canonical address is anything else. A value already stored
+ * stays saveable until it changes.
+ */
+export function validateCanonicalUrl(collection: CmsCollection, values: CmsRecord["values"], existingValues?: CmsRecord["values"]) {
+  const field = collection.id === "page-settings" ? collection.fields.find((item) => item.key === "canonicalUrl") : undefined;
+  const url = field ? String(values.canonicalUrl ?? "") : "";
+  if (!field || !url || url === existingValues?.canonicalUrl) return;
+  if (url.startsWith("/")) {
+    if (/\s/.test(url)) throw validationError(field, `${field.label} can’t contain spaces.`);
+  } else if (!/^https?:\/\/[^\s]+$/i.test(url)) {
+    throw validationError(field, `${field.label} needs a full address (https://…) or a path starting with “/”.`);
+  }
+}
+
 export function defaultValueForField(field: CmsField): CmsRecordValue {
   if (field.cardinality === "multiple") return "[]";
   if (field.type === "boolean") return false;
   if (field.type === "number") return 0;
   if (field.type === "image-gallery") return "[]";
   return "";
+}
+
+/** Postgres refuses a NUL and half of an emoji pair, which would look like an outage. */
+const UNSTORABLE_TEXT = /\0|\p{Surrogate}/u;
+/** Unique values are indexed, and the database refuses an index entry over about 2,700 bytes. */
+const MAX_INDEXED_BYTES = 2000;
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+/** The calendar day written in a date, when it's in a form we can read: year, month and day. */
+function writtenDay(text: string): [number, number, number] | null {
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(text);
+  if (iso) return [Number(iso[1]), Number(iso[2]), Number(iso[3])];
+  const slashed = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\b/.exec(text);
+  if (slashed) return [Number(slashed[3]), Number(slashed[1]), Number(slashed[2])];
+  const year = /\b\d{4}\b/.exec(text)?.[0];
+  const named = /\b(\d{1,2})\s+([a-z]{3,})/i.exec(text);
+  const day = named ?? /\b([a-z]{3,})\.?\s+(\d{1,2})\b(?!:)/i.exec(text);
+  const month = day ? MONTHS.indexOf(day[named ? 2 : 1].slice(0, 3).toLowerCase()) : -1;
+  return year && month >= 0 ? [Number(year), month + 1, Number(day![named ? 1 : 2])] : null;
+}
+
+/**
+ * A date as ISO UTC, or null when it isn't a real one. `Date.parse` alone rolls
+ * 30 February into March and reads "1" as a day in 2001.
+ */
+function parseDateTime(text: string): string | null {
+  const parsed = Date.parse(text);
+  // Either a full year, or day, month and year written out.
+  if (Number.isNaN(parsed) || !/\d{4}|\d+\D+\d+\D+\d+/.test(text)) return null;
+  const day = writtenDay(text);
+  if (day && day[2] > new Date(Date.UTC(day[0], day[1], 0)).getUTCDate()) return null;
+  const iso = new Date(parsed).toISOString();
+  // Years outside 0001 to 9999 aren't stored by the database.
+  return /^(?!0000)\d{4}-/.test(iso) ? iso : null;
+}
+
+/** Nothing was given, so there is nothing to lose. */
+function isNoMedia(value: unknown): boolean {
+  if (value === null || value === undefined || (typeof value === "string" && !value.trim())) return true;
+  if (Array.isArray(value)) return value.every(isNoMedia);
+  return typeof value === "object" && Object.values(value as object).every((item) => item === null || item === "");
+}
+
+/**
+ * Whether an image, gallery, video or file value can't be read, or would lose
+ * items when read. The parsers answer both with less than was given.
+ */
+function isUnreadableMedia(type: "image" | "image-gallery" | "video" | "file", raw: unknown): boolean {
+  let value = raw;
+  if (typeof raw === "string") {
+    const text = raw.trim();
+    try {
+      value = JSON.parse(text);
+    } catch {
+      // A bare URL, except in a gallery or where JSON was evidently meant.
+      return text !== "" && (type === "image-gallery" || /^[[{]/.test(text));
+    }
+    // A JSON string holding a URL.
+    if (typeof value === "string") return false;
+  }
+  const items = (Array.isArray(value) ? value : [value]).filter((item) => !isNoMedia(item));
+  // A single value is read from the first place, so anything after an empty one is lost.
+  if (type !== "image-gallery" && (items.length > 1 || (items.length && Array.isArray(value) && isNoMedia(value[0])))) return true;
+  const parse = type === "video" ? parseVideoValue : type === "file" ? parseFileValue : parseImageValue;
+  return items.some((item) => Array.isArray(item) || (typeof item !== "string" && (typeof item !== "object" || !parse(item))));
+}
+
+/** What `read` finds in a list or group, or a refusal that names the field. */
+function named<T>(field: CmsField, read: () => T, message?: string): T {
+  try {
+    return read();
+  } catch (error) {
+    if (!isCmsError(error)) throw error;
+    throw validationError(field, message ?? `${field.label}: ${error.message}`);
+  }
 }
 
 /**
@@ -113,16 +266,26 @@ export function defaultValueForField(field: CmsField): CmsRecordValue {
  * empty record and fill it in, so emptiness is only rejected when
  * `enforceRequired` is set (saving as published / queued to publish).
  */
-export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforceRequired: boolean): CmsRecordValue {
+export function validateFieldValue(
+  field: CmsField, raw: CmsRecordValue, enforceRequired: boolean,
+  /** The value is the one already stored, so it mustn't stop the other fields being saved. */
+  unchanged = false
+): CmsRecordValue {
+  if (typeof raw === "string") {
+    if (UNSTORABLE_TEXT.test(raw)) throw validationError(field, `${field.label} contains characters that can’t be saved. Delete them or type the text again.`);
+  }
+  if (["text", "textarea", "slug", "asset", "select", "datetime"].includes(field.type) && field.cardinality !== "multiple" && raw !== null && typeof raw === "object") {
+    throw validationError(field, `${field.label} must be text.`);
+  }
   if (field.cardinality === "multiple") {
-    const items = parseMultipleValue(raw);
+    const items = named(field, () => parseMultipleValue(raw), `${field.label} must be a list, such as ["${field.type === "reference" ? "an item’s ID" : "one"}"].`);
     if (enforceRequired && ((field.required && !items.length) || (field.minItems !== undefined && items.length < field.minItems) || (field.maxItems !== undefined && items.length > field.maxItems))) throw validationError(field, `${field.label} has an invalid item count.`);
-    const ids = field.type === "object" ? items.map(item => parseObjectValue(item)?.id) : [];
+    const ids = field.type === "object" ? named(field, () => items.map(item => parseObjectValue(item)?.id)) : [];
     if (ids.some(id => !id) || new Set(ids).size !== ids.length) throw validationError(field, `${field.label} has duplicate item identities.`);
     const single = { ...field, cardinality: "single" as const, required: field.itemRequired } as CmsField;
     const normalized = items.map((item, index) => {
       try {
-        const value = validateFieldValue(single, item, enforceRequired);
+        const value = validateFieldValue(single, item, enforceRequired, unchanged);
         if (["image", "video", "file"].includes(field.type) && item && (!value || (typeof item === "string" && !item.trim().startsWith("{") && !/^(https?:\/\/|\/|blob:)/.test(item)))) throw validationError(field, `${field.label} contains invalid media.`);
         return value;
       }
@@ -132,11 +295,11 @@ export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforce
     return JSON.stringify(normalized);
   }
   if (field.type === "object") {
-    const item = parseObjectValue(raw);
+    const item = named(field, () => parseObjectValue(raw));
     if (!item) { if (enforceRequired && field.required) throw validationError(field, `${field.label} is required.`); return ""; }
     const values: Record<string, CmsRecordValue> = {};
     for (const child of field.fields) {
-      try { values[child.key] = validateFieldValue(child, item.values[child.key], enforceRequired); }
+      try { values[child.key] = validateFieldValue(child, item.values[child.key], enforceRequired, unchanged); }
       catch (error) {
         if (isCmsError(error) && error.code === "validation") throw new CmsError("validation", error.message, { details: { field: field.key } });
         throw error;
@@ -148,6 +311,14 @@ export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforce
     if (raw === "" || raw === null || raw === undefined) { if (enforceRequired && field.required) throw validationError(field, `${field.label} is required.`); return ""; }
     if (typeof raw !== "string" || !raw.trim()) throw validationError(field, `${field.label} must contain a record ID.`);
     return raw;
+  }
+  if ((field.type === "image" || field.type === "image-gallery" || field.type === "video" || field.type === "file") &&
+      isUnreadableMedia(field.type, raw)) {
+    // Stored by something else: keep it as it is rather than empty it.
+    if (unchanged && !(enforceRequired && field.required)) return raw;
+    throw validationError(field, field.type === "image-gallery"
+      ? `${field.label} has an image that can’t be read. Give each one as a URL or {"src":"…"}, in a list.`
+      : `${field.label} can’t be read. Give one URL or {"src":"…"}.`);
   }
   switch (field.type) {
     case "text":
@@ -246,7 +417,8 @@ export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforce
         return 0;
       }
       const num = typeof raw === "number" ? raw : Number(raw);
-      if (typeof raw === "boolean" || typeof raw === "object" || !Number.isFinite(num)) {
+      // Number() would also read "0x10" as 16.
+      if (typeof raw === "boolean" || typeof raw === "object" || !Number.isFinite(num) || (typeof raw === "string" && /^\s*[+-]?0[xob]/i.test(raw))) {
         throw validationError(field, `${field.label} must be a number.`);
       }
       // Inspect CSV text as well. Number() can silently drop a fractional tail.
@@ -296,11 +468,11 @@ export function validateFieldValue(field: CmsField, raw: CmsRecordValue, enforce
         }
         return "";
       }
-      const parsed = Date.parse(text);
-      if (Number.isNaN(parsed)) {
+      const parsed = parseDateTime(text);
+      if (parsed === null) {
         throw validationError(field, `${field.label} must be a valid date/time.`);
       }
-      return new Date(parsed).toISOString();
+      return parsed;
     }
     default:
       return raw ?? "";

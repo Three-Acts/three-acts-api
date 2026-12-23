@@ -10,6 +10,7 @@ import { collectionRegistry, type CmsRecord, type ListRecordsResult } from "../.
 import { hashPassword, signSessionToken } from "../../domains/auth/server/index.js";
 import { SAMPLE_PEOPLE, sampleAgency } from "../../domains/agency/sample.js";
 import type { AgencyDocument, AgencySettingsView, MeView, MembersView, TeamView, WorkspaceView } from "../../domains/agency/index.js";
+import mcp from "../../routes/mcp.js";
 import customerRecord from "../../routes/cms/collections/[collectionId]/records/[recordId].js";
 import people from "../../routes/cms/people.js";
 import domains from "../../routes/cms/publishing/[...path].js";
@@ -255,6 +256,9 @@ test("a site with its own database counts its content and messages without limit
   assert.ok(usage.bytes >= bytes && usage.bytes < bytes * 3, `${usage.bytes} bytes for ${bytes}`);
   assert.equal(list.mock.calls.some(({ arguments: [collection] }) => ["form-submissions", "products", "customers"].includes(collection.id)), false);
   refused(await api("GET", path, daniel), 403, "forbidden");
+  // Forms are off on a new site. Its usage is still known.
+  setEnv(t, { WORKSPACE_CEDAR_HOUSE_PLATFORM_FEATURES: "" });
+  assert.deepEqual({ ...data(await api<{ bytes: number }>("GET", path, hannah)), bytes: 0 }, { records: 3, bytes: 0, submissions: 2 });
 });
 
 test("linked portals and shop owners reject incompatible capability settings", async (t) => {
@@ -1389,4 +1393,22 @@ test("managed hosting checks all names, requires agency consent and resumes only
   const next = data(await api<View>("POST", path, ama, { ...request, slug: "private-site", visibility: "private" }));
   assert.equal(next.sites.at(-1)?.hosting?.state, "ready");
   assert.equal(writes.filter(w => w.path.endsWith("/generate")).at(-1)?.body.private, true);
+});
+
+test("hosted MCP sends its instructions to the agent", async (t) => {
+  await useAgency(t, await fixtureAgency());
+  let status: number | undefined;
+  let text = "";
+  const response = {
+    setHeader() { return this; },
+    status(code: number) { status = code; return this; },
+    end(body: string) { text = body; return this; }
+  };
+  await mcp({
+    method: "POST", query: {},
+    headers: { authorization: `Bearer ${tokenFor(P.ama)}`, accept: "application/json, text/event-stream", "content-type": "application/json" },
+    body: { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } } }
+  } as unknown as VercelRequest, response as unknown as VercelResponse);
+  assert.equal(status, 200, text);
+  assert.match(JSON.parse(text).result.instructions, /Source manages website content/);
 });

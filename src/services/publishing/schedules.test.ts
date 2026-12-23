@@ -5,7 +5,11 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import test, { type TestContext } from "node:test";
 import handler from "../../../api/index.js";
-import type { CmsRecord, ReviewedRecord } from "../../domains/cms-schema/index.js";
+import type { AgencyDocument } from "../../domains/agency/index.js";
+import { SAMPLE_PEOPLE, sampleAgency } from "../../domains/agency/sample.js";
+import { setAgencyStoreForTests } from "../agency/service.js";
+import { MemoryAgencyStore } from "../agency/store.js";
+import { CmsError, type CmsRecord, type ReviewedRecord } from "../../domains/cms-schema/index.js";
 import { issueSession } from "../auth/sessions.js";
 import { MemoryDataStore } from "../cms/memory-store.js";
 import { setDataStoreForTests } from "../cms/resolve-store.js";
@@ -28,12 +32,15 @@ type Stored = {
   reviewed: ReviewedRecord[]; status: string; message?: string;
 };
 
-test("the worker uses a scoped saved selection without retaining a session and verifies the resulting build", async t => {
+for (const directory of ["configured", "agency"] as const) test(`the worker uses a scoped saved selection without retaining a session and verifies the resulting build (${directory} editors)`, async t => {
   const original = process.env;
-  t.after(() => { process.env = original; setDataStoreForTests(undefined); });
+  t.after(() => { process.env = original; setDataStoreForTests(undefined); setAgencyStoreForTests(undefined); });
   const secret = "server-only-test-worker-secret-12345678";
   const email = "editor@example.test";
-  const headers = { "x-workspace": "studio", "x-site": "journal" };
+  // Database clients are cached by site, so each run needs its own.
+  const key = directory === "agency" ? "agency-studio" : "studio";
+  const prefix = `WORKSPACE_${key.toUpperCase().replace("-", "_")}__SITE_JOURNAL_`;
+  const headers = { "x-workspace": key, "x-site": "journal" };
   const jobs: Stored[] = [];
   const inScope = <T>(run: () => Promise<T>) => withWorkspace({ headers }, true, run);
   let branch = "main";
@@ -72,7 +79,7 @@ test("the worker uses a scoped saved selection without retaining a session and v
         ({ id: job.id, title: job.title, status: job.status, itemCount: job.reviewed.length, first: job.reviewed[0] })));
     }
     if (path === "/rest/v1/rpc/cms_tick_schedules") {
-      assert.equal(body.site_key, "studio/journal");
+      assert.equal(body.site_key, key + "/journal");
       return send(jobs.filter(job => {
         if (job.status === "scheduled" && Date.parse(job.scheduled_at) <= Date.now()) {
           job.status = "running";
@@ -106,32 +113,51 @@ test("the worker uses a scoped saved selection without retaining a session and v
     return res.writeHead(404).end();
   }));
   const workspaces = (members: string[]) => JSON.stringify([{
-    slug: "studio", name: "Studio", members, sites: [{ slug: "journal", name: "Journal" }]
+    slug: key, name: "Studio", members, sites: [{ slug: "journal", name: "Journal" }]
   }]);
   process.env = {
     NODE_ENV: "test", CRON_SECRET: secret, CMS_WORKSPACES: workspaces([email]),
     CMS_EDITORS: email + ":test-password", AUTH_SECRET: "private-fixture-auth-key-for-scheduling",
-    WORKSPACE_STUDIO__SITE_JOURNAL_SUPABASE_URL: provider,
-    WORKSPACE_STUDIO__SITE_JOURNAL_SUPABASE_SERVICE_ROLE_KEY: "fixture-only",
-    WORKSPACE_STUDIO__SITE_JOURNAL_VERCEL_API_BASE: provider,
-    WORKSPACE_STUDIO__SITE_JOURNAL_VERCEL_TOKEN: "test-vercel",
-    WORKSPACE_STUDIO__SITE_JOURNAL_VERCEL_PROJECT_ID: "prj_main",
-    WORKSPACE_STUDIO__SITE_JOURNAL_VERCEL_STAGING_PROJECT_ID: "prj_stage",
-    WORKSPACE_STUDIO__SITE_JOURNAL_STAGING_CONTENT_SECRET: "only-the-staging-build-can-read-this-snapshot",
-    WORKSPACE_STUDIO__SITE_JOURNAL_LOCAL_STAGING_ORIGIN: provider
+    [prefix + "SUPABASE_URL"]: provider,
+    [prefix + "SUPABASE_SERVICE_ROLE_KEY"]: "fixture-only",
+    [prefix + "VERCEL_API_BASE"]: provider,
+    [prefix + "VERCEL_TOKEN"]: "test-vercel",
+    [prefix + "VERCEL_PROJECT_ID"]: "prj_main",
+    [prefix + "VERCEL_STAGING_PROJECT_ID"]: "prj_stage",
+    [prefix + "STAGING_CONTENT_SECRET"]: "only-the-staging-build-can-read-this-snapshot",
+    [prefix + "LOCAL_STAGING_ORIGIN"]: provider
   };
   const store = new MemoryDataStore(() => ({ [collectionId]: [
+    record("clash", "draft"),
     ...["cancel", "revoked", "stale", "moved", "stage", "story", "unconfirmed"].map(id => record(id, "draft")),
     record("other", "queued_to_publish")
-  ] }));
+  ], authors: [{ ...record("unloadable", "queued_to_publish"), values: { name: "Sam Writer", slug: "sam", bio: "Writes.", avatar: "images/sam.jpg" } }] }));
   const promote = store.publishSelected.bind(store);
   store.publishSelected = async (...args) => ({ ...await promote(...args), revision: randomUUID() });
   setDataStoreForTests(Object.assign(store, {
     publishReviewed: async () => { throw new Error("Scheduled publication must never drain the global queue."); }
   }));
 
+  // With the agency store, the editor's password has been reset, so their session carries a version.
+  const doc = sampleAgency();
+  const personId = SAMPLE_PEOPLE.ama.id;
+  const editor = { id: personId, email, name: "Editor", createdAt: modifiedAt, sessionVersion: "after-a-reset" };
+  doc.people = doc.people.map(person => person.id === personId ? editor : person);
+  doc.workspaces = [{ ...doc.workspaces[0], key, slug: key, name: "Studio",
+    sites: [{ slug: "journal", name: "Journal", createdAt: modifiedAt }], members: [] }];
+  const membership = { personId, role: "editor" as const, addedAt: modifiedAt };
+  doc.workspaces[0].members = [membership];
+  doc.team = doc.team.filter(member => member.personId !== personId);
+  const useDirectory = (next: AgencyDocument) => {
+    process.env.AGENCY_STORE = "memory";
+    setAgencyStoreForTests(new MemoryAgencyStore(next));
+  };
+  if (directory === "agency") useDirectory(doc);
+
   const api = await listen(t, createServer(handler));
-  const { token } = issueSession({ id: "cms:" + email, email, scope: "cms", name: "Editor" });
+  const { token } = issueSession(directory === "agency"
+    ? { id: personId, email, scope: "cms", name: "Editor", sessionVersion: editor.sessionVersion }
+    : { id: "cms:" + email, email, scope: "cms", name: "Editor" });
   const get = (path: string, credential = token) => fetch(api + path, { headers: { ...headers, authorization: "Bearer " + credential } });
   const tick = () => get("/api/cron/publish", secret);
   const post = (body: unknown) => fetch(api + "/api/cms/schedules", {
@@ -186,12 +212,21 @@ test("the worker uses a scoped saved selection without retaining a session and v
     ...item, title: item.id, collectionLabel: "Article categories"
   })));
 
-  const revoked = await due("revoked");
-  process.env.CMS_WORKSPACES = workspaces([]);
-  await tick();
-  assert.equal(revoked.status, "failed");
-  assert.match(revoked.message!, /access/);
-  process.env.CMS_WORKSPACES = workspaces([email]);
+  // Removed, deleted or narrowed to another site after scheduling: still refused.
+  const losses: (() => void)[] = directory === "configured" ? [() => { process.env.CMS_WORKSPACES = workspaces([]); }] : [
+    () => useDirectory({ ...doc, workspaces: [{ ...doc.workspaces[0], members: [] }] }),
+    () => useDirectory({ ...doc, people: doc.people.filter(person => person.id !== personId) }),
+    () => useDirectory({ ...doc, workspaces: [{ ...doc.workspaces[0], members: [{ ...membership, access: { projects: [], sites: [] } }] }] })
+  ];
+  for (const lose of losses) {
+    const revoked = await due("revoked");
+    lose();
+    await tick();
+    assert.equal(revoked.status, "failed");
+    assert.match(revoked.message!, /access/);
+    if (directory === "configured") process.env.CMS_WORKSPACES = workspaces([email]);
+    else useDirectory(doc);
+  }
   const moved = await due("moved");
   branch = "different";
   await tick();
@@ -213,12 +248,17 @@ test("the worker uses a scoped saved selection without retaining a session and v
   assert.equal(stage.status, "published");
 
   const live = await due("story");
+  // A password reset after scheduling signs the old session out, but the schedule still runs.
+  if (directory === "agency") useDirectory({ ...doc, people: doc.people.map(person =>
+    person.id === personId ? { ...person, sessionVersion: "reset-again" } : person) });
   await tick();
+  assert.equal(live.status, "deploying", live.message);
   assert.equal(live.status, "deploying");
   await tick();
   assert.equal(live.status, "published");
   assert.equal((await inScope(() => getRecord(collectionId, "story"))).publishStatus, "published");
   assert.equal((await inScope(() => getRecord(collectionId, "other"))).publishStatus, "queued_to_publish");
+  if (directory === "agency") useDirectory(doc);
   const failed = await due("unconfirmed");
   deployFailure = true;
   await tick();
@@ -226,4 +266,21 @@ test("the worker uses a scoped saved selection without retaining a session and v
   assert.equal(failed.status, "failed");
   assert.match(failed.message!, /Content updated/);
   assert.deepEqual(builds, ["prj_stage", "prj_main", "prj_main"]);
+
+  // Scheduled before images were checked, so only the run itself can refuse it.
+  const unloadable = { ...failed, id: randomUUID(), status: "scheduled", message: undefined,
+    reviewed: [{ collectionId: "authors", id: "unloadable", modifiedAt }] };
+  jobs.push(unloadable);
+  await tick();
+  assert.equal(unloadable.status, "failed");
+  assert.equal(unloadable.message, "1 item can't be published. Sam Writer: Avatar needs an uploaded image or an address starting with https:// or /. Fix this and schedule again.");
+
+  // A check on the release as a whole names no records, and still says what is wrong.
+  const clash = { ...unloadable, id: randomUUID(), status: "scheduled", message: undefined,
+    reviewed: [{ collectionId, id: "clash", modifiedAt }] };
+  jobs.push(clash);
+  store.publishSelected = async () => { throw new CmsError("validation", "Slug must be unique. “story” is already in use."); };
+  await tick();
+  assert.equal(clash.status, "failed");
+  assert.equal(clash.message, "Slug must be unique. “story” is already in use. Fix this and schedule again.");
 });
