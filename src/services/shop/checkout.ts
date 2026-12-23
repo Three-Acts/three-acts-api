@@ -25,6 +25,7 @@ import {
   type ShippingMethod
 } from "../../domains/ecommerce/index.js";
 import { ApiError } from "../http.js";
+import { typedTextProblem } from "../typed-text.js";
 import { workspaceEnv } from "../workspaces.js";
 import { assertHostedTotal, hostedReturnUrls, PaymentBelowMinimum, publicPaymentOptions } from "../finance/checkout.js";
 import type { CheckoutPlan } from "../finance/store.js";
@@ -46,6 +47,31 @@ function isNonEmptyString(value: unknown): value is string {
 
 function isValidEmail(value: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
+/** Generous for real names and addresses, and small enough to store. */
+function readText(value: string, field: string, maximum: number): string {
+  const text = value.trim();
+  const problem = typedTextProblem(text, maximum);
+  if (problem === "long") fail(`${field} must be ${maximum} characters or fewer.`);
+  if (problem) fail(`${field} has characters that can't be used. Type it again.`);
+  return text;
+}
+
+/**
+ * Deployed websites have no input to mark for these two, and only show the
+ * message of a code other than `validation_error`.
+ */
+function readOptionalText(value: unknown, label: string, maximum: number): string | undefined {
+  if (!isNonEmptyString(value)) return undefined;
+  const text = value.trim();
+  const problem = typedTextProblem(text, maximum);
+  if (problem) {
+    throw new ApiError(400, "invalid_text", problem === "long"
+      ? `Shorten the ${label} to ${maximum} characters or fewer.`
+      : `Retype the ${label}, without pasting. Some characters can't be saved.`);
+  }
+  return text;
 }
 
 function validateLines(rawLines: unknown): CartLine[] {
@@ -84,8 +110,8 @@ function readAddress(value: unknown, field: "shipping" | "billing"): NonNullable
   const country = isNonEmptyString(input.country) ? input.country.trim().toUpperCase() : "";
   if (!/^[A-Z]{2}$/.test(country)) fail(`${field}.country must be a 2-letter ISO country code.`);
   return {
-    name: input.name.trim(), address: input.address.trim(), city: input.city.trim(),
-    postalCode: input.postalCode.trim(), country
+    name: readText(input.name, `${field}.name`, 200), address: readText(input.address, `${field}.address`, 500),
+    city: readText(input.city, `${field}.city`, 200), postalCode: readText(input.postalCode, `${field}.postalCode`, 32), country
   };
 }
 
@@ -108,8 +134,12 @@ export function validateCheckout(body: unknown): CheckoutRequest {
   if (!isNonEmptyString(customerInput.email) || !isValidEmail(customerInput.email.trim())) {
     fail("customer.email must be a valid email address.");
   }
-  const customer: CheckoutRequest["customer"] = { name: customerInput.name.trim(), email: customerInput.email.trim().toLowerCase() };
-  if (isNonEmptyString(customerInput.phone)) customer.phone = customerInput.phone.trim();
+  const customer: CheckoutRequest["customer"] = {
+    name: readText(customerInput.name, "customer.name", 200),
+    email: readText(customerInput.email, "customer.email", 254).toLowerCase()
+  };
+  const phone = readOptionalText(customerInput.phone, "phone number", 64);
+  if (phone) customer.phone = phone;
 
   const address = readAddress(input.shipping, "shipping");
   const methodRaw = (input.shipping as Record<string, unknown>).method;
@@ -139,7 +169,8 @@ export function validateCheckout(body: unknown): CheckoutRequest {
     fail("Choose whether to receive marketing emails.");
   }
   if (input.marketingOptInChanged === true) request.marketingOptInChanged = true;
-  if (isNonEmptyString(input.notes)) request.notes = String(input.notes).trim();
+  const notes = readOptionalText(input.notes, "order notes", 5000);
+  if (notes) request.notes = notes;
   if (input.acceptedQuote !== undefined) request.acceptedQuote = readAcceptedQuote(input.acceptedQuote);
 
   return request;

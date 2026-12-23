@@ -13,6 +13,7 @@ import { agencyEnabled, editorWorkspaces, isHosted, requireWorkspace, workspaces
 import { agencyStoreKind, loadAgency, touchPerson } from "../agency/service.js";
 import { withProjectShopData, sharedShopBinding } from "../shop/project-shop.js";
 import { issueSession } from "./sessions.js";
+import { typedTextProblem } from "../typed-text.js";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -31,9 +32,10 @@ function validateSignUpInput(input: SignUpInput): ValidatedSignUp {
   if (!name || name.length > 200) {
     throw new CmsError("validation", "name must be between 1 and 200 characters.");
   }
+  if (typedTextProblem(name)) throw new CmsError("validation", "name has characters that can't be used. Type it again.");
 
   const email = normalizeEmail(input?.email);
-  if (!email || email.length > 254 || !EMAIL_PATTERN.test(email)) {
+  if (!email || email.length > 254 || !EMAIL_PATTERN.test(email) || typedTextProblem(email)) {
     throw new CmsError("validation", "email must be a valid email address.");
   }
 
@@ -219,6 +221,12 @@ export async function getAccount(user: AuthUser): Promise<{ customer: Customer }
 
 const ALLOWED_ACCOUNT_KEYS = ["name", "phone", "address", "city", "postalCode", "country", "marketingOptIn"] as const;
 
+/** The same limits as checkout, which fills these in. */
+const accountText = {
+  name: ["name", 200], phone: ["phone number", 64], address: ["address", 500], city: ["city", 200],
+  postalCode: ["postal code", 32], country: ["country", 200]
+} as const;
+
 /**
  * Applies `patch` to the signed-in shopper's `customers` record, ignoring
  * any key outside `ALLOWED_ACCOUNT_KEYS` even if the caller's JSON body
@@ -241,6 +249,15 @@ export async function updateAccount(user: AuthUser, patch: UpdateAccountRequest)
     const raw = source[key];
     if (key === "marketingOptIn" && typeof raw !== "boolean") {
       throw new CmsError("validation", "Choose whether to receive marketing emails.");
+    }
+    if (key !== "marketingOptIn" && typeof raw === "string") {
+      const [label, maximum] = accountText[key];
+      const problem = typedTextProblem(raw, maximum);
+      if (problem) {
+        throw new CmsError("validation", problem === "long"
+          ? `Shorten the ${label} to ${maximum} characters or fewer.`
+          : `The ${label} has characters that can't be used. Type it again.`);
+      }
     }
     values[key] = key === "marketingOptIn" ? raw === true : typeof raw === "string" ? raw : "";
   }

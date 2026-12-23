@@ -5,6 +5,7 @@ import { notifyRecipients, notifyResponder } from "../../services/forms/inbox.js
 import { limitOpenForms } from "../../services/forms/open-forms.js";
 import { sharedReceipt } from "../../services/forms/shared-submissions.js";
 import { limitRequest } from "../../services/request-limit.js";
+import { typedTextProblem } from "../../services/typed-text.js";
 import { isHosted, sharedCms } from "../../services/workspaces.js";
 import { createHmac, randomUUID } from "node:crypto";
 import { isCustomFormId } from "../../contracts/forms/index.js";
@@ -135,6 +136,11 @@ export default withApi(["POST"], async (request, response) => {
   }
 
   async function save(email: string, values: Parameters<typeof createSystemRecord>[1], options: { briefData?: string; open?: boolean } = {}) {
+    // The database refuses these, which would read as an outage to try again later.
+    const typed = [values.submittedBy, values.email, values.message, values.company, values.phone];
+    if (typed.some((value) => typedTextProblem(String(value ?? "")))) {
+      throw new ApiError(400, "validation_error", "Some text has characters that can't be used. Type it again.");
+    }
     if (options.open) await limitOpenForms(request);
     await limitRequest(request, "forms", email, 5);
     assertRateLimit(email);
