@@ -130,7 +130,7 @@ for (const directory of ["configured", "agency"] as const) test(`the worker uses
   const store = new MemoryDataStore(() => ({ [collectionId]: [
     ...["cancel", "revoked", "stale", "moved", "stage", "story", "unconfirmed"].map(id => record(id, "draft")),
     record("other", "queued_to_publish")
-  ] }));
+  ], authors: [{ ...record("unloadable", "queued_to_publish"), values: { name: "Sam Writer", slug: "sam", bio: "Writes.", avatar: "images/sam.jpg" } }] }));
   const promote = store.publishSelected.bind(store);
   store.publishSelected = async (...args) => ({ ...await promote(...args), revision: randomUUID() });
   setDataStoreForTests(Object.assign(store, {
@@ -265,4 +265,12 @@ for (const directory of ["configured", "agency"] as const) test(`the worker uses
   assert.equal(failed.status, "failed");
   assert.match(failed.message!, /Content updated/);
   assert.deepEqual(builds, ["prj_stage", "prj_main", "prj_main"]);
+
+  // Scheduled before images were checked, so only the run itself can refuse it.
+  const unloadable = { ...failed, id: randomUUID(), status: "scheduled", message: undefined,
+    reviewed: [{ collectionId: "authors", id: "unloadable", modifiedAt }] };
+  jobs.push(unloadable);
+  await tick();
+  assert.equal(unloadable.status, "failed");
+  assert.equal(unloadable.message, "1 item can't be published. Sam Writer: Avatar needs an uploaded image or an address starting with https:// or /. Fix this and schedule again.");
 });

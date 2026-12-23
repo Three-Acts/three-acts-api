@@ -109,8 +109,10 @@ function imageSources(field: CmsField, raw: CmsRecordValue): string[] {
 }
 
 /**
- * A website can only load a web address or a path that starts at its root.
- * Checked when an item is queued or published, never on a draft. An address
+ * An image address must be a web address or a path that starts at its root.
+ * The website template shows only https addresses on its own media origin, so
+ * relative and data: addresses never appear there. Other websites built on the
+ * API can also serve their own root paths. Checked when an item is queued or published, never on a draft. An address
  * the live item already uses stays allowed, so old content can't get stuck.
  */
 export function requireLoadableImages(field: CmsField, value: CmsRecordValue, liveValue: CmsRecordValue) {
