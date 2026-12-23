@@ -1022,7 +1022,7 @@ function refuseRows(refused: Array<{ row: number; message: string }>, imported: 
   const list = [...problems].map(([message, rows]) => `${rows.length === 1 ? "Row" : "Rows"} ${rows.join(", ")}: ${message}`).join(" ");
   const count = `${refused.length} ${refused.length === 1 ? "row wasn’t" : "rows weren’t"} imported`;
   if (!imported) throw new CmsError("validation", `${count}. ${list}`, { details: { refused } });
-  throw new ApiError(422, "partial_import", `${imported} ${imported === 1 ? "row was" : "rows were"} imported and ${count}. ${list} Correct those rows and import the file again.`, { imported, refused });
+  throw new ApiError(422, "partial_import", `${imported} ${imported === 1 ? "row was" : "rows were"} imported and ${count}. ${list} Correct those rows and import only them.`, { imported, refused });
 }
 
 /** An imported date as an ISO timestamp, or undefined (now) when empty, unreadable or in the future. */

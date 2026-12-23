@@ -339,6 +339,8 @@ test("a redirect import saves the good rows and names every refused one", async 
     assert.ok(error instanceof ApiError);
     assert.deepEqual([error.status, error.code], [422, "partial_import"]);
     assert.match(error.message, /^2 rows were imported and 3 rows weren’t imported\. Rows 2, 4: Source path .* Row 5: Target URL /);
+    // Importing the whole file again would be refused for the rows already saved.
+    assert.match(error.message, /Correct those rows and import only them\.$/);
     return true;
   });
   const saved = await sources();
