@@ -87,6 +87,42 @@ sed -i.bak '1s/^/-- Generated again.\n/' "$base/files/007_shop_template.sql"; rm
 [ "$(update fresh "$base/files")" = '007_shop_template.sql ran.' ]
 passed 'a changed file that is refused, and a new shop template'
 
+# A renamed file is not run a second time, and COMMIT inside a file is refused.
+mv "$base/files/009_next.sql" "$base/files/011_renamed.sql"
+fails '011_renamed.sql is the same as 009_next.sql' update fresh "$base/files"
+mv "$base/files/011_renamed.sql" "$base/files/009_next.sql"
+printf 'begin;\ncreate table source_private.partly (id text);\nCOMMIT;\nselect 1/0;\ncommit;\n' >"$base/files/012_partly.sql"
+fails '012_partly.sql must start with' update fresh "$base/files"
+[ "$(as_owner fresh -c "select to_regclass('source_private.partly') is null")" = t ]
+rm "$base/files/012_partly.sql"
+passed 'a renamed file and an early commit'
+
+# Two runs at once apply a data file once, and the second says so.
+for database in fresh by_hand_008; do
+  as_owner "$database" -c 'create table source_private.twice (id int)' >/dev/null
+  rm -rf "$base/two"; mkdir "$base/two"; cp schema/shared/[0-9]*.sql "$base/two"
+  [ "$database" != fresh ] || cp "$base/files/007_shop_template.sql" "$base/files/009_next.sql" "$base/two"
+  printf 'begin;\ninsert into source_private.twice values (1);\nselect pg_sleep(3);\ncommit;\n' >"$base/two/013_data.sql"
+  update "$database" "$base/two" >"$base/first" 2>&1 &
+  first=$!
+  sleep 1
+  update "$database" "$base/two" >"$base/out" 2>&1
+  wait "$first"
+  [ "$(as_owner "$database" -c 'select count(*) from source_private.twice')" = 1 ]
+  grep -q '013_data.sql ran.' "$base/first"
+  grep -q '013_data.sql was already run by another update. Nothing to do.' "$base/out"
+done
+passed 'two runs at the same time'
+
+# The first ever run, twice at once.
+new_agency together
+update together >"$base/first" 2>&1 &
+first=$!
+update together >"$base/out" 2>&1 || { cat "$base/out"; exit 1; }
+wait "$first" || { cat "$base/first"; exit 1; }
+structure together | diff "$base/fresh" -
+passed 'two first runs at the same time'
+
 # A lock held by a customer's request only delays the update.
 printf 'begin;\nset local lock_timeout='"'"'300ms'"'"';\nalter table source_private.halfway add column more text;\ncommit;\n' >"$base/files/010_locked.sql"
 as_owner fresh -c 'begin' -c 'lock table source_private.halfway' -c 'select pg_sleep(3)' -c 'commit' >/dev/null &

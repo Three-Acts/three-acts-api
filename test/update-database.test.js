@@ -32,6 +32,9 @@ test("every shared file can run in one transaction with its record", () => {
     const run = statementsFor({ ...file, action: "run" });
     assert.equal(run.match(/^commit;$/gm).length, 1, file.name);
     assert.ok(run.indexOf("insert into source_updates.files") > run.indexOf("begin; set local"), file.name);
+    // One run at a time, and the record is read again once it is this run's turn. Error lines stay those of the file.
+    assert.ok(run.indexOf("pg_advisory_xact_lock") < run.indexOf("source_done"), file.name);
+    assert.equal(run.split("\n").indexOf(run.split("\n").find((line) => line.startsWith("begin; set local"))), file.sql.split("\n").indexOf("begin;"), file.name);
   }
 });
 
@@ -43,6 +46,23 @@ test("a file that would run only in part is refused", (t) => {
   for (const sql of ["select 1;\n", "begin;\nselect 1;\n", "begin;\ncommit;\nselect 1;\n", "select 1;\nbegin;\ncommit;\n",
     "begin;\ncommit;\nbegin;\ncommit;\n"]) assert.throws(() => read(sql), /must start with "begin;"/, sql);
   read("begin;\nselect 1;\ncommit;\n");
+  for (const inner of ["COMMIT;", "Commit ;", "end;", "ROLLBACK;", "abort;", "begin;", "select 1; commit;", "commit and chain;",
+    "start transaction;", "/* why */ End Transaction;"]) {
+    assert.throws(() => read(`begin;\ncreate table a (id int);\n${inner}\nselect 1;\ncommit;\n`), /must start with "begin;"/, inner);
+  }
+  // The same words inside a function body, a string or a comment are not statements.
+  assert.equal(read(`begin;
+create function f() returns void language plpgsql as $body$
+begin
+  perform 1;
+  commit;
+end;
+$body$;
+do $$ begin null; end; $$;
+select 'it''s; commit;', case when true then 1 end; -- commit;
+/* rollback; */
+commit;
+`).length, 1);
   assert.throws(() => read("begin;\nselect 1;\ncommit;\n", "001_b.sql"), /number 001/);
 });
 
@@ -53,6 +73,7 @@ test("each file runs once, unless it is generated", () => {
   assert.deepEqual(actions(files, {}, ["006_shops.sql"]), [["006_shops.sql", "note"], ["007_shop_template.sql", "run"], ["009_next.sql", "run"]]);
   assert.deepEqual(actions(files, { "006_shops.sql": "a", "007_shop_template.sql": "old", "009_next.sql": "c" }), [["007_shop_template.sql", "run"]]);
   assert.throws(() => actions(files, { "009_next.sql": "old" }), /009_next.sql changed after it ran/);
+  assert.throws(() => actions([file("010_next.sql", "c")], { "009_next.sql": "c" }), /010_next.sql is the same as 009_next.sql, which already ran/);
 });
 
 test("an error in the public log never quotes saved content", () => {

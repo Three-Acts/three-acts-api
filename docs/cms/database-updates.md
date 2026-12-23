@@ -14,7 +14,8 @@ When a change is merged to `main`, the **Database updates** check runs the files
 Add a file to `schema/shared` with the next number, such as `009_short_name.sql`. Start it with `begin;`, end it with `commit;`, and open a pull request as usual.
 
 - The check on the pull request lists what the merge will run. It only reads the database.
-- Never change a file that already ran. Add another one that corrects it. The check refuses the change.
+- Never change or rename a file that already ran. Add another one that corrects it. The check refuses the change.
+- Don't put `commit`, `rollback` or another `begin` statement inside a file. The check refuses it. Function bodies are fine.
 - `007_shop_template.sql` is the exception. It is [generated](shared-source.md#updating-shops), and runs again whenever it changes.
 - The API that is live keeps running until the new one replaces it, so a file must work with both. Add a column first, and remove the old one in a later release.
 - Files run without a backup. Take one before a file that deletes or rewrites saved content.
@@ -30,6 +31,8 @@ The database remembers each file in `source_updates.files`. Files that somebody 
 | This isn't the API's database | The string belongs to another Supabase project. Nothing was changed. |
 | A file failed and was undone | Correct that file in a new pull request. It never ran, so it can still change. |
 | A newer commit is on `main` | Nothing. That commit's run brings the database up to date. |
+| A file is the same as one that already ran | Give the file its old name back. |
+| A file was already run by another update | Nothing. Only one run applies each file. |
 
 This repository is public, and so are its logs. They show file names and error messages, never the connection or saved content.
 
