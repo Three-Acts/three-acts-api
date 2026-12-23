@@ -16,7 +16,7 @@ import { MemoryDataStore } from "../cms/memory-store.js";
 import { setDataStoreForTests } from "../cms/resolve-store.js";
 import { SupabaseDataStore } from "../cms/supabase-store.js";
 import { createSystemRecord, deleteRecord, findRecords, getRecord, saveRecord, updateSystemRecord } from "../cms/service.js";
-import type { ApiResponse } from "../http.js";
+import { ApiError, type ApiResponse } from "../http.js";
 import { importPeople, setPasswordFromLink } from "../people/service.js";
 import { siteKey } from "../workspaces.js";
 import { checkout, validateCheckout } from "./checkout.js";
@@ -338,4 +338,15 @@ test("database history checks only authorized IDs against site receipts in bound
   assert.deepEqual(batches.at(-1), [orders[101].id]);
   legacySchema = true;
   assert.equal((await getOrderForShopper("ORDER-101", owner))?.simulated, undefined);
+});
+
+test("the admit check stops a new demo order before it is made, and never a retry", async (t) => {
+  const { input, counts } = await fixture(t);
+  const refuse = async () => { throw new ApiError(429, "rate_limited", "Too many discount code checks."); };
+  const id = key();
+  await assert.rejects(checkout(input, null, id, refuse), { code: "rate_limited" });
+  assert.deepEqual(await counts(), [2, 3, 0, 0]);
+  const first = await checkout(input, null, id, async () => {});
+  assert.deepEqual(await checkout(input, null, id, refuse), first);
+  assert.deepEqual(await counts(), [0, 1, 1, 1]);
 });
