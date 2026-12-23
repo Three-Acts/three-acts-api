@@ -1,7 +1,7 @@
 import { availability, hostingView, provision } from "./provisioning.js";
 import { managedSites } from "./providers.js";
 import { readSiteConfig, updateSiteConfig } from "./site-config.js";
-import { removeSchemaEntry, siteSchema } from "./site-schema.js";
+import { removeSchemaEntry, saveSiteSchema, siteSchema } from "./site-schema.js";
 import { readSiteForms, readSiteUsage, saveSiteForms } from "./site-forms.js";
 import { randomBytes } from "node:crypto";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
@@ -56,11 +56,12 @@ import { ApiError, ok, readJsonBody } from "../http.js";
 import { writeInitialSiteSettings } from "../cms/initial-settings.js";
 import { getBlobStore } from "../cms/resolve-store.js";
 import { projectSharing, projectSharingConfigured, requireUnboundContentSite } from "../cms/project-content.js";
-import { availableSiteFeatures, inheritedSiteFeatures } from "../features.js";
-import { archivedShops, requireSettledShop, settledShops } from "../finance/lifecycle.js";
+import { availableSiteFeatures, defaultSiteFeatures, inheritedSiteFeatures } from "../features.js";
+import { allSites, requireSettledShop, settledShops } from "../finance/lifecycle.js";
 import { requireUnboundShopSite } from "../shop/project-binding.js";
 import { agencyEnabled, sharedCms } from "../workspaces.js";
 import { EmailDeliveryError, sendInvitationEmail } from "./mailer.js";
+import { readFeatureUse } from "./feature-use.js";
 import { copyShopFeatures, saveSiteFeatures } from "./site-features.js";
 import { cmsOrigin, invitationUrl, mutateAgency, queryAgency, requireAgencyPerson, requireSchemaGuard, touchPerson } from "./service.js";
 
@@ -130,18 +131,14 @@ function validateSiteMove(workspace: Workspace, site: Site): void {
   requireUnboundContentSite(workspace, site);
 }
 
-function validateSiteRetirement(workspace: Workspace, site: Site, settled: ReadonlySet<string>): void {
-  validateSiteMove(workspace, site);
-  requireSettledShop(workspace.key, site, settled);
-}
-
-/** Checks open payments for sites the actor may retire. The command repeats the permission check. */
+/** Checks the payments of sites the actor may retire. The command repeats the permission check. */
 async function settledBeforeRetirement({ doc, person }: Context, key: string, siteSlug?: string): Promise<ReadonlySet<string>> {
   const workspace = doc.workspaces.find((candidate) => candidate.key === key);
   const capabilities = workspace && workspaceCapabilities(doc, person.id, workspace);
   if (!workspace || !(siteSlug === undefined ? capabilities?.delete : capabilities?.manageSites)) return new Set();
-  return settledShops(key, siteSlug === undefined
-    ? [...workspace.sites, ...archivedShops(workspace)] : workspace.sites.filter(({ slug }) => slug === siteSlug));
+  return siteSlug === undefined
+    ? settledShops(key, allSites(workspace), "delete")
+    : settledShops(key, workspace.sites.filter(({ slug }) => slug === siteSlug), "archive");
 }
 
 
@@ -265,8 +262,8 @@ route("DELETE", "workspaces/:key", async (context) => {
   const { result } = await run(context, deleteWorkspace, {
     key: context.params.key,
     validateRemoval: (workspace) => {
-      for (const site of workspace.sites) validateSiteRetirement(workspace, site, settled);
-      for (const site of archivedShops(workspace)) requireSettledShop(workspace.key, site, settled);
+      for (const site of workspace.sites) validateSiteMove(workspace, site);
+      for (const site of allSites(workspace)) requireSettledShop(workspace.key, site, settled, "delete");
     }
   });
   return { deleted: result.key, name: result.name };
@@ -320,7 +317,7 @@ route("PATCH", "workspaces/:key/sites/:siteSlug/schema", async (context) => {
   if (!sharedCms()) throw new ApiError(404, "feature_disabled", "Shared CMS is disabled.");
   const { key, siteSlug } = context.params;
   const { expectedVersion, collections } = context.body;
-  return (await run(context, siteSchema, { key, siteSlug, update: { expectedVersion, collections } })).result;
+  return saveSiteSchema(context.doc, context.person, { key, siteSlug }, { expectedVersion, collections });
 });
 route("POST", "workspaces/:key/sites/:siteSlug/schema/remove", async (context) => {
   if (!sharedCms()) throw new ApiError(404, "feature_disabled", "Shared CMS is disabled.");
@@ -348,7 +345,11 @@ route("PATCH", "workspaces/:key/sites/:siteSlug/project", async (context) => {
 route("GET", "workspaces/:key/sites/:siteSlug/features", async ({ doc, person, params }) => {
   const { key, siteSlug } = params;
   const settings = queryAgency(doc, siteFeatureSettings, person.id, { key, siteSlug, inherited: () => inheritedSiteFeatures(key, siteSlug) });
-  return { ...settings, available: availableSiteFeatures() };
+  const workspace = doc.workspaces.find((candidate) => candidate.key === key)!;
+  const { manageSites } = workspaceCapabilities(doc, person.id, workspace);
+  // Only the people who can switch a feature off need to know what it holds.
+  const inUse = manageSites ? await readFeatureUse(person, { key, siteSlug }, settings.features) : {};
+  return { ...settings, available: availableSiteFeatures(), ...defaultSiteFeatures(key, siteSlug), inUse };
 });
 route("PATCH", "workspaces/:key/sites/:siteSlug/features", async (context) => {
   const { key, siteSlug } = context.params;
@@ -394,7 +395,10 @@ route("DELETE", "workspaces/:key/sites/:siteSlug", async (context) => {
   const { doc } = await run(context, archiveSite, {
     key: context.params.key,
     siteSlug: context.params.siteSlug,
-    validateRemoval: (workspace, site) => validateSiteRetirement(workspace, site, settled)
+    validateRemoval: (workspace, site) => {
+      validateSiteMove(workspace, site);
+      requireSettledShop(workspace.key, site, settled, "archive");
+    }
   });
   return workspaceDetailView(doc, context.person.id, context.params.key);
 });

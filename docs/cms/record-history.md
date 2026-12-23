@@ -4,7 +4,7 @@
 
 Pages, site settings and custom collections save previous editable values in the private portion of each record's JSONB payload. The shared backend uses the existing site transaction and needs no additional SQL installation. Only authorized editors of the site can read this history. It starts at the next content change. Ordinary reads, public pages, staging and publication checkpoints exclude edit history. Shared redirect rules have no edit history because public reads include the rule.
 
-Shared sites retain up to 20 versions per record. The most recent versions that fit take priority within a 2 MiB budget per site. That budget shrinks as current records and the file queue approach the shared 8 MiB limit. A large version may be skipped. Deleting a record removes its edit history. Administrators can also review [publication checkpoints](shared-source.md#consistency-and-history).
+Shared sites retain up to 20 versions per record. The most recent versions that fit take priority within a 2 MiB budget per site. That budget shrinks as current records and the file queue approach the shared 8 MiB limit. A large version may be skipped. Deleting a record removes its edit history. Administrators can also review published versions and [restore a whole website](shared-source.md#restore-a-whole-website) to one. The values that such a restore replaces are saved here too.
 
 A site with a [shop](shared-source.md#shops-and-customer-accounts) keeps product and discount history in the shop, as on a dedicated site.
 

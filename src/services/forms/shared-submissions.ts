@@ -6,8 +6,6 @@ import { requestScope } from "../workspaces.js";
 import type { NewRecordRow } from "../cms/store.js";
 import { definedFormIds } from "./definitions.js";
 
-/** Enforced by schema/shared/005_forms.sql. */
-export const maxSharedSubmissions = 10_000;
 const PAGE = 200;
 
 type Receipt = "created" | "duplicate" | "conflict" | "missing";
@@ -38,8 +36,6 @@ async function rpc<T>(name: "source_form_submit" | "source_forms", args: object)
     case "PT403": throw new ApiError(403, "forbidden", "Site access was revoked.");
     case "PT404": throw new ApiError(404, "not_found", "Site unavailable.");
     case "PT409": throw new CmsError("conflict", "This submission changed. Refresh and try again.");
-    case "PT413":
-      throw new ApiError(503, "submissions_full", `This website has reached its limit of ${maxSharedSubmissions.toLocaleString("en")} submissions.`);
     default: unavailable();
   }
   if (data == null) unavailable();
@@ -71,7 +67,7 @@ function newRecord(row: NewRecordRow): CmsRecord {
 
 const searchable = new Set(["text", "textarea", "slug"]);
 
-/** The submissions of the selected website, in their own table with their own limit. */
+/** The submissions of the selected website, in their own table. There is no limit on how many it keeps. */
 export const sharedSubmissions = {
   async list(collection: CmsCollection, options: ListRecordsOptions) {
     const query = {
@@ -114,12 +110,7 @@ export const sharedSubmissions = {
   async insert(rows: NewRecordRow[]) {
     const records = rows.map(newRecord);
     if (requestScope().editor) {
-      try {
-        await inbox<number>("import", { rows: records });
-      } catch (error) {
-        if (!(error instanceof ApiError) || error.code !== "submissions_full") throw error;
-        throw new CmsError("validation", `${error.message} Export and delete older submissions before importing.`);
-      }
+      await inbox<number>("import", { rows: records });
       return records;
     }
     if (rows.length !== 1) throw new CmsError("validation", "Send one submission at a time.");

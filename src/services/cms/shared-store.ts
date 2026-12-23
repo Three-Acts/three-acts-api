@@ -13,10 +13,21 @@ import {
   type PublicationQueues, type QueuedFileDeletion, type UpdateRecordOptions
 } from "./store.js";
 
-type SharedRecord = StoredRecord & { editHistory?: RecordVersion[] };
+export type SharedRecord = StoredRecord & { editHistory?: RecordVersion[] };
 
 /** What publishing or staging also changes in the site's shop, in the same database transaction. */
 type ShopRelease = { queues: PublicationQueues; liveRevision: string; selected: boolean; columns?: Record<string, Record<string, string>> };
+
+/** `latest` is the newest version that went live. Staging versions don't count. */
+export type PublishedVersion = {
+  publishedAt: string;
+  collections: unknown[];
+  records: { collection: string; id: string; values: CmsRecord["values"] }[];
+  latest: string | null;
+};
+
+/** What a commit publishes. `event` is what the version is called, when no person simply published it. */
+type Release = { shop?: ShopRelease; event?: "automatic" | "restored"; restoredFrom?: string };
 
 type Snapshot = {
   generation: number;
@@ -150,7 +161,7 @@ class SharedStore implements CmsDataStore {
     return new RecordCollectionEngine(collection, state.records[collection.id] ??= [], undefined, id => state.records[id], history);
   }
 
-  private mutate<T>(change: (state: Snapshot) => T, publish = false, shop?: ShopRelease) {
+  private mutate<T>(change: (state: Snapshot) => T, release?: Release) {
     const run = this.pending.then(async () => {
       if (!this.actor) throw new ApiError(403, "forbidden", "Sign in to edit this website.");
       const before = await this.read();
@@ -168,13 +179,14 @@ class SharedStore implements CmsDataStore {
         }
         for (const id of old.keys()) remove.push({ collection, id });
       }
-      if (remove.length || put.length || !isDeepStrictEqual(before.deletions, after.deletions) || publish) {
-        const saved = await rpc<Pick<Snapshot, "generation" | "revision"> & { published?: number }>("commit", {
-          generation: before.generation, put, remove, deletions: after.deletions, publish
+      if (remove.length || put.length || !isDeepStrictEqual(before.deletions, after.deletions) || release) {
+        const { shop, event, restoredFrom } = release ?? {};
+        const saved = await rpc<Pick<Snapshot, "generation" | "revision"> & { published?: number; publishedAt?: string }>("commit", {
+          generation: before.generation, put, remove, deletions: after.deletions, publish: Boolean(release), event, restoredFrom
         }, shop);
         if (saved.generation !== before.generation + 1 || !saved.revision) unavailable();
         this.snapshot = Promise.resolve({ ...after, generation: saved.generation, revision: saved.revision });
-        return { result, revision: saved.revision, shopItems: saved.published ?? 0 };
+        return { result, revision: saved.revision, publishedAt: saved.publishedAt, shopItems: saved.published ?? 0 };
       }
       return { result, revision: before.revision, shopItems: 0 };
     });
@@ -213,8 +225,9 @@ class SharedStore implements CmsDataStore {
   }
   insertRecords(c: CmsCollection, rows: NewRecordRow[]) {
     // A row that starts live changes what the website serves, so it needs its own revision and checkpoint.
+    // Only a new website's first settings do. Nobody chose to publish them.
     const live = hasPublishWorkflow(c) && rows.some(row => row.publishStatus === "published");
-    return this.mutate(state => this.engine(state, c).insert(rows), live).then(({ result }) => result);
+    return this.mutate(state => this.engine(state, c).insert(rows), live ? { event: "automatic" } : undefined).then(({ result }) => result);
   }
   updateRecord(c: CmsCollection, record: CmsRecord, expected?: string, options?: UpdateRecordOptions) {
     return this.mutate(state => {
@@ -272,9 +285,27 @@ class SharedStore implements CmsDataStore {
         }
       }
       return published;
-    }, true, shop);
+    }, { shop });
     if (shopItems !== expectedShopItems) throw new CmsError("unavailable", "Could not confirm publication. Refresh the queue and check the site database.");
     return { published: result + shopItems, revision };
+  }
+  /**
+   * One whole version, with the content it would replace. That content is read
+   * first, so nothing can change unnoticed between this and `restoreVersion`.
+   */
+  async readVersion(revision: string) {
+    const { records: current } = await this.read();
+    const version = await rpc<PublishedVersion>("history", { revision, whole: true });
+    // Without schema/shared/008_dashboard.sql this is only part of the version.
+    if (version.latest === undefined) unavailable();
+    return { ...version, current };
+  }
+  /** Publishes the changed content as a new version. Products stay as they are. */
+  async restoreVersion<T>(revision: string, change: (records: Snapshot["records"]) => T) {
+    const { shop } = shopRelease({}, (await this.read()).revision, true);
+    const saved = await this.mutate(state => change(state.records), { shop, event: "restored", restoredFrom: revision });
+    if (!saved.publishedAt) unavailable();
+    return { result: saved.result, revision: saved.revision, publishedAt: saved.publishedAt };
   }
   async queueFileDeletions(urls: string[], requestedAt: string) {
     await this.mutate(state => {

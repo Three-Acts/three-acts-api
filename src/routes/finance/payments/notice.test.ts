@@ -57,7 +57,7 @@ async function fixture(t: TestContext) {
     return { status: response.status, code: reply.error?.code, cache: response.headers.get("cache-control") };
   };
   return {
-    website, database, post,
+    website, database, post, origin,
     async deliver(notice: PaymentNotice, ...signing: Parameters<typeof website.notice> extends [unknown, ...infer Rest] ? Rest : never) {
       const { body, signature } = await website.notice(notice, ...signing);
       return post(body, signature);
@@ -76,6 +76,23 @@ test("a signed notice settles from what the website reports, also while the shop
   // The same notice again is harmless: the database keeps the first outcome.
   assert.deepEqual(await deliver({ attemptId, reference: "pay_1" }), received);
   assert.equal(database.writes.length, 2);
+});
+
+test("an archived site still settles its payments, and answers nothing else", async (t) => {
+  const { website, database, deliver, post, origin } = await fixture(t);
+  website.archive();
+  const notice = { attemptId, reference: "pay_1" };
+  assert.equal((await deliver(notice, {}, "another-payment-site-secret-of-32-characters")).status, 401);
+  assert.equal((await post(JSON.stringify(notice))).status, 401);
+  assert.equal(database.reads, 0);
+  assert.deepEqual(await deliver(notice), received);
+  assert.deepEqual(database.writes, [{ name: "finance_settle_checkout", facts: { ...facts, p_status: "paid" } }]);
+
+  const headers = { "X-Workspace": "tenant", "X-Site": "shop", "Content-Type": "application/json", "Idempotency-Key": otherAttempt };
+  for (const [method, path] of [["GET", "/api/shop/products"], ["POST", "/api/shop/checkout"], ["GET", "/api/finance/recovery"], ["GET", "/api/site/revision"]]) {
+    const response = await fetch(origin + path, { method, headers, body: method === "POST" ? "{}" : undefined });
+    assert.deepEqual([path, response.status, (await response.json() as { error: { code: string } }).error.code], [path, 404, "site_not_found"]);
+  }
 });
 
 test("a notice that arrives before the start has returned still settles the payment", async (t) => {
@@ -144,9 +161,12 @@ test("anything that is not stored asks the provider to send the notice again", a
   website.payments[0].amountMinor++;
   assert.equal((await deliver(notice)).code, "payment_mismatch");
   website.payments[0].amountMinor--;
-  // Refused money is reported to the database, which keeps it only if the attempt has ended.
-  assert.deepEqual(database.writes.splice(0), ["credentials", "mismatch"].map((p_issue) =>
-    ({ name: "finance_flag_payment", facts: { p_site_key: fakeSite, p_id: attemptId, p_reference: "pay_1", p_issue } })));
+  // Refused money is reported to the database, which lists it only if the attempt has ended.
+  const { amountMinor, currency } = website.payments[0];
+  assert.deepEqual(database.writes.splice(0), [["credentials", amountMinor], ["mismatch", amountMinor + 1]].map(([p_issue, p_reported_minor]) => ({
+    name: "finance_flag_payment",
+    facts: { p_site_key: fakeSite, p_id: attemptId, p_reference: "pay_1", p_issue, p_reported_minor, p_reported_currency: currency }
+  })));
   database.failing = true;
   assert.equal((await deliver(notice)).status, 409);
   assert.equal(database.writes.length, 0);

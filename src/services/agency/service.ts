@@ -55,8 +55,8 @@ function agencyStore(): AgencyStore {
 
 export async function requireSchemaGuard() {
   const target = agencyStore();
-  if (!(target instanceof SupabaseAgencyStore) || !await target.schemaRemovalEnabled()) {
-    throw new ApiError(503, "schema_guard_required", "Install the shared schema removal guard first.");
+  if (!(target instanceof SupabaseAgencyStore) || !await target.schemaGuardsInstalled()) {
+    throw new ApiError(503, "schema_guard_required", "Apply schema/shared/008_dashboard.sql to the shared database first.");
   }
 }
 
@@ -138,15 +138,14 @@ export async function mutateAgency<TInput, TResult>(
  * Resolves `X-Workspace` (an immutable key, never an address) and `X-Site`
  * against the agency document. A miss re-reads once before failing, so a
  * workspace or site created on another instance a moment ago still opens.
+ * An archived site is a miss, unless the caller asked to include those.
  */
-export async function resolveAgencyScope(workspaceKey: string, siteSlug: string, fresh = false): Promise<Scope> {
+export async function resolveAgencyScope(workspaceKey: string, siteSlug: string, fresh = false, includeArchived = false): Promise<Scope> {
   let { doc } = await loadAgency({ fresh });
-  let workspace = doc.workspaces.find(({ key }) => key === workspaceKey);
-  let site = workspace?.sites.find(({ slug }) => slug === siteSlug);
+  let { workspace, site, archived } = selectSite(doc, workspaceKey, siteSlug, includeArchived);
   if (!site && !fresh) {
     ({ doc } = await loadAgency({ fresh: true }));
-    workspace = doc.workspaces.find(({ key }) => key === workspaceKey);
-    site = workspace?.sites.find(({ slug }) => slug === siteSlug);
+    ({ workspace, site, archived } = selectSite(doc, workspaceKey, siteSlug, includeArchived));
   }
   if (!workspace) throw new ApiError(404, "workspace_not_found", "Workspace not found.");
   if (!site) throw new ApiError(404, "site_not_found", "Site not found in this workspace.");
@@ -160,9 +159,16 @@ export async function resolveAgencyScope(workspaceKey: string, siteSlug: string,
   return {
     workspace: { key: workspace.key, slug: workspace.slug, name: workspace.name, members: [], sites: workspace.sites },
     project,
-    site: { collections: site.collections, slug: site.slug, name: site.name, siteUrl: site.siteUrl, previewImageUrl: site.previewImageUrl, features: site.features, forms: site.forms, config: site.config, shop: site.shop },
+    site: { collections: site.collections, slug: site.slug, name: site.name, siteUrl: site.siteUrl, previewImageUrl: site.previewImageUrl, features: site.features, forms: site.forms, config: site.config, shop: site.shop, ...(archived && { archived }) },
     agency: doc
   };
+}
+
+function selectSite(doc: AgencyDocument, workspaceKey: string, siteSlug: string, includeArchived: boolean) {
+  const workspace = doc.workspaces.find(({ key }) => key === workspaceKey);
+  const site = workspace?.sites.find(({ slug }) => slug === siteSlug);
+  if (site || !includeArchived) return { workspace, site };
+  return { workspace, site: workspace?.archivedSites?.find((entry) => entry.site.slug === siteSlug)?.site, archived: true as const };
 }
 
 /** Each site needs its own database when hosted, and no two sites may share one. */

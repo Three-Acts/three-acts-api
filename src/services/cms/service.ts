@@ -1457,6 +1457,13 @@ export async function publishQueued(collectionId?: string, reviewed?: ReviewedRe
     result = { published };
   }
 
+  const changed = result.published ? collections.filter(({ id }) => queued.get(id)?.length).map(({ id }) => id) : [];
+  const journalRebuildFailures = await finishPublish(changed);
+  return journalRebuildFailures.length ? { ...result, journalRebuildFailures } : result;
+}
+
+/** What follows once these collections went live: deleted files, and the websites that read this journal. */
+export async function finishPublish(changed: string[]): Promise<JournalRebuildFailure[]> {
   // Files deleted before this publish are due once content read after it is
   // live. Stamped once the records are promoted, so a deployment that started
   // reading during the promotions doesn't count.
@@ -1472,12 +1479,7 @@ export async function publishQueued(collectionId?: string, reviewed?: ReviewedRe
     await collectDeletedFilesQuietly(new Date(Date.parse(publishedAt) - cacheWindow).toISOString());
   }
 
-  if (result.published) {
-    const changed = collections.filter(({ id }) => queued.get(id)?.length).map(({ id }) => id);
-    const journalRebuildFailures = await rebuildJournalReaders(changed);
-    if (journalRebuildFailures.length) return { ...result, journalRebuildFailures };
-  }
-  return result;
+  return rebuildJournalReaders(changed);
 }
 
 /**

@@ -1,4 +1,4 @@
-import { LEGACY_SITE_FEATURES, SHOP_FEATURES, parseSiteFeatures, type SiteFeature, type SiteFeatureSettings } from "../../contracts/site-contract.js";
+import { LEGACY_SITE_FEATURES, SHOP_FEATURES, SITE_FEATURES, parseSiteFeatures, type SiteFeature, type SiteFeatureSettings } from "../../contracts/site-contract.js";
 import {
   adminMembers,
   agencyCapabilities,
@@ -692,15 +692,16 @@ type UpdateSiteFeatureTarget = SiteFeatureTarget & {
   features: unknown;
   /** The site's shop has just been installed, or already was. */
   shopInstalled?: boolean;
-  validate?: (workspace: Workspace, site: Site, features: readonly SiteFeature[]) => void;
+  /** `removed` lists what this save switches off. */
+  validate?: (workspace: Workspace, site: Site, features: readonly SiteFeature[], removed: readonly SiteFeature[]) => void;
 };
 
-/** Settings that can't be read count as a shop, so saving over them still starts the closing time. */
-function hasCommerce(site: Site, inherited?: () => SiteFeature[]): boolean {
+/** Settings that can't be read count as everything, so saving over them skips no check and still closes the shop. */
+function savedFeatures(site: Site, inherited?: () => SiteFeature[]): readonly SiteFeature[] {
   try {
-    return configuredSiteFeatureSettings(site, inherited).features.includes("commerce");
+    return configuredSiteFeatureSettings(site, inherited).features;
   } catch {
-    return true;
+    return SITE_FEATURES;
   }
 }
 
@@ -708,7 +709,7 @@ export const setSiteFeatures: Command<UpdateSiteFeatureTarget, SiteFeatureSettin
   const workspace = workspaceFor(doc, context, input.key);
   if (!workspaceCapabilities(doc, context.actorId, workspace).manageSites) throw forbidden();
   const site = requireSite(workspace, input.siteSlug);
-  const wasSelling = hasCommerce(site, input.inherited);
+  const previous = savedFeatures(site, input.inherited);
   if (input.features === null) {
     delete site.features;
   } else {
@@ -720,9 +721,10 @@ export const setSiteFeatures: Command<UpdateSiteFeatureTarget, SiteFeatureSettin
   }
   if (input.shopInstalled) site.shop = true;
   const settings = configuredSiteFeatureSettings(site, input.inherited);
-  input.validate?.(workspace, site, settings.features);
+  const removed = previous.filter((feature) => !settings.features.includes(feature));
+  input.validate?.(workspace, site, settings.features, removed);
   if (settings.features.includes("commerce")) delete site.shopOffAt;
-  else if (wasSelling) site.shopOffAt = context.now;
+  else if (removed.includes("commerce")) site.shopOffAt = context.now;
   return settings;
 };
 

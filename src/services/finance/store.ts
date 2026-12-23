@@ -86,7 +86,10 @@ export interface AttemptStore {
   releaseTest(attempt: CheckoutAttempt): Promise<CheckoutAttempt>;
   /** Ends an open attempt on a person's word, with what the website last said about its payment. */
   close(attempt: CheckoutAttempt, actor: string, found: ClosedPayment): Promise<CheckoutAttempt>;
-  /** Lists a refused payment for a person when its attempt has ended. An open, paid or handled attempt stays as it is. */
+  /**
+   * Lists a refused payment for a person when its attempt has ended. An open
+   * attempt only remembers the amount. A paid or handled one stays as it is.
+   */
   flag(session: HostedSession, issue: RefusedPayment): Promise<void>;
   handleLatePayment(siteKey: string, id: string, actor: string): Promise<CheckoutAttempt>;
   settle(session: HostedSession & { status: "paid" | "failed" | "expired" }, provider: string): Promise<CheckoutAttempt>;
@@ -200,9 +203,10 @@ export function paymentStore(): AttemptStore {
       p_site_key: attempt.site_key, p_id: attempt.id, p_actor: actor,
       p_reference: reference, p_issue: issue, p_payable_until: payableUntil
     }),
-    async flag({ siteKey, attemptId, reference }, issue) {
+    async flag({ siteKey, attemptId, reference, amountMinor, currency }, issue) {
       const { error } = await client.rpc("finance_flag_payment", {
-        p_site_key: siteKey, p_id: attemptId, p_reference: reference, p_issue: issue
+        p_site_key: siteKey, p_id: attemptId, p_reference: reference, p_issue: issue,
+        p_reported_minor: amountMinor, p_reported_currency: currency
       });
       if (error) paymentStoreError(error);
     },

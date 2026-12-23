@@ -10,13 +10,17 @@ declare
   picked text; condition text; ordering text; names text[]; routine record; arguments text;
 begin
   if coalesce((input->>'archived')::boolean,false) then
-    -- Before a workspace is deleted, its archived sites are checked for payments
-    -- that still need a person. Nothing else can be read there.
-    if actor_id is not null or operation is distinct from 'select' or input->>'table' is distinct from 'finance_checkout_attempts' then
+    -- Payments that were under way when a site was archived still settle there.
+    -- Nothing else can be read or changed, and no checkout can start.
+    if actor_id is not null or not coalesce(
+      (operation='select' and input->>'table'='finance_checkout_attempts') or
+      (operation='call' and input->>'name' in ('finance_claim_recovery','finance_defer_recovery','finance_record_session',
+        'finance_settle_checkout','finance_flag_payment','finance_record_refund')),false) then
       raise sqlstate 'PT403' using message='Operation denied';
     end if;
-    select s.schema_name into shop from source_private.shops s where s.workspace=ws and s.site=website;
-    if not found then raise sqlstate 'PT503' using message='Shop not installed'; end if;
+    select s.schema_name into shop from source_private.shops s where s.workspace=ws and s.site=website
+      and s.position=(select max(t.position) from source_private.shop_template t);
+    if not found then raise sqlstate 'PT503' using message='Shop needs an update'; end if;
   else
     shop := source_private.shop_schema(ws,website,actor_id,session_nonce);
   end if;

@@ -62,7 +62,7 @@ test("finance rejects anonymous local fallbacks and short service tokens", (t) =
   check("a".repeat(32));
 });
 
-test("recovery works while the shop is switched off, redacts the queue and settles a missed paid payment", async (t) => {
+test("recovery works while the shop is switched off, names the order and settles a missed paid payment", async (t) => {
   const website = await fakeWebsite(t, { WORKSPACE_TENANT__SITE_SHOP_PLATFORM_FEATURES: "forms" });
   website.refuse = { describe: "payments_off" };
   let settlements = 0;
@@ -70,11 +70,16 @@ test("recovery works while the shop is switched off, redacts the queue and settl
   const createdAt = new Date(Date.now() - 3 * 3600_000).toISOString();
   website.account.mode = "live";
   website.payments.push({ attemptId: id, reference: "pay_original", status: "paid", amountMinor: 500, currency: "zar" });
+  const line = { slug: "mug", sku: "M-1", title: "Mug", quantity: 2, unitPrice: 2.5, lineTotal: 5, currency: "ZAR" };
   const row = {
     id, provider: "fixture", mode: "live", status: "pending", site_key: fakeSite, created_at: createdAt,
     amount_minor: 500, currency: "zar", provider_reference: "pay_original",
-    checkout_payload: { provider: { email: "private@example.test" } }, recovery_count: 0,
-    recovery_after: null, recovery_issue: null
+    checkout_payload: {
+      order: { customer_name: "Amina", customer_email: "amina@example.test", customer_phone: "private", items: JSON.stringify([line]) },
+      provider: { email: "private@example.test" }
+    },
+    order_number: "A-1", unpaid_order: null, reported_minor: null as number | null, reported_currency: null as string | null,
+    recovery_count: 0, recovery_after: null, recovery_issue: null as string | null
   };
   t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input);
@@ -95,10 +100,22 @@ test("recovery works while the shop is switched off, redacts the queue and settl
   });
 
   await website.onSite(async () => {
-    assert.deepEqual(await recoveryQueue(), {
-      available: true, more: false,
-      attempts: [{ id, provider: "fixture", reference: "pay_original", status: "pending", createdAt, overdue: true, checks: 0, nextCheck: null, issue: null }]
-    });
+    const listed = {
+      id, provider: "fixture", reference: "pay_original", status: "pending", createdAt, overdue: true, checks: 0, nextCheck: null, issue: null,
+      orderNumber: "A-1", amount: 5, currency: "ZAR", customerName: "Amina", customerEmail: "amina@example.test",
+      items: [{ name: "Mug", quantity: 2 }], paid: null
+    };
+    assert.deepEqual(await recoveryQueue(), { available: true, more: false, attempts: [listed] });
+    // The provider's amount is news only when it is another one.
+    for (const [reported_minor, reported_currency, paid] of [
+      [450, "zar", { amount: 4.5, currency: "ZAR" }], [500, "usd", { amount: 5, currency: "USD" }], [500, "zar", null]
+    ] as const) {
+      Object.assign(row, { reported_minor, reported_currency, recovery_issue: "mismatch" });
+      assert.deepEqual(await recoveryQueue(), { available: true, more: false, attempts: [{ ...listed, issue: "mismatch", paid }] });
+    }
+    Object.assign(row, { reported_minor: 450, recovery_issue: null, mode: "demo" });
+    assert.deepEqual(await recoveryQueue(), { available: true, more: false, attempts: [{ ...listed, test: true }] });
+    row.mode = "live";
     assert.equal((await recoverPayments()).paid, 1);
     assert.equal((await recoverPayments()).checked, 0);
     assert.equal(settlements, 1);

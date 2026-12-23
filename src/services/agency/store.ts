@@ -83,6 +83,19 @@ export class FileAgencyStore implements AgencyStore {
 }
 
 const ROW_ID = "agency";
+/** The database answers with the last `schema/shared` file whose checks it has. This API needs 008. */
+const SHARED_SCHEMA = 8;
+
+/** The database names the field in `details` when its saved values rule the change out. */
+function schemaRefusal({ message, details }: { message: string; details: string | null }) {
+  if (message === "Text has paragraphs") {
+    return conflict("text_has_paragraphs", `“${details}” has paragraphs in saved items, so it can’t become short text.`);
+  }
+  if (message === "Field is empty") {
+    return conflict("field_is_empty", `“${details}” is empty in some items. Fill it in everywhere before you make it required.`);
+  }
+  return conflict("schema_in_use", "Empty the collection or clear all draft and live field values before removal.");
+}
 
 /** One row in `agency_documents` (see `schema/agency`). */
 export class SupabaseAgencyStore implements AgencyStore {
@@ -93,9 +106,9 @@ export class SupabaseAgencyStore implements AgencyStore {
     this.client = createClient(url, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
   }
 
-  async schemaRemovalEnabled() {
+  async schemaGuardsInstalled() {
     const { data, error } = await this.client.rpc("source_schema_guard").abortSignal(AbortSignal.timeout(4000));
-    return !error && data === true;
+    return !error && data === SHARED_SCHEMA;
   }
 
   async read(): Promise<StoredAgency | null> {
@@ -119,9 +132,7 @@ export class SupabaseAgencyStore implements AgencyStore {
       .eq("id", ROW_ID)
       .eq("version", expected)
       .select("version");
-    if (error?.code === "PT409") {
-      throw conflict("schema_in_use", "Empty the collection or clear all draft and live field values before removal.");
-    }
+    if (error?.code === "PT409") throw schemaRefusal(error);
     if (error) throw new Error(`Agency store write failed: ${error.message}`);
     return data?.length ? version : null;
   }

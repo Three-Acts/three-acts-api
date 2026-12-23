@@ -177,82 +177,103 @@ test("site routes rename, archive, restore and duplicate for the people allowed 
   assert.deepEqual(copied.sites.at(-1), { slug: "copy", name: "Copy", projectKey: "copy" });
 });
 
-test("a site with a shop is archived or deleted only once the shop is off, a minute has passed and no payment is open", async t => {
+test("a shop is archived in one step, and its workspace is deleted only once every shop is closed and settled", async t => {
   const database = "https://database.example.test";
   const prefix = "WORKSPACE_CEDAR_HOUSE__SITE_SHOP_";
   setup(t, { [prefix + "SUPABASE_URL"]: database, [prefix + "SUPABASE_SERVICE_ROLE_KEY"]: "database-fixture" });
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-22T08:00:00.000Z") });
-  type Row = { status: string; recovery_issue: string | null; payable_until: string | null };
-  let open: Row[] | { status: number; code: string } = [];
-  const row = (status: string, recovery_issue: string | null = null, payable_until: string | null = null) => ({ status, recovery_issue, payable_until });
+  type Row = { status: string; recovery_issue: string | null; payable_until: string | null; created_at: string };
+  let found: Row[] | { status: number; code: string } = [];
+  const row = (status: string, recovery_issue: string | null = null, payable_until: string | null = null): Row =>
+    ({ status, recovery_issue, payable_until, created_at: new Date().toISOString() });
+  let products = 1;
   t.mock.method(globalThis, "fetch", async (input: URL | string) => {
     const url = new URL(input);
     assert.equal(url.origin, database);
-    if (!Array.isArray(open)) return Response.json({ code: open.code, message: "fixture" }, { status: open.status });
+    if (!url.pathname.endsWith("/finance_checkout_attempts")) {
+      return Response.json([], { headers: { "Content-Range": `*/${url.pathname.endsWith("/products") ? products : 0}` } });
+    }
+    if (!Array.isArray(found)) return Response.json({ code: found.code, message: "fixture" }, { status: found.status });
     assert.equal(url.searchParams.get("site_key"), "eq.cedar-house/shop");
     assert.equal(url.searchParams.get("or"),
       `(status.eq.reserved,status.eq.pending,recovery_issue.not.is.null,payable_until.not.lte.${new Date().toISOString()})`);
-    return Response.json(open, { headers: { "Content-Range": `0-0/${open.length}` } });
+    return Response.json(found, { headers: { "Content-Range": `0-0/${found.length}` } });
   });
   const shop = sites + "/shop";
   const archive = () => api("DELETE", shop, hannah);
+  const restore = async () => data(await api("POST", shop + "/restore", hannah, {}));
   const remove = () => api("DELETE", "workspaces/cedar-house", ama);
-  const sell = async (features: string[]) => assert.equal((await api("PATCH", shop + "/features", hannah, { features })).status, 200);
-  const closedAt = async () => (await loadAgency({ fresh: true })).doc.workspaces.find(({ key }) => key === "cedar-house")!
-    .sites.find(({ slug }) => slug === "shop")!.shopOffAt;
+  const stored = async () => (await loadAgency({ fresh: true })).doc.workspaces.find(({ key }) => key === "cedar-house")!
+    .sites.find(({ slug }) => slug === "shop")!;
+  const unsettled = async (attempt: () => Promise<Result>) => refused(await attempt(), 409, "payments_unsettled").message;
 
   // The other sites have no database, so they never had a shop.
   data(await api("DELETE", sites + "/journal", hannah));
-  for (const attempt of [archive, remove]) assert.match(refused(await attempt(), 409, "shop_active").message, /^Turn off the shop on /);
-  await sell(["forms"]);
-  const first = await closedAt();
-  assert.equal(first, "2026-12-22T08:00:00.000Z");
-  for (const attempt of [archive, remove]) assert.match(refused(await attempt(), 409, "shop_closing").message, /Wait a minute/);
-  t.mock.timers.tick(59_000);
-  await sell([]);
-  assert.equal(await closedAt(), first, "another change keeps the original time");
-  refused(await archive(), 409, "shop_closing");
-  t.mock.timers.tick(1000);
-  // Each case says what a person can do about it.
+  assert.equal(refused(await remove(), 409, "shop_active").message, "Archive Shop first. Then wait a minute and try again.");
+
+  // Only what a person has to do keeps a shop from being archived. Open payments settle afterwards.
   const page = row("expired", null, new Date(Date.now() + 40 * 60_000).toISOString());
+  const late = "Money arrived for 1 checkout on Shop after it ended. Check it at the top of Orders, then mark it as handled.";
   const cases: [Row[], string][] = [
-    [[row("reserved"), row("pending", "unavailable")],
-      "2 payments are still open on Shop. Wait for them to finish, or check them in the payment review list."],
-    [[row("expired", "late_payment")],
-      "Money arrived for 1 checkout on Shop after it ended. Check it in the payment review list, then mark it as handled."],
-    [[page],
+    [[row("expired", "late_payment"), row("pending")], late],
+    [[page, row("reserved")],
       "1 payment on Shop was closed, but the customer’s payment page may still be open. Wait up to 40 minutes, then try again."],
     [[page, page, row("failed", "mismatch"), row("expired", "credentials"), row("pending")],
-      "1 payment is still open on Shop. Wait for it to finish, or check it in the payment review list. " +
-      "Money arrived for 2 checkouts on Shop after they ended. Check them in the payment review list, then mark them as handled. " +
+      "Money arrived for 2 checkouts on Shop after they ended. Check them at the top of Orders, then mark them as handled. " +
       "2 payments on Shop were closed, but the customers’ payment pages may still be open. Wait up to 40 minutes, then try again."]
   ];
   for (const [rows, message] of cases) {
-    open = rows;
-    for (const attempt of [archive, remove]) assert.equal(refused(await attempt(), 409, "payments_unsettled").message, message);
+    found = rows;
+    assert.equal(await unsettled(archive), message);
   }
-  open = { status: 500, code: "XX000" };
+  found = { status: 500, code: "XX000" };
   refused(await archive(), 503, "payment_attempts_unavailable");
-  open = [];
-
-  // Selling again starts over.
-  await sell(["commerce"]);
-  assert.equal(await closedAt(), undefined);
-  refused(await archive(), 409, "shop_active");
-  await sell([]);
-  refused(await archive(), 409, "shop_closing");
-  t.mock.timers.tick(60_000);
+  found = [row("reserved"), row("pending", "unavailable")];
   refused(await api("DELETE", shop, daniel), 403, "forbidden");
-  // A database whose payment tables were never installed has no payments.
-  open = { status: 404, code: "PGRST205" };
+  const before = await stored();
+  data(await archive());
+  await restore();
+  assert.deepEqual(await stored(), before, "the shop comes back as it was, still selling");
+  refused(await remove(), 409, "shop_active");
   data(await archive());
 
-  // An archived site is checked too, although nobody can open it.
-  open = [row("expired", "late_payment")];
-  assert.match(refused(await remove(), 409, "payments_unsettled").message, /^Money arrived for 1 checkout .* Shop is archived, so restore it first\.$/);
-  open = { status: 500, code: "XX000" };
+  // Deleting waits for all of it: nothing settles a payment once the workspace is gone.
+  assert.match(refused(await remove(), 409, "shop_closing").message, /^Shop was archived less than a minute ago\. Wait a minute /);
+  t.mock.timers.tick(59_000);
+  refused(await remove(), 409, "shop_closing");
+  t.mock.timers.tick(1000);
+  assert.equal(await unsettled(remove), "2 payments are still open on Shop. Wait for them to finish.");
+  found = [page];
+  assert.match(await unsettled(remove), /Wait up to 39 minutes, then try again\.$/);
+  // Nobody can open an archived site, so it has to come back once a person is needed.
+  found = [row("expired", "late_payment")];
+  assert.equal(await unsettled(remove), late + " Shop is archived, so restore it first.");
+  found = [row("pending")];
+  t.mock.timers.tick(2 * 60 * 60_000);
+  assert.equal(await unsettled(remove),
+    "1 payment is still open on Shop. Wait for it to finish, or check it at the top of Orders. Shop is archived, so restore it first.");
+  found = { status: 500, code: "XX000" };
   refused(await remove(), 503, "payment_attempts_unavailable");
-  open = [];
+
+  // A shop that is switched off is closed too, and archiving it doesn't start another minute.
+  await restore();
+  found = [];
+  products = 0;
+  const sell = async (features: string[]) => assert.equal((await api("PATCH", shop + "/features", hannah, { features })).status, 200);
+  await sell(["forms"]);
+  const { shopOffAt } = await stored();
+  assert.equal(shopOffAt, new Date().toISOString());
+  assert.match(refused(await remove(), 409, "shop_closing").message, /^The shop on Shop was turned off less than a minute ago\./);
+  t.mock.timers.tick(59_000);
+  await sell([]);
+  assert.equal((await stored()).shopOffAt, shopOffAt, "another change keeps the original time");
+  refused(await remove(), 409, "shop_closing");
+  t.mock.timers.tick(1000);
+  found = [row("pending")];
+  assert.equal(await unsettled(remove), "1 payment is still open on Shop. Wait for it to finish, or check it at the top of Orders.");
+  data(await archive());
+  // A database whose payment tables were never installed has no payments.
+  found = { status: 404, code: "PGRST205" };
   assert.equal((await remove()).status, 200);
 });
 

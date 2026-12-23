@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { fakeSite, fakeWebsite } from "../../services/finance/fake-website.js";
+import { runPublicationSchedules } from "../../services/publishing/schedule-worker.js";
 import payments from "./payments.js";
 
 const CRON_SECRET = "server-only-test-worker-secret-12345678";
@@ -64,4 +65,11 @@ test("one scheduled call checks every shop in the directory and reports the ones
   assert.deepEqual((await tick("Bearer " + CRON_SECRET)).body.data, {
     sites: 4, checked: 0, paid: 0, failed: 0, expired: 0, pending: 0, credentials: 0, mismatch: 0, unavailable: 0, review: ["tenant/late"]
   });
+
+  // An archived shop still settles what was under way.
+  row.status = "pending";
+  website.archive();
+  const { sites: checkedSites, paid } = (await tick("Bearer " + CRON_SECRET)).body.data as { sites: number; paid: number };
+  assert.deepEqual([checkedSites, paid, row.status], [1, 1, "paid"]);
+  assert.deepEqual(await runPublicationSchedules(), { sites: 0 }, "nothing else runs for an archived site");
 });

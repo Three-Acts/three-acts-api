@@ -12,11 +12,23 @@ export type SiteFeaturesResponse = {
   managesShopAccounts?: boolean;
   managesAnalytics?: boolean;
 };
-/** `available` lists what this website can turn on. Older API versions leave it out. */
-export type SiteFeatureSettings = { features: SiteFeature[]; override: SiteFeature[] | null; available?: SiteFeature[] };
+/**
+ * What a switched-on feature holds: forms with a definition or messages,
+ * products, customers, and 1 when an analytics provider is set. Zero is left
+ * out. A feature in use can't be switched off.
+ */
+export type FeatureUse = { forms?: number; commerce?: number; auth?: number; analytics?: number };
+/**
+ * `available` lists what this website can turn on, and `defaults` which of
+ * those it gets without a choice of its own. `defaults` is left out when the
+ * server's configuration can't be read. Older API versions leave out both, and `inUse` too.
+ */
+export type SiteFeatureSettings = {
+  features: SiteFeature[]; override: SiteFeature[] | null; available?: SiteFeature[]; defaults?: SiteFeature[]; inUse?: FeatureUse;
+};
 export type UpdateSiteFeaturesRequest = { features: SiteFeature[] | null };
 
-/** Administrator-only, intentionally excludes customer, request and provider session data. */
+/** For administrators only: it names the customer and the order. Leaves out provider session data. */
 export type RecoveryAttempt = {
   id: string;
   provider: string;
@@ -33,6 +45,18 @@ export type RecoveryAttempt = {
    * and `credentials` also mean that money was reported. None of them has an order.
    */
   issue: "credentials" | "mismatch" | "unavailable" | "late_payment" | null;
+  orderNumber: string;
+  /** What the order costs, in major units like an order's total. */
+  amount: number;
+  /** Upper case. */
+  currency: string;
+  customerName: string;
+  customerEmail: string;
+  items: { name: string; quantity: number }[];
+  /** With `mismatch`: what the provider reported, when that is another amount or currency. */
+  paid: { amount: number; currency: string } | null;
+  /** The website took this payment in test mode. */
+  test?: true;
 };
 export type RecoveryQueueResponse = { available: false } | { available: true; attempts: RecoveryAttempt[]; more: boolean };
 

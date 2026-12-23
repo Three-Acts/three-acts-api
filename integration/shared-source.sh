@@ -24,10 +24,13 @@ run_query -f schema/shared/004_staging.sql
 run_query -f schema/shared/005_forms.sql
 run_query -f schema/shared/006_shops.sql
 run_query -f schema/shared/007_shop_template.sql >/dev/null
+# The second time changes nothing.
+for _ in first second; do run_query -f schema/shared/008_dashboard.sql; done
 # Concurrent sessions. They add template steps, so they use a copy.
 run_query -c 'create database races template postgres'
 node integration/shared-races.mjs "$base" races
 run_query -f integration/shared-forms.sql
+run_query -f integration/shared-dashboard.sql
 run_query -f integration/shared-source.sql
 run_query -f integration/shared-shops.sql
 # Applying the template again is the whole upgrade: it changes no shop that is

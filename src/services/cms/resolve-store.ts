@@ -54,8 +54,8 @@ function resolveBackendName(envValue: string | undefined): BackendName {
  * Loaded on demand so production bundles never evaluate it.
  */
 async function loadDevSeed() {
-  const { cloneSeedCollections } = await import("../../domains/cms-schema/seed/index.js");
-  return cloneSeedCollections();
+  const { devSeed } = await import("./dev-seed.js");
+  return devSeed();
 }
 
 const dataStores = new Map<string, CmsDataStore>();

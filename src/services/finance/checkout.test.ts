@@ -435,6 +435,7 @@ test("closing an attempt whose paid payment can't be accepted releases its stock
       assert.deepEqual(await f.close(), closed);
       assert.deepEqual(await f.close(), closed);
       assert.deepEqual([f.issue(), f.current().provider_reference], ["mismatch", "pay_1"]);
+      assert.deepEqual(f.reported, [{ amountMinor: 1, currency: "zar", issue: "mismatch" }]);
       assert.deepEqual(f.counts, { reserved: 1, settled: 0, released: 1, late: 1, refunds: 0 });
       assert.deepEqual(await f.handle(), closed);
       assert.equal(f.issue(), null);

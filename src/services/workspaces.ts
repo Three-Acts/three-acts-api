@@ -272,26 +272,17 @@ export function requireWorkspace(): Workspace {
   return workspace;
 }
 
-/**
- * Runs for an archived site, which no request can select. Only for the check of
- * its payments before the workspace is deleted.
- */
-export function withArchivedSite<T>(workspaceKey: string, site: Site, run: () => T): T {
-  return context.run({
-    workspace: { key: workspaceKey, slug: workspaceKey, name: workspaceKey, members: [], sites: [site] },
-    project: { key: site.slug, name: site.name, legacy: true }, site
-  }, run);
-}
-
 function header(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
+/** `includeArchived` is only for payments that were under way when a site was archived. Nothing else may reach one. */
 export function withWorkspace<T>(
   request: Pick<VercelRequest, "headers">,
   required: boolean,
   run: () => T | Promise<T>,
-  fresh = false
+  fresh = false,
+  includeArchived = false
 ): T | Promise<T> {
   if (isHosted() && !workspacesEnabled()) {
     throw new ApiError(503, "workspaces_unconfigured", "Hosted platform routes require a registered workspace.");
@@ -308,7 +299,7 @@ export function withWorkspace<T>(
   if (agencyEnabled()) {
     // Loaded on demand: most deployments without the agency store never need it.
     return import("./agency/service.js")
-      .then(({ resolveAgencyScope }) => resolveAgencyScope(workspaceKey ?? DEFAULT_WORKSPACE, siteSlug ?? MAIN_SITE_SLUG, fresh || Boolean(request.headers.authorization)))
+      .then(({ resolveAgencyScope }) => resolveAgencyScope(workspaceKey ?? DEFAULT_WORKSPACE, siteSlug ?? MAIN_SITE_SLUG, fresh || Boolean(request.headers.authorization), includeArchived))
       .then((scope) => context.run(scope, run));
   }
 

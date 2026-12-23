@@ -20,8 +20,18 @@ import { withWorkspace } from "../src/services/workspaces.ts";
 const socket = process.argv[2];
 assert.match(socket, /^\/tmp\/source-shared\.[a-zA-Z0-9]+$/);
 function query(sql) {
-  return execFileSync("psql", ["-X", "-qAt", "-h", socket, "-U", "fixture", "-v", "ON_ERROR_STOP=1", "postgres"],
+  return execFileSync("psql", ["-X", "-qAt", "-h", socket, "-U", "fixture", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose", "postgres"],
     { input: sql, encoding: "utf8", stdio: "pipe" }).trim();
+}
+/** Answers like PostgREST, which passes on what a function raised. Anything else is a broken test. */
+function answer(sql) {
+  try {
+    return new Response(query(sql), { headers: { "Content-Type": "application/json" } });
+  } catch (error) {
+    const [, code, message] = /ERROR: +(PT\d{3}): (.*)/.exec(error.stderr) ?? [];
+    if (!code) throw error;
+    return Response.json({ code, message, details: /^DETAIL: +(.*)$/m.exec(error.stderr)?.[1] ?? null }, { status: Number(code.slice(2)) });
+  }
 }
 const literal = value => value == null ? "null" : "'" + String(value).replaceAll("'", "''") + "'";
 let rebuilds = 0;
@@ -45,31 +55,25 @@ globalThis.fetch = async (url, init) => {
     assert.fail(target.pathname);
   }
   assert.equal(target.origin, "https://shared.invalid");
-  const json = result => new Response(result, { headers: { "Content-Type": "application/json" } });
   if (target.pathname === "/rest/v1/agency_documents") {
     if (init.method === "GET") {
-      return json(query("select jsonb_agg(jsonb_build_object('version',version,'document',document)) from public.agency_documents where id='agency';"));
+      return answer("select jsonb_agg(jsonb_build_object('version',version,'document',document)) from public.agency_documents where id='agency';");
     }
     assert.equal(init.method, "PATCH");
     const { version, document } = JSON.parse(init.body);
     assert.equal(target.searchParams.get("version"), "eq." + (version - 1));
-    try {
-      return json(query("update public.agency_documents set document=" + literal(JSON.stringify(document)) +
-        ",version=" + literal(version) + " where id='agency' and version=" + literal(version - 1) +
-        " returning jsonb_build_array(jsonb_build_object('version',version));"));
-    } catch (e) {
-      if (!/Collection is not empty|Field still has values/.test(e.stderr)) throw e;
-      return Response.json({ code: "PT409", message: "Still in use" }, { status: 409 });
-    }
+    return answer("update public.agency_documents set document=" + literal(JSON.stringify(document)) +
+      ",version=" + literal(version) + " where id='agency' and version=" + literal(version - 1) +
+      " returning jsonb_build_array(jsonb_build_object('version',version));");
   }
   if (target.pathname === "/rest/v1/rpc/source_schema_guard") {
-    return json(query("set role service_role; select to_jsonb(public.source_schema_guard());"));
+    return answer("set role service_role; select to_jsonb(public.source_schema_guard());");
   }
   const method = target.pathname.split("/").at(-1);
   assert.ok(["source_cms", "source_history", "source_staging"].includes(method));
   const { ws, website, actor_id, session_nonce, operation, input } = JSON.parse(init.body);
   const args = [ws, website, actor_id, session_nonce, operation, JSON.stringify(input)].map(literal);
-  return json(query("set role service_role; select public." + method + "(" + args.join(",") + ");"));
+  return answer("set role service_role; select public." + method + "(" + args.join(",") + ");");
 };
 
 Object.assign(process.env, {
@@ -217,8 +221,12 @@ try {
   assert.equal(rebuilds, 1);
   assert.equal((await asAdmin("get_deployment_status", { target: "production", id: "dpl_fixture" })).state, "BUILDING");
   assert.equal((await live()).records[0].values.tickets, 10);
-  const versions = await asAdmin("list_versions", { limit: 1, offset: 1 });
-  assert.equal(versions.versions[0].revision, release.revision);
+  const { versions } = await asAdmin("list_versions");
+  assert.deepEqual(versions.map(({ revision, event, itemCount, restoredFrom }) => [revision, event, itemCount, restoredFrom]), [
+    [second.revision, "production", 1, null], [staged.revision, "staging", 1, null], [release.revision, "production", 1, null]
+  ]);
+  assert.equal(versions[0].actor, owner.id);
+  assert.deepEqual((await asAdmin("list_versions", { limit: 1, offset: 2 })).versions, [versions[2]]);
   assert.equal((await asAdmin("get_version", { revision: second.revision, ...selection })).records[0].values.tickets, 10);
   const restore = { ...selection, revision: release.revision, confirm: true };
   await asAdmin("restore_item_version", { ...restore, expectedModifiedAt: before.modifiedAt }, 409);
@@ -269,7 +277,8 @@ try {
   setBlobStoreForTests({
     name: "memory",
     async upload({ path, contentType }) { const key = siteFileKey(path, contentType); return { path: key, url: prefix + key }; },
-    locate(url) { return url.startsWith(prefix) ? { bucket: "fixture", path: url.slice(prefix.length) } : null; }
+    locate(url) { return url.startsWith(prefix) ? { bucket: "fixture", path: url.slice(prefix.length) } : null; },
+    async exists() { return true; }
   });
   const image = { fileName: "a.webp", assetName: "Cover", contentType: "image/webp", data: "YQ==", confirm: true };
   const cover = await asAdmin("upload_asset", image);
@@ -360,9 +369,9 @@ try {
   await asEditor("set_item_status", { collectionId: rooms.id, recordIds: [waiting.id], publishStatus: "queued_to_publish", confirm: true });
 
   // Preview: live content, the queue and one chosen record.
-  const session = async (path, bearer, body) => {
+  const session = async (path, bearer, body, site = "journal") => {
     const res = await originalFetch(new URL(path, endpoint), { method: body ? "POST" : "GET", ...(body && { body: JSON.stringify(body) }), headers: {
-      "content-type": "application/json", authorization: "Bearer " + bearer, "x-workspace": w.key, "x-site": "journal"
+      "content-type": "application/json", authorization: "Bearer " + bearer, "x-workspace": w.key, "x-site": site
     } });
     return { status: res.status, ...await res.json() };
   };
@@ -403,6 +412,112 @@ try {
   assert.equal(query("select count(*) from source_private.checkpoints where workspace='cedar-house' and site='harbour'"), "1");
   assert.equal((await run("harbour", false, () => listPublishedRecords("site-settings", {}))).total, 1);
   console.log("Passed initial published settings for a new site");
+
+  // The same site, restored as a whole.
+  const site = "harbour";
+  for (const [name, value] of Object.entries(process.env)) {
+    if (name.includes("__SITE_JOURNAL_")) process.env[name.replace("__SITE_JOURNAL_", "__SITE_HARBOUR_")] = value;
+  }
+  const harbour = (name, args, failure) => asAdmin(name, { site, ...args }, failure);
+  const bio = { key: "bio", label: "Bio", type: "textarea" };
+  const photo = { key: "photo", label: "Photo", type: "image" };
+  const people = "custom-people";
+  const past = { id: "custom-past", label: "Past", fields: [] };
+  const define = (expectedVersion, fields, others = [], failure) =>
+    harbour("update_site_schema", { expectedVersion, collections: [{ id: people, label: "People", fields }, ...others] }, failure);
+  const add = (collectionId, fields) => harbour("create_item", { collectionId, values: fields });
+  const item = (recordId, collectionId = people) => harbour("get_item", { collectionId, recordId });
+  const change = async (id, fields) => harbour("update_item", { collectionId: people, recordId: id, expectedModifiedAt: (await item(id)).modifiedAt, values: fields });
+  const remove = async (collectionId, id) => harbour("delete_item", { collectionId, recordId: id, expectedModifiedAt: (await item(id, collectionId)).modifiedAt, confirm: true });
+  const publishAll = async (...queues) => {
+    for (const [collectionId, ...recordIds] of queues) await harbour("set_item_status", { collectionId, recordIds, publishStatus: "queued_to_publish", confirm: true });
+    return harbour("publish_site", { ...production, reviewed: (await harbour("review_queue")).reviewed });
+  };
+  await define(0, [bio, photo], [past]);
+  const portrait = await harbour("upload_asset", { ...image, fileName: "portrait.webp", assetName: "Portrait" });
+  const face = { photo: portrait.values.file };
+  const [ada, ben, gone] = [
+    await add(people, { title: "Ada", slug: "ada", bio: "One\nTwo", ...face }), await add(people, { title: "Ben", slug: "ben", bio: "Short", ...face }),
+    await add(past.id, { title: "Gone", slug: "gone" })
+  ];
+  const rules = "/api/cms/collections/redirect-rules/records";
+  const rule = await session(rules, adminToken, { values: { sourcePath: "/old", targetUrl: "/first", statusCode: "301" } }, site);
+  assert.equal(rule.status, 200, JSON.stringify(rule));
+  const good = await publishAll([people, ada.id, ben.id], [past.id, gone.id]);
+
+  // What the website looks like when somebody wants that version back.
+  await change(ada.id, { title: "Ada B", bio: "Changed", photo: null });
+  await remove(people, ben.id);
+  await remove(past.id, gone.id);
+  const cy = await add(people, { title: "Cy", slug: "cy", bio: "Later" });
+  query("update source_private.records set payload=jsonb_set(payload,'{values,targetUrl}','\"/second\"') where site='harbour' and collection='redirect-rules'");
+  const bad = await publishAll([people, ada.id, cy.id]);
+  await change(ada.id, { bio: "A draft" });
+  await harbour("delete_collection", { collectionId: past.id, expectedVersion: 1, confirm: true });
+  const restoreAll = (body, bearer = adminToken) => session("/api/cms/history", bearer, { revision: good.revision, confirm: true, expectedRevision: bad.revision, ...body }, site);
+  const state = () => query("select md5(string_agg(r::text,'' order by id)) from source_private.records r where site='harbour'") +
+    query("select count(*) from source_private.checkpoints where site='harbour'");
+  const untouched = state();
+  const refuses = async (status, code, body, bearer) => {
+    const { status: answered, error } = await restoreAll(body, bearer);
+    assert.deepEqual([answered, error.code], [status, code], JSON.stringify(error));
+    assert.equal(state(), untouched);
+    return error.message;
+  };
+  await refuses(403, "forbidden", {}, token);
+  for (const body of [{ confirm: undefined }, { expectedRevision: undefined }, { expectedRevision: "newest" }, { revision: undefined }]) await refuses(400, "validation", body);
+  await refuses(404, "not_found", { revision: release.revision });
+  for (const expectedRevision of [good.revision, null]) await refuses(409, "conflict", { expectedRevision });
+  // The portrait isn't used any more, so it can go. Then the old version can't come back.
+  await harbour("delete_asset", { recordId: portrait.id, expectedModifiedAt: portrait.modifiedAt, confirm: true });
+  const waitingFiles = query("select deletions from source_private.sites where workspace='cedar-house' and slug='harbour'");
+  assert.notEqual(waitingFiles, "[]");
+  const missing = await restoreAll({});
+  assert.deepEqual([missing.status, missing.error.code, missing.error.message],
+    [409, "files_missing", "A file in this version was deleted, so it can’t be restored."]);
+  query("update source_private.sites set deletions='[]' where workspace='cedar-house' and slug='harbour'");
+
+  // Two people restore at once. One of them does it.
+  const answers = await Promise.all([restoreAll({}), restoreAll({})]);
+  assert.deepEqual(answers.map(({ status }) => status).sort(), [200, 409], JSON.stringify(answers));
+  const done = answers.find(({ status }) => status === 200).data;
+  assert.deepEqual(Object.keys(done).sort(), ["publishedAt", "revision"]);
+  const { versions: [newest] } = await harbour("list_versions", { limit: 1 });
+  const { versions: all } = await harbour("list_versions");
+  assert.deepEqual(newest, { revision: done.revision, publishedAt: done.publishedAt, actor: owner.id, event: "restored",
+    restoredFrom: all.find(({ revision }) => revision === good.revision).publishedAt, itemCount: 4 });
+  assert.deepEqual(all.map(({ event }) => event), ["restored", "production", "production", "automatic"]);
+
+  const now = await item(ada.id);
+  assert.deepEqual([now.values.title, now.values.bio, now.values.photo, now.publishStatus], ["Ada", "One\nTwo", ada.values.photo, "published"]);
+  assert.deepEqual(now.liveValues, now.values);
+  const earlier = await session(`/api/cms/collections/${people}/records/${ada.id}/history`, adminToken, undefined, site);
+  assert.equal(earlier.data.versions[0].values.bio, "A draft");
+  assert.equal((await item(ben.id)).publishStatus, "published");
+  const later = await item(cy.id);
+  assert.deepEqual([later.publishStatus, later.liveValues, later.values.bio], ["not_published", null, "Later"]);
+  const served = await run(site, false, () => listPublishedRecords(people, {}));
+  assert.deepEqual(served.records.map(row => row.values.title).sort(), ["Ada", "Ben"]);
+  assert.equal((await session(rules, adminToken, undefined, site)).data.records[0].values.targetUrl, "/first");
+  assert.equal(query("select count(*) from source_private.records where site='harbour' and collection='custom-past'"), "0");
+  assert.equal((await harbour("deploy_site", { ...production, revision: done.revision })).triggered, true);
+  console.log("Passed restoring a whole website: changed, deleted, added, redirect, removed collection, missing file, conflict and rights");
+
+  // Fields change with the saved values in view, and old versions stay readable.
+  const refusal = async (...args) => { const { code, message } = await define(...args, [], 409); return [code, message]; };
+  assert.deepEqual(await refusal(2, [{ ...bio, type: "text" }, photo]),
+    ["text_has_paragraphs", "“Bio” has paragraphs in saved items, so it can’t become short text."]);
+  assert.deepEqual(await refusal(2, [bio, { ...photo, required: true }]),
+    ["field_is_empty", "“Photo” is empty in some items. Fill it in everywhere before you make it required."]);
+  await change(ada.id, { bio: "One line" });
+  await publishAll([people, ada.id]);
+  await define(2, [{ ...bio, type: "text", helpText: " One line. " }, photo]);
+  assert.equal((await harbour("read_site_schema", {})).collections[0].fields[0].helpText, "One line.");
+  const single = await harbour("restore_item_version", { collectionId: people, recordId: ben.id, revision: good.revision,
+    expectedModifiedAt: (await item(ben.id)).modifiedAt, confirm: true });
+  assert.equal(single.values.bio, "Short");
+  await define(3, [{ ...bio, required: true }, photo]);
+  console.log("Passed paragraph and empty value checks, help text and restoring one item across them");
 
   // Archiving, access changes and project deletion must all survive the directory trigger and its foreign keys.
   const agency = async (method, path, body, status = 200) => {

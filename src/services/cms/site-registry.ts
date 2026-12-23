@@ -28,7 +28,7 @@ type MediaType = keyof typeof mediaFields;
 const fieldTypes = [...scalarTypes, ...Object.keys(mediaFields), "link", "select", "reference"];
 
 const collectionKeys = new Set(["id", "label", "fields"]);
-const fieldKeys = new Set(["key", "label", "type", "required", "format", "collectionId", "cardinality", "options"]);
+const fieldKeys = new Set(["key", "label", "helpText", "type", "required", "format", "collectionId", "cardinality", "options"]);
 const optionKeys = new Set(["value", "label"]);
 const systemKeys = new Set([...Object.keys(defaultSystemColumns), "title", "slug"]);
 const systemColumns = new Set(["tableoid", "xmin", "cmin", "xmax", "cmax", "ctid"]);
@@ -41,9 +41,20 @@ function descriptor(value: unknown, keys: Set<string>, path: string): Record<str
   return value as Record<string, unknown>;
 }
 
+const controlCharacter = /[\p{Cc}\u2028\u2029]/u;
+
 function displayLabel(value: unknown, path: string): string {
-  if (typeof value !== "string" || !value.trim() || value.length > 80 || /[\p{Cc}\u2028\u2029]/u.test(value)) {
+  if (typeof value !== "string" || !value.trim() || value.length > 80 || controlCharacter.test(value)) {
     throw new Error(`${path} must be a single-line label from 1 to 80 characters.`);
+  }
+  return value.trim();
+}
+
+/** The line editors read under a field. An empty one counts as none. */
+function helpLine(value: unknown, path: string): string {
+  if (value === undefined) return "";
+  if (typeof value !== "string" || value.trim().length > 160 || controlCharacter.test(value)) {
+    throw new Error(`${path} must be a single line of up to 160 characters.`);
   }
   return value.trim();
 }
@@ -75,7 +86,7 @@ function selectOptions(value: unknown, path: string): SelectOption[] {
 
 function extensionField(value: unknown, index: number, collectionId: string): CmsField {
   const path = `${collectionId}.fields[${index}]`;
-  const { key, label, type, required, format, collectionId: targetId, cardinality, options } = descriptor(value, fieldKeys, path);
+  const { key, label, helpText, type, required, format, collectionId: targetId, cardinality, options } = descriptor(value, fieldKeys, path);
 
   if (typeof key !== "string" || !/^[a-z][A-Za-z0-9]{0,31}$/.test(key) ||
     systemKeys.has(key) || systemColumns.has(toSnakeCase(key)) ||
@@ -91,9 +102,11 @@ function extensionField(value: unknown, index: number, collectionId: string): Cm
   if (options !== undefined && type !== "select") {
     throw new Error(`${path}.options may only be used on a select field.`);
   }
+  const help = helpLine(helpText, `${path}.helpText`);
   const field = {
     key,
     label: displayLabel(label, `${path}.label`),
+    ...(help && { helpText: help }),
     ...(required === undefined ? {} : { required })
   };
   if (type === "reference") {
@@ -188,6 +201,22 @@ function parseCollections(input: string, referenceTargets: CmsCollection[]): Cms
     }
   }
   return collections;
+}
+
+/** Short text and paragraphs without formatting are stored the same way. */
+const isPlainText = (field: CmsField) => field.type === "text" || (field.type === "textarea" && !field.format);
+
+/**
+ * What a saved field can never change, because its saved values depend on it.
+ * Wording, and the order or labels of choices, can change. Whether it is
+ * required, and short text or plain paragraphs, can too. The database checks
+ * those against the saved values.
+ */
+export function fieldContract(field: CmsField): string {
+  return JSON.stringify({
+    ...field, label: undefined, helpText: undefined, required: undefined,
+    ...(isPlainText(field) && { type: "text" }), ...(field.type === "select" && { options: [] })
+  });
 }
 
 // Only the independent Pages, Assets and Settings screens use system definitions.

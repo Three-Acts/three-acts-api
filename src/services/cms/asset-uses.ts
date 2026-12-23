@@ -180,6 +180,28 @@ export async function requireAvailableFiles(rows: CmsRecord["values"][], previou
   return urls;
 }
 
+/** How many files these values need that are gone, or about to go. What the site uses now is still there. */
+export async function countMissingFiles(rows: CmsRecord["values"][], current: CmsRecord["values"][]): Promise<number> {
+  const inUse = fileLinks(current);
+  const urls = [...fileLinks(rows)].filter(url => !inUse.has(url));
+  if (!urls.length) return 0;
+  const blobs = getBlobStore();
+  const files = urls.flatMap(url => {
+    const object = blobs.locate(url);
+    return object ? [{ url, object }] : [];
+  });
+  if (!files.length) return 0;
+  if (!blobs.exists) throw new CmsError("unavailable", "Could not verify the files in this version.");
+  const exists = blobs.exists.bind(blobs);
+  const pending = new Set((await getDataStore().listFileDeletions()).map(({ url }) => url));
+  let missing = 0;
+  for (let index = 0; index < files.length; index += 20) {
+    const present = await Promise.all(files.slice(index, index + 20).map(({ url, object }) => !pending.has(url) && exists(object)));
+    missing += present.filter(found => !found).length;
+  }
+  return missing;
+}
+
 /** Probe only known objects in this site's own store. Never fetch an editor-provided URL. */
 export async function assertRestorableAssets(values: CmsRecord["values"], previous?: CmsRecord["values"]) {
   const urls = await requireAvailableFiles([values], previous);
