@@ -364,3 +364,17 @@ test("provider write errors never expose private custom form answers", async (t)
   assert.equal(failure.body.error.code, "forms_unavailable");
   assert.doesNotMatch(JSON.stringify(failure.body), /PRIVATE_ANSWER/);
 });
+
+test("POST /api/forms/submit refuses text that can't be stored instead of reporting an outage", async (t) => {
+  freshStore(t);
+  const enquiry = { form: "contact", name: "Ada", email: "nul@example.com", message: "Hello" };
+  for (const field of ["name", "email", "message", "company", "phone"]) {
+    for (const bad of ["a\u0000b@example.com", "a\udc00b@example.com"]) {
+      const { status, body } = await submitForm({ ...enquiry, [field]: bad });
+      assert.equal(status, 400, field);
+      assert.equal((body as ApiFailure).error.code, "validation_error");
+    }
+  }
+  assert.equal((await findRecords("form-submissions", (record) => record.values.email === enquiry.email)).length, 0);
+  assert.equal((await submitForm({ ...enquiry, message: "Line one\r\n\tLine two 🙂" })).status, 201);
+});

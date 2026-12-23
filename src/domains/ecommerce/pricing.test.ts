@@ -64,6 +64,17 @@ describe("priceCart", () => {
     assert.equal(breakdown.total, 207);
   });
 
+  it("takes a fixed amount off before VAT, as docs/site-pricing.md describes", () => {
+    const pricing = { ...shopConfig, currency: "ZAR", vatRate: 0.15, pricesIncludeVat: true,
+      shipping: { domesticCountry: "ZA", domestic: 0, international: 0, collection: 0, freeOverInclVat: null } };
+    const price = (amount: number) => priceCart([{ product: product({ price: 575, currency: "ZAR" }), quantity: 1 }], {
+      discount: { code: "OFF", kind: "fixed_amount", amount, minimumSubtotal: 0 }, shippingMethod: "domestic", country: "ZA", pricing
+    });
+    const { subtotal, discountTotal, taxTotal, total } = price(100);
+    assert.deepEqual({ subtotal, discountTotal, taxTotal, total }, { subtotal: 500, discountTotal: 100, taxTotal: 60, total: 460 });
+    assert.equal(price(86.96).total, 475);
+  });
+
   it("caps a fixed-amount discount at the subtotal (never goes negative)", () => {
     const discount: Discount = { code: "BIGFIXED", kind: "fixed_amount", amount: 100_000, minimumSubtotal: 0 };
     const breakdown = priceCart([{ product: product({ price: 100 }), quantity: 1 }], { discount, shippingMethod: "domestic", country: "US" });

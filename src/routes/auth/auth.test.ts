@@ -180,3 +180,21 @@ test("account update patches only the allowed keys and leaves readOnly aggregate
   assert.equal(customer.totalOrders, 0);
   assert.equal(customer.email, "account@example.com");
 });
+
+test("sign-up and account update refuse text that can't be stored, and keep addresses as typed", async (t) => {
+  setupAuthTest(t);
+  await assert.rejects(signUp({ name: "A\u0000B", email: "nul@example.com", password: "account-password" }), { code: "validation" });
+  await assert.rejects(signUp({ name: "Nul", email: "n\u0000l@example.com", password: "account-password" }), { code: "validation" });
+  const session = await signUp({ name: "Text Holder", email: "text@example.com", password: "account-password" });
+
+  await assert.rejects(updateAccount(session.user, { address: "A\u0000B" }), {
+    code: "validation", message: "The address has characters that can't be used. Type it again."
+  });
+  await assert.rejects(updateAccount(session.user, { name: "A".repeat(201) }), {
+    code: "validation", message: "Shorten the name to 200 characters or fewer."
+  });
+  const address = "Unit 4\n12 Ebenezer Road, Zoë’s Gebou 🏠";
+  const { customer } = await updateAccount(session.user, { address, phone: "" });
+  assert.equal(customer.address, address);
+  assert.equal(customer.name, "Text Holder");
+});
