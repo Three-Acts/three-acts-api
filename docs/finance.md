@@ -81,6 +81,7 @@ Closing doesn't stop the same person from starting again.
 | Code | Meaning |
 | --- | --- |
 | `payment_unavailable` | The website didn't give a usable answer. See [payment recovery](payment-recovery.md#when-online-payment-is-unavailable). |
+| `invalid_text` | The phone number is over 64 characters, the order notes are over 5,000, or either has characters that can't be saved. The message says which. Names, addresses and email have limits too, and answer `validation_error`. |
 | `unsupported_payment_method` | The website doesn't offer this method. Ask for a new quote. |
 | `invalid_payment_amount` | The total or currency is outside the provider's limits. Currencies without cents are not supported. |
 | `payment_credentials_changed` | The website changed its provider account during checkout. The API holds the stock until it knows the outcome. |
