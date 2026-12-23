@@ -431,6 +431,33 @@ const elsewhere = () => ({ meanwhile: (meanwhile = async () => { await create(ve
 }
 console.log("Passed every other operation made again, and none after a commit");
 
+// A show keeps publishing, and staging, after its live venue is withdrawn. A
+// new choice of that venue is refused by name, and staging says the same.
+{
+  const home = await venue();
+  const show = await create(shows, { title: "Kept show", slug: "kept-" + made++, venue: home.id });
+  const queue = async row => (await edit(() => setPublishStatus(shows, [row.id], "queued_to_publish")))[0];
+  const picked = async () => (await stored(venues, home.id));
+  await edit(() => setPublishStatus(venues, [home.id], "queued_to_publish"));
+  await queue(show);
+  await edit(() => publishQueued());
+  await edit(() => setPublishStatus(venues, [home.id], "not_published"));
+  assert.equal((await picked()).publishStatus, "not_published");
+  const version = row => ({ collectionId: shows, id: row.id, modifiedAt: row.modifiedAt });
+  let edited = await queue(await save(shows, await stored(shows, show.id), { title: "Typo fixed" }));
+  assert.equal((await edit(() => stagePreview([version(edited)]))).preview, true);
+  assert.equal((await edit(() => stageReviewed([version(edited)], "selected"))).published, 1);
+  edited = await queue(await stored(shows, show.id));
+  await edit(() => publishQueued());
+  assert.equal((await stored(shows, show.id)).liveValues.title, "Typo fixed");
+  const fresh = await queue(await create(shows, { title: "New show", slug: "new-" + made++, venue: home.id }));
+  const refusal = new RegExp(`Venue “${home.values.title}” on “New show” isn't on the site\\. Publish`);
+  await assert.rejects(edit(() => stageReviewed([version(fresh)], "selected")), refusal);
+  await assert.rejects(edit(() => publishQueued(undefined, [version(fresh)], "selected")), refusal);
+  await edit(() => setPublishStatus(shows, [fresh.id], "draft"));
+}
+console.log("Passed withdrawn references on a shared site");
+
 // Writers that wait their turn don't hold up anyone who can't collide, and two
 // imports that arrive meanwhile still can't both add the same thing.
 {

@@ -147,17 +147,53 @@ export async function assertReferencesKept(
   }
 }
 
-/** Check nested typed reference IDs on writes; legacy slug metadata remains value based. */
-export async function validateReferences(fields: CmsField[], values: Record<string, CmsRecordValue>, exists: (collectionId: string, id: string) => Promise<boolean>): Promise<void> {
-  for (const field of fields) {
+/** One value that points at another record: a typed reference's ID, or a slug field's slug. */
+export type ReferenceChoice = {
+  field: CmsField; collectionId: string; value: unknown;
+  /** The target's field the value names. Typed references name the record's ID. */
+  valueField?: string;
+  /** Where the value sits, the same for every item of a list. */
+  path: string;
+};
+
+function referenceChoices(fields: CmsField[], values: Record<string, CmsRecordValue>, parent = ""): ReferenceChoice[] {
+  return fields.flatMap((field) => {
+    const path = parent + field.key;
+    const slug = !parent && "reference" in field ? field.reference : undefined;
+    if (slug) return values[field.key] ? [{ field, path, ...slug, value: values[field.key] }] : [];
     const items = field.cardinality === "multiple" ? parseMultipleValue(values[field.key]) : [values[field.key]];
-    for (const raw of items) {
+    return items.flatMap((raw): ReferenceChoice[] => {
       if (field.type === "object") {
         const item = parseObjectValue(raw);
-        if (item) await validateReferences(field.fields, item.values, exists);
-      } else if (field.type === "reference" && raw) {
-        if (typeof raw !== "string" || !(await exists(field.collectionId, raw))) throw new CmsError("validation", `${field.label}: referenced record is missing. Choose another item.`, { details: { field: field.key } });
+        return item ? referenceChoices(field.fields, item.values, path + ".") : [];
       }
+      return field.type === "reference" && raw ? [{ field, path, collectionId: field.collectionId, value: raw }] : [];
+    });
+  });
+}
+
+/**
+ * The references a publish or a save has to check. What the live copy already
+ * has in the same field keeps publishing, even if its target is gone or has been
+ * withdrawn: websites leave it out, and nothing else should wait for it.
+ */
+export function newReferences(
+  fields: CmsField[], values: Record<string, CmsRecordValue>, liveValues?: Record<string, CmsRecordValue> | null
+): ReferenceChoice[] {
+  const key = ({ path, value }: ReferenceChoice) => JSON.stringify([path, value]);
+  const live = new Set(liveValues ? referenceChoices(fields, liveValues).map(key) : []);
+  return referenceChoices(fields, values).filter((choice) => !live.has(key(choice)));
+}
+
+/** Check nested typed reference IDs on writes; legacy slug metadata remains value based. */
+export async function validateReferences(
+  fields: CmsField[], values: Record<string, CmsRecordValue>, exists: (collectionId: string, id: string) => Promise<boolean>,
+  liveValues?: Record<string, CmsRecordValue> | null
+): Promise<void> {
+  for (const { field, collectionId, valueField, value } of newReferences(fields, values, liveValues)) {
+    if (valueField) continue;
+    if (typeof value !== "string" || !(await exists(collectionId, value))) {
+      throw new CmsError("validation", `${field.label}: referenced record is missing. Choose another item.`, { details: { field: field.key } });
     }
   }
 }

@@ -259,16 +259,16 @@ async function buildRecordValues(
   if (collection.id === "redirect-rules" && !allowReadOnlyInput && !listPathProblems) issues.attempt(() => validateRedirectPaths(values, existingValues), undefined);
   issues.attempt(() => validateIndexedLength(collection, values, existingValues), undefined);
   issues.throwIfAny();
-  await checkReferences(getDataStore(), collection, values);
+  await checkReferences(getDataStore(), collection, values, liveValues);
   if (collection.id === MEDIA_LIBRARY && existingValues) trackAssetReplacement(existingValues, values);
   return applyComputedFields(collection, values, existingValues, liveValues);
 }
 
-function checkReferences(store: CmsDataStore, collection: CmsCollection, values: CmsRecord["values"]) {
+function checkReferences(store: CmsDataStore, collection: CmsCollection, values: CmsRecord["values"], liveValues?: CmsRecord["values"] | null) {
   return validateReferences(collection.fields, values, async (targetCollectionId, id) => {
     const target = siteCollectionRegistry().find((item) => item.id === targetCollectionId);
     return target ? Boolean(await store.getRecord(target, id)) : false;
-  });
+  }, liveValues);
 }
 
 /** Preliminary validation can precede a long import. Check again at commit, inside the deletion lock. */
@@ -1680,7 +1680,7 @@ async function validateRelease(collections: CmsCollection[], queued: Map<string,
     return hasPublishWorkflow(collection)
       ? (await listPublishedRecords(id, {})).records
       : (await store.listRecords(collection, {})).records;
-  });
+  }, (id, recordId) => store.getRecord(getCollectionOrThrow(id), recordId));
 }
 
 export async function publishQueued(collectionId?: string, reviewed?: ReviewedRecord[], scope?: "selected"): Promise<{ published: number; revision?: string; journalRebuildFailures?: JournalRebuildFailure[] }> {

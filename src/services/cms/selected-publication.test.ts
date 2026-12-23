@@ -9,7 +9,9 @@ import { cloneSeedCollections } from "../../domains/cms-schema/seed/index.js";
 import { FileDataStore } from "./file-store.js";
 import { MemoryDataStore } from "./memory-store.js";
 import { setDataStoreForTests } from "./resolve-store.js";
-import { createRecord, getRecord, listPublishedRecords, publishQueued, setPublishStatus } from "./service.js";
+import { createRecord, getRecord, listPublishedRecords, publishQueued, saveRecord, setPublishStatus } from "./service.js";
+import { listRecordVersions, restoreRecordVersion } from "./history.js";
+import { validateLocalReferences } from "../publishing/local-snapshot.js";
 import { SupabaseDataStore } from "./supabase-store.js";
 
 const categories = "article-categories";
@@ -70,7 +72,7 @@ test("typed links and slug references require a live target or the exact target 
   const a = review("articles", article);
   const b = review("case-studies", study);
   await assert.rejects(publishQueued(undefined, [a], "selected"), /Publish the referenced item/);
-  await assert.rejects(publishQueued(undefined, [b], "selected"), /referenced record/);
+  await assert.rejects(publishQueued(undefined, [b], "selected"), /Client “.+” on “.+” isn't on the site/);
   assert.deepEqual(await publishQueued(undefined, [a, b, review("authors", author), review("clients", client)], "selected"), { published: 4 });
 });
 
@@ -126,4 +128,53 @@ test("persistent selected promotion passes registry projections and a pinned rev
     if (status === 200) assert.deepEqual(await result, { published: 1, revision });
     else await assert.rejects(result, { code: status === 503 ? "unavailable" : "conflict" });
   }
+});
+
+test("a typed reference the live copy already has keeps publishing, and only a new one is checked", async t => {
+  const seed = cloneSeedCollections();
+  const store = new MemoryDataStore(() => seed);
+  setDataStoreForTests(store);
+  t.after(() => setDataStoreForTests(undefined));
+  const collection = collectionRegistry.find(c => c.id === "case-studies")!;
+  const [first] = seed["case-studies"];
+  const { id } = first;
+  const client = String(first.values.client);
+  const [kept] = JSON.parse(String(first.values.services)) as string[];
+  await setPublishStatus("clients", [client], "not_published");
+  await setPublishStatus("services", [kept], "not_published");
+  const save = async (values: CmsRecord["values"]) => {
+    const current = await getRecord("case-studies", id);
+    return saveRecord("case-studies", id, { ...current, publishStatus: "draft", values: { ...current.values, ...values } });
+  };
+  const title = String(first.values.title);
+  await save({ title: "Typo fixed" });
+  await setPublishStatus("case-studies", [id], "queued_to_publish");
+  await publishQueued("case-studies");
+  assert.equal((await getRecord("case-studies", id)).liveValues?.title, "Typo fixed");
+  await publishQueued(undefined, [review("case-studies", await save({ title }))], "selected");
+  const live = await getRecord("case-studies", id);
+  assert.equal(live.liveValues?.title, title);
+  assert.ok((await listPublishedRecords("case-studies", {})).records.some(row => row.values.client === client));
+  await validateLocalReferences({ collections: {}, redirects: [] },
+    [{ collection, record: { ...live, values: { ...live.values, services: "[]" } }, title }]);
+  await assert.rejects(validateLocalReferences({ collections: {}, redirects: [] },
+    [{ collection, record: { ...live, liveValues: null }, title }]), /Client on “.+”/);
+  const { versions } = await listRecordVersions("case-studies", id);
+  const restored = await restoreRecordVersion("case-studies", id, versions[0].id, live.modifiedAt);
+  await publishQueued(undefined, [review("case-studies", restored)], "selected");
+
+  // One new id among those already live is refused, by name.
+  const added = await createRecord("services", { name: "New service", slug: "new-service" });
+  const list = JSON.parse(String(live.values.services)) as string[];
+  const withNew = await save({ services: JSON.stringify([...list, added.id]) });
+  await assert.rejects(publishQueued(undefined, [review("case-studies", withNew)], "selected"),
+    /Services delivered “New service” on “.+” isn't on the site\. Publish the referenced item/);
+  await assert.rejects(save({ services: JSON.stringify([...list, "service-nope"]) }), /referenced record is missing/);
+
+  // A target that no longer exists doesn't stop what is live from publishing.
+  const current = await getRecord("case-studies", id);
+  await store.updateRecord(collection, { ...current, values: { ...current.values, services: live.values.services, client: "gone" } },
+    undefined, { liveValuesPatch: { client: "gone" } });
+  await setPublishStatus("case-studies", [id], "queued_to_publish");
+  await publishQueued("case-studies");
 });
