@@ -31,6 +31,7 @@ The database remembers each file in `source_updates.files`. Files that somebody 
 | This isn't the API's database | The string belongs to another Supabase project. Nothing was changed. |
 | A file failed and was undone | Correct that file in a new pull request. It never ran, so it can still change. |
 | A newer commit is on `main` | Nothing. That commit's run brings the database up to date. |
+| A file did not run to the end | Remove psql commands such as `\q` or `\set` from the file in a new pull request. |
 | A file is the same as one that already ran | Give the file its old name back. |
 | A file was already run by another update | Nothing. Only one run applies each file. |
 

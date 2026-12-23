@@ -31,6 +31,8 @@ test("every shared file can run in one transaction with its record", () => {
   for (const file of files) {
     const run = statementsFor({ ...file, action: "run" });
     assert.equal(run.match(/^commit;$/gm).length, 1, file.name);
+    // Only the committed record, read back after the file, counts as success.
+    assert.match(run, new RegExp(`\ncommit;\nselect 'source_committed' where exists[^\n]*name='${file.name}' and checksum='${file.checksum}'\\);\n$`), file.name);
     assert.ok(run.indexOf("insert into source_updates.files") > run.indexOf("begin; set local"), file.name);
     // One run at a time, and the record is read again once it is this run's turn. Error lines stay those of the file.
     assert.ok(run.indexOf("pg_advisory_xact_lock") < run.indexOf("source_done"), file.name);

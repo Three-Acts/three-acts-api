@@ -98,9 +98,11 @@ export function statementsFor({ name, sql, checksum, action }) {
   const begin = `begin; set local statement_timeout='10min'; ${TURN} set local lock_timeout='20s'; `
     + `select exists(select from source_updates.files where name='${name}' and checksum='${checksum}') as source_done \\gset `
     + `\\\\ \\if :source_done \\\\ \\echo source_done \\\\ \\q \\\\ \\endif`;
-  if (action === "note") return `${begin}\n${record}\ncommit;\n`;
+  // Exit status 0 is not proof: psql can leave early, or carry on past an error and roll back.
+  const committed = `select 'source_committed' where exists(select from source_updates.files where name='${name}' and checksum='${checksum}');`;
+  if (action === "note") return `${begin}\n${record}\ncommit;\n${committed}\n`;
   const end = sql.lastIndexOf("\ncommit;");
-  return sql.slice(0, end).replace(/^begin;$/m, () => begin) + `\n${record}\nnotify pgrst,'reload schema';\ncommit;\n`;
+  return sql.slice(0, end).replace(/^begin;$/m, () => begin) + `\n${record}\nnotify pgrst,'reload schema';\ncommit;\n${committed}\n`;
 }
 
 /** Details, hints and context can quote saved content, and so can an error about a value (class 22). */
@@ -184,8 +186,12 @@ create table if not exists source_updates.files (
 commit;`);
   for (const update of updates) {
     const output = await apply(connection, update);
+    const lines = output.split("\n");
+    if (!lines.includes("source_committed") && !lines.includes("source_done")) {
+      throw new UpdateError(`${update.name} did not run to the end, so it isn't recorded as run. Take out psql commands such as \\q.`);
+    }
     const done = update.action === "note" ? `${update.name} was already in the database. Recorded.` : `${update.name} ran.`;
-    report([output.includes("source_done") ? `${update.name} was already run by another update. Nothing to do.` : done]);
+    report([lines.includes("source_done") ? `${update.name} was already run by another update. Nothing to do.` : done]);
   }
 }
 

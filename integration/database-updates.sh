@@ -97,6 +97,16 @@ fails '012_partly.sql must start with' update fresh "$base/files"
 rm "$base/files/012_partly.sql"
 passed 'a renamed file and an early commit'
 
+# A file that psql leaves early, or carries on past an error, is never reported as run.
+for early in '\q' $'\\set ON_ERROR_STOP off\nselect 1/0;'; do
+  printf 'begin;\ncreate table source_private.early (id text);\n%s\nselect 1;\ncommit;\n' "$early" >"$base/files/012_early.sql"
+  fails '012_early.sql did not run to the end' update fresh "$base/files"
+  lacks '012_early.sql ran.'
+  [ "$(as_owner fresh -c "select to_regclass('source_private.early') is null and not exists (select from source_updates.files where name='012_early.sql')")" = t ]
+done
+rm "$base/files/012_early.sql"
+passed 'a file that stops early'
+
 # Two runs at once apply a data file once, and the second says so.
 for database in fresh by_hand_008; do
   as_owner "$database" -c 'create table source_private.twice (id int)' >/dev/null
