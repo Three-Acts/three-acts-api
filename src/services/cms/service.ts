@@ -23,6 +23,10 @@ import {
   defaultValueForField,
   discountCodeKey,
   validateFieldValue,
+  referencingFields,
+  referenceUses,
+  requireLoadableImages,
+  type ReferenceUse,
   validateStockAvailability,
   validateUniqueFieldValues,
   validateReferences,
@@ -129,12 +133,12 @@ function assertCanCreate(collection: CmsCollection): CmsCollection {
 }
 
 /** Every publish entry point applies the same field rules before any batch mutation. */
-async function validateForPublish(collection: CmsCollection, values: Record<string, CmsRecordValue>): Promise<void> {
-  await buildRecordValues(collection, values, values, { enforceRequired: true });
+async function validateForPublish(collection: CmsCollection, { values, liveValues }: CmsRecord): Promise<void> {
+  await buildRecordValues(collection, values, values, { enforceRequired: true, liveValues });
 }
 
 async function validatePublishRecords(collection: CmsCollection, records: CmsRecord[], action: string): Promise<void> {
-  const outcomes = await Promise.allSettled(records.map((record) => validateForPublish(collection, record.values)));
+  const outcomes = await Promise.allSettled(records.map((record) => validateForPublish(collection, record)));
   const refusals = outcomes.flatMap((outcome, index) => {
     if (outcome.status !== "rejected" || !isCmsError(outcome.reason) || outcome.reason.code !== "validation") return [];
     const record = records[index];
@@ -204,6 +208,9 @@ async function buildRecordValues(
   }
 
   if (enforceRequired && !allowReadOnlyInput) issues.attempt(() => validateStockAvailability(collection, values), undefined);
+  if (enforceRequired && !allowReadOnlyInput && hasPublishWorkflow(collection)) {
+    for (const field of collection.fields) issues.attempt(() => requireLoadableImages(field, values[field.key], liveValues?.[field.key]), undefined);
+  }
   issues.throwIfAny();
   await checkReferences(getDataStore(), collection, values);
   if (collection.id === MEDIA_LIBRARY && existingValues) trackAssetReplacement(existingValues, values);
@@ -587,9 +594,38 @@ export async function saveRecord(
   return result;
 }
 
-export async function deleteRecord(collectionId: string, recordId: string, report?: ReportJournalFailures): Promise<void> {
+/** Slug references are stored by value, so deleting their target leaves them pointing at nothing. */
+async function assertUnreferenced(store: CmsDataStore, collection: CmsCollection, recordId: string) {
+  const record = await store.getRecord(collection, recordId);
+  if (!record) return;
+  const uses: ReferenceUse[] = [];
+  const registry = siteCollectionRegistry().filter(({ id }) => isCollectionEnabled(id));
+  for (const reference of referencingFields(collection.id, registry)) {
+    const named = new Set([record.values, record.liveValues].map((values) => String(values?.[reference.valueField] ?? "")).filter(Boolean));
+    if (!named.size) continue;
+    const { records } = await store.listRecords(reference.collection, {});
+    for (const value of named) uses.push(...referenceUses(reference.collection, records, reference.field.key, value));
+  }
+  const unique = [...new Map(uses.map((use) => [`${use.collectionId}/${use.id}`, use])).values()];
+  if (!unique.length) return;
+  const title = String((collection.titleField ? record.values[collection.titleField] : "") || "Untitled");
+  const names = unique.slice(0, 5).map((use) => `${use.collectionLabel} “${use.title}”`).join(", ") + (unique.length > 5 ? ` and ${unique.length - 5} more` : "");
+  throw new CmsError(
+    "validation",
+    `“${title}” is used by ${unique.length} ${unique.length === 1 ? "record" : "records"}: ${names}. Change them first, or set deleteReferenced to delete it anyway.`,
+    { details: { references: unique } }
+  );
+}
+
+export async function deleteRecord(
+  collectionId: string,
+  recordId: string,
+  report?: ReportJournalFailures,
+  { refuseReferenced = false }: { refuseReferenced?: boolean } = {}
+): Promise<void> {
   const collection = getCollectionOrThrow(collectionId);
   const store = getDataStore();
+  if (refuseReferenced) await assertUnreferenced(store, collection, recordId);
   const liveJournal = journalCollections.includes(collection.id) && (await store.getRecord(collection, recordId))?.liveValues;
   // An asset leaves the library at once; its stored file waits for the next live publish.
   const asset = collection.id === MEDIA_LIBRARY ? await store.getRecord(collection, recordId) : null;

@@ -41,7 +41,7 @@ export default withApi(["GET", "PUT", "DELETE", "POST"], async (request, respons
       throw new ApiError(409, "conflict", "Reload the item before deleting it.");
     }
     ok(response, await journalWrite(request.query.journalDelivery, async (report) => {
-      await deleteRecord(collectionId, recordId, report);
+      await deleteRecord(collectionId, recordId, report, { refuseReferenced: request.query.referenceCheck === "1" });
       return { deleted: true };
     }));
     return;

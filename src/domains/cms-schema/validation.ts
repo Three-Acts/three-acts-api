@@ -96,6 +96,30 @@ function requireSafeSource(field: CmsField, src: string | undefined) {
   }
 }
 
+/** Every image address a field's value holds. */
+function imageSources(field: CmsField, raw: CmsRecordValue): string[] {
+  if (field.cardinality === "multiple") return parseMultipleValue(raw).flatMap((item) => imageSources({ ...field, cardinality: "single" } as CmsField, item));
+  if (field.type === "object") {
+    const item = parseObjectValue(raw);
+    return item ? field.fields.flatMap((child) => imageSources(child, item.values[child.key])) : [];
+  }
+  if (field.type === "image-gallery") return parseImageGallery(raw).map(({ src }) => src);
+  const image = field.type === "image" ? parseImageValue(raw) : null;
+  return image ? [image.src] : [];
+}
+
+/**
+ * A website can only load a web address or a path that starts at its root.
+ * Checked when an item is queued or published, never on a draft. An address
+ * the live item already uses stays allowed, so old content can't get stuck.
+ */
+export function requireLoadableImages(field: CmsField, value: CmsRecordValue, liveValue: CmsRecordValue) {
+  const live = new Set(imageSources(field, liveValue));
+  if (imageSources(field, value).some((src) => !live.has(src) && !/^(?:https?:\/\/[^/\s]|\/)/i.test(src))) {
+    throw validationError(field, `${field.label} needs an uploaded image or an address starting with https:// or /.`);
+  }
+}
+
 export function defaultValueForField(field: CmsField): CmsRecordValue {
   if (field.cardinality === "multiple") return "[]";
   if (field.type === "boolean") return false;
