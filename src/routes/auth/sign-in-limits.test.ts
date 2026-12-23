@@ -13,6 +13,7 @@ import { invitationToken, setAgencyStoreForTests } from "../../services/agency/s
 import { MemoryAgencyStore } from "../../services/agency/store.js";
 import { MemoryIdentityStore, setIdentityStoreForTests } from "../../services/auth/identity-store.js";
 import { limitRequest } from "../../services/request-limit.js";
+import { validateCheckout } from "../../services/shop/checkout.js";
 import { environmentPrefix } from "../../services/workspaces.js";
 
 async function listen(t: TestContext, server: Server) {
@@ -28,7 +29,14 @@ const password = "the-right-password";
 async function hosted(t: TestContext) {
   const original = process.env;
   const hits = new Map<string, number>();
+  const attempts: unknown[] = [];
   const limits = await listen(t, createServer(async (req, res) => {
+    // The site's own database, which is only read for payment attempts.
+    if (req.method === "GET") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(attempts));
+      return;
+    }
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const { bucket_key, maximum } = JSON.parse(raw) as { bucket_key: string; maximum: number };
@@ -71,7 +79,7 @@ async function hosted(t: TestContext) {
   }
   const signIn = async (email: string, attempt: string, ip: string, scope: "cms" | "shop" = "cms") =>
     (await post("/api/auth/sign-in", { email, password: attempt, scope }, ip, scope === "shop" ? siteHeaders : {})).status;
-  return { doc, owner, post, signIn, siteHeaders, limitKeys: hits };
+  return { doc, owner, post, signIn, siteHeaders, limitKeys: hits, attempts, scope: `${workspace.key}/${site.slug}` };
 }
 
 /** How many of `count` attempts were answered rather than refused by a limit. */
@@ -249,12 +257,15 @@ test("only quotes that carry a discount code are limited, and the refusal says w
 });
 
 test("checkout can't be used to guess codes after quotes are refused", async (t) => {
-  const { post, siteHeaders } = await hosted(t);
-  const order = (ip: string, discountCode?: string) => post("/api/shop/checkout", {
+  const { post, siteHeaders, attempts, scope } = await hosted(t);
+  const cart = (discountCode?: string) => ({
     lines: [{ slug: "missing", quantity: 1 }], customer: { name: "Sam", email: "sam@example.test" },
     shipping: { name: "Sam", address: "1 Main Road", city: "Cape Town", postalCode: "8001", country: "ZA", method: "domestic" },
     paymentMethod: "card", discountCode
-  }, ip, siteHeaders);
+  });
+  const key = crypto.randomUUID();
+  const order = (ip: string, discountCode?: string) =>
+    post("/api/shop/checkout", cart(discountCode), ip, { ...siteHeaders, "idempotency-key": key });
   const open = await order("203.0.113.5", "GUESS");
   assert.notEqual(open.status, 429);
   await answered(320, async () => (await post("/api/shop/quote", { discountCode: "GUESS" }, "203.0.113.5", siteHeaders)).status);
@@ -264,4 +275,12 @@ test("checkout can't be used to guess codes after quotes are refused", async (t)
   // Without the code, or from elsewhere, checkout answers as it did before.
   assert.equal((await order("203.0.113.5")).status, open.status);
   assert.equal((await order("198.51.100.7", "GUESS")).status, open.status);
+  // A retry of a payment that already started is answered, however many codes were checked.
+  attempts.push({
+    id: crypto.randomUUID(), status: "paid", order_number: "TA-1", principal: "guest", created_at: new Date().toISOString(),
+    request_hash: crypto.createHmac("sha256", key).update(JSON.stringify({ scope, principal: "guest", request: validateCheckout(cart("GUESS")) })).digest("hex")
+  });
+  const retry = await order("203.0.113.5", "GUESS");
+  assert.equal(retry.status, 201, JSON.stringify(retry.body));
+  assert.equal(retry.body.data.payment.orderNumber, "TA-1");
 });

@@ -256,7 +256,9 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
       request: CheckoutRequest,
       user: AuthUser | null,
       idempotencyKey: unknown,
-      prepare: (attemptId: string) => Promise<CheckoutPlan>
+      prepare: (attemptId: string) => Promise<CheckoutPlan>,
+      /** Runs only when this would start a new payment, never for a retry of one. */
+      admit?: () => Promise<void>
     ): Promise<HostedCheckoutResponse> {
       const key = checkoutKey(idempotencyKey);
       const digest = hash(key);
@@ -264,6 +266,7 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
       const requestHash = createHmac("sha256", key).update(JSON.stringify({ scope, principal, request })).digest("hex");
       let attempt = await store.getByKey(scope, digest);
       if (!attempt) {
+        await admit?.();
         const description = await provider.describe(true);
         if (!description.methods.includes(request.paymentMethod)) {
           throw new ApiError(400, "unsupported_payment_method", "This payment method is unavailable for this site.");

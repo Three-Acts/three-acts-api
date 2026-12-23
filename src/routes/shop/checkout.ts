@@ -19,12 +19,13 @@ export default withApi(["POST"], async (request, response) => {
     throw new ApiError(401, "unauthorized", "Sign in again to continue the checkout.");
   }
 
-  await limitDiscountGuesses(request, input.discountCode);
+  // Only new attempts: refusing a retry would push the shopper into starting a second payment.
+  const admit = () => limitDiscountGuesses(request, input.discountCode);
   if (hosted) {
     const result = await hostedCheckout().start(input, user, idempotencyKey,
-      (id) => prepareHostedCheckout(input, user, id));
+      (id) => prepareHostedCheckout(input, user, id), admit);
     json(response, 201, { ok: true, data: result });
     return;
   }
-  json(response, 201, { ok: true, data: await checkout(input, user, idempotencyKey) });
+  json(response, 201, { ok: true, data: await checkout(input, user, idempotencyKey, admit) });
 }, "required", "commerce");

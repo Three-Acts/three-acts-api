@@ -494,11 +494,14 @@ export async function prepareHostedCheckout(
 
 /** Standalone and project shops have the same guest ownership boundary. */
 export async function checkout(
-  input: CheckoutRequest, user: AuthUser | null, idempotencyKey?: unknown
+  input: CheckoutRequest, user: AuthUser | null, idempotencyKey?: unknown,
+  /** Runs only when this would make a new order, never for a retry of one. */
+  admit?: () => Promise<void>
 ): Promise<CheckoutResponse> {
   const request = attributedCheckout(input, user);
   const provider = getPaymentProvider();
   return simulatedCheckout(request, user, idempotencyKey, async (orderNumber) => {
+    await admit?.();
     const priced = await priceCheckout(request);
     const { resolvedLines, currency, discount, breakdown } = priced;
     const { paymentStatus } = await provider.charge({
