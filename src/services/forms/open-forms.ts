@@ -5,6 +5,7 @@ import {
 } from "../../contracts/forms/index.js";
 import { ApiError } from "../http.js";
 import { consumeSiteBudget, requestAddress } from "../request-limit.js";
+import { typedTextProblem } from "../typed-text.js";
 import { isObject } from "./definitions.js";
 
 export type AnswerSnapshot = { formLabel: string; fields: SubmissionAnswer[] };
@@ -21,9 +22,12 @@ export function isAnswerKey(value: unknown): value is string {
 /** Text PostgreSQL can store, numbers JSON can represent, booleans and lists of those. */
 export function isAnswerValue(value: unknown): value is SubmissionAnswerValue {
   const scalar = (item: unknown) => typeof item === "boolean" || (typeof item === "number" && Number.isFinite(item)) ||
-    (typeof item === "string" && !containsControlCharacters(item, true) && !/\p{Cs}/u.test(item));
+    (typeof item === "string" && !typedTextProblem(item));
   return Array.isArray(value) ? value.every(scalar) : scalar(value);
 }
+
+const hasUnusableText = (value: unknown) => [value].flat().some((item) => typeof item === "string" && typedTextProblem(item));
+const unusableText = (label: string) => `${label} has characters that can't be used. Type it again.`;
 
 /** "companySize" and "company_size" both read "Company size". */
 export function answerLabel(key: string): string {
@@ -32,7 +36,7 @@ export function answerLabel(key: string): string {
 }
 
 const isContactEmail = (email: string) => !containsControlCharacters(email) && validateSubmission({ form: "newsletter", email }).ok;
-const isContactName = (name: string) => name.length <= MAX_NAME_LENGTH && !containsControlCharacters(name) && isAnswerValue(name);
+const isContactName = (name: string) => name.length <= MAX_NAME_LENGTH && !/[\r\n\t\u2028\u2029]/.test(name) && !typedTextProblem(name);
 
 /** Many forms send the person's email and name among the answers. They stay there too, and an unusable one is only an answer. */
 function contactAnswer(fields: SubmissionAnswer[], key: "email" | "name", usable: (value: string) => boolean): string {
@@ -60,7 +64,7 @@ export function openSubmission(body: Record<string, unknown>) {
     errors.email = "email must be a valid email address.";
   }
   if (!isContactName(name)) {
-    errors.name = `name must be one line of up to ${MAX_NAME_LENGTH} characters.`;
+    errors.name = hasUnusableText(name) ? unusableText("The name") : `name must be one line of up to ${MAX_NAME_LENGTH} characters.`;
   }
 
   const fields: SubmissionAnswer[] = [];
@@ -76,7 +80,8 @@ export function openSubmission(body: Record<string, unknown>) {
       }
       const value = Array.isArray(raw) ? raw.map((item) => item ?? "") : raw ?? "";
       if (!isAnswerValue(value)) {
-        errors["fields." + key] = answerLabel(key) + " must be text, a number, true or false, or a list of those.";
+        errors["fields." + key] = hasUnusableText(value) ? unusableText(answerLabel(key))
+          : answerLabel(key) + " must be text, a number, true or false, or a list of those.";
         continue;
       }
       const answer = { key, label: answerLabel(key), value };
