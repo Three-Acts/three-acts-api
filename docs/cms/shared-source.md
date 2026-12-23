@@ -117,13 +117,15 @@ Each CMS record has a workspace, site, collection, ID and JSONB payload. A reque
 
 ### Writing at the same time
 
-When another write reaches the site first, the API reads the site again and runs the whole operation again, so every check sees the content it saves. Callers don't need to do anything when different items are written at once. This covers creating, saving, deleting, status changes, imports, uploads, publishing and staging.
+When another write reaches the site first, the API reads the site again and runs the whole operation again, so every check sees the content it saves. Callers don't need to do anything when different items are written at once. This covers creating, saving, deleting, status changes, imports, uploads, publishing and staging. It never runs an operation again over an item that someone else changed or removed in the meantime, even when the request named no version: that is a `409 conflict`. Submissions, orders and customers have tables of their own and don't wait for content writes.
 
 | Response | What to do |
 | --- | --- |
 | `409 conflict` | The item, or the reviewed queue, changed. Reload it, then decide. |
-| `503 busy` | The site kept changing for 10 seconds, or 20 attempts. Nothing from this operation was saved. Try again. |
+| `503 busy` | The site kept changing, or the database was too slow to try again. Nothing from this operation was saved. Try again. |
 | `503 unavailable` | The database didn't answer. The change may have been saved, so the API doesn't send it again. Check before retrying. |
+
+A write answers within 17 seconds of reaching the database, inside Source's 20-second limit.
 
 Restoring a whole website isn't run again: it replaces everything based on what the person reviewed, so it returns `409 conflict`.
 

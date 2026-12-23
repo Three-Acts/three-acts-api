@@ -86,13 +86,39 @@ export class SiteCollision extends CmsError {
 /** What the database raises, before changing anything, when the website moved on. Other refusals stay conflicts. */
 const collisions = new Set(["Site changed during review", "Site changed during staging", "Published content changed"]);
 
-// Source gives up on a write after 20 seconds. No attempt starts after 10, so
-// one that uses its full database timeout still answers in time.
-const WRITE_DEADLINE_MS = 10_000;
+// Source gives up on a write after 20 seconds. A write answers within
+// ANSWER_MS of starting: every database call gets no more than what is left,
+// none is sent with too little to finish, and nothing is run again after
+// RETRY_MS or without time for another attempt as long as the last one.
+const ANSWER_MS = 17_000;
+const RETRY_MS = 10_000;
+const CALL_MS = 8_000;
+const SHORTEST_CALL_MS = 2_000;
 const WRITE_ATTEMPTS = 20;
 
 function siteBusy(): never {
   throw new ApiError(503, "busy", "The site is busy. Try again.");
+}
+
+function changedElsewhere(): never {
+  throw new CmsError("conflict", "This record was changed elsewhere. Reload and try again.");
+}
+
+/** A record without its history, which is trimmed on any record when the site runs out of room for it. */
+function content(record: SharedRecord | undefined) {
+  if (!record) return undefined;
+  const { editHistory, ...rest } = record;
+  void editHistory;
+  return rest;
+}
+
+/** `collection` and `id` of the records a write changes or removes. */
+type Touched = [collection: string, id: string][];
+
+/** Whether any of these records differs from what `first` held: changed, removed or added since. */
+function moved(first: Snapshot, now: Snapshot, records: Touched) {
+  const row = (state: Snapshot, collection: string, id: string) => content(state.records[collection]?.find(item => item.id === id));
+  return records.some(([collection, id]) => !isDeepStrictEqual(row(first, collection, id), row(now, collection, id)));
 }
 
 /** Per website in this process: the last write waiting to retry. */
@@ -122,13 +148,22 @@ async function inTurn<T>(site: string, deadline: number, work: () => Promise<T>)
   }
 }
 
-/** The write this code is running inside: the commits made before it began, and whether it holds the site's turn. */
-const writing = new AsyncLocalStorage<{ commits: number; turn: boolean }>();
+/**
+ * The write this code is running inside. `first` is the content its first
+ * collided attempt was built on and `touched` what that write meant to change:
+ * running it again must not replace what someone else did to those meanwhile.
+ */
+type Write = { commits: number; turn: boolean; end: number; first?: Snapshot; touched: Touched };
+const writing = new AsyncLocalStorage<Write>();
 
 /**
  * Runs a whole content operation, and runs it again from a new snapshot when
  * another write reached the website first. Every check in `operation` therefore
- * sees the content that is committed.
+ * sees the content that is committed. It is not run again over a record that
+ * someone else changed or removed: that is a conflict.
+ *
+ * The first attempt never waits, so a write that can't collide, like a
+ * submission, never waits for one that can. Only attempts made again take turns.
  *
  * `operation` must make at most one commit, and keep uploads, rebuilds and other
  * outside effects out. Nothing is run again after a commit, or after a failure
@@ -143,16 +178,25 @@ export async function siteWrite<T>(operation: (attempt: number) => Promise<T>): 
   if (outer && outer.commits === store.commits) return operation(0);
   const { workspace, site } = requestScope();
   const key = `${workspace.key}/${site.slug}`;
-  const deadline = Date.now() + WRITE_DEADLINE_MS;
+  const retryUntil = Date.now() + RETRY_MS;
+  const write: Write = { commits: 0, turn: false, end: outer?.end ?? Date.now() + ANSWER_MS, touched: [] };
   for (let attempt = 0; ; attempt += 1) {
-    const commits = store.commits;
-    const turn = !outer?.turn && (attempt > 0 || turns.has(key));
-    const run = () => writing.run({ commits, turn: turn || Boolean(outer?.turn) }, () => operation(attempt));
+    const turn = attempt > 0 && !outer?.turn;
+    write.commits = store.commits;
+    write.turn = turn || Boolean(outer?.turn);
+    let started = Date.now();
+    const run = () => writing.run(write, async () => {
+      started = Date.now();
+      if (attempt) await store.assertUnmoved();
+      return operation(attempt);
+    });
     try {
-      return await (turn ? inTurn(key, deadline, () => { store.discard(); return run(); }) : run());
+      return await (turn ? inTurn(key, retryUntil, () => { store.discard(); return run(); }) : run());
     } catch (error) {
-      if (!(error instanceof SiteCollision) || store.commits !== commits) throw error;
-      if (attempt + 1 >= WRITE_ATTEMPTS || Date.now() >= deadline) siteBusy();
+      if (!(error instanceof SiteCollision) || store.commits !== write.commits) throw error;
+      const now = Date.now();
+      if (attempt + 1 >= WRITE_ATTEMPTS || now >= retryUntil || now + (now - started) >= write.end) siteBusy();
+      write.first ??= await store.current();
       store.discard();
       // Spreads out writers in other processes.
       await wait(Math.random() * Math.min(20 * 2 ** attempt, 400));
@@ -192,6 +236,8 @@ async function rpc<T>(operation: string, input: object = {}, shop?: ShopRelease)
   const url = process.env.AGENCY_SUPABASE_URL;
   const key = process.env.AGENCY_SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) unavailable();
+  const left = (writing.getStore()?.end ?? Infinity) - Date.now();
+  if (left < SHORTEST_CALL_MS) siteBusy();
   const db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
   const procedure = shop ? "source_shop_publish" : operation === "history" ? "source_history" :
     operation === "stage" || operation === "read_staging" ? "source_staging" : "source_cms";
@@ -199,7 +245,7 @@ async function rpc<T>(operation: string, input: object = {}, shop?: ShopRelease)
     ws: workspace.key, website: site.slug, actor_id: editor?.id ?? null,
     session_nonce: editor?.sessionVersion ?? null, operation: shop && operation === "commit" ? "publish" : operation,
     input: { ...input, ...shop, collections: site.collections ?? [] }
-  }).abortSignal(AbortSignal.timeout(8000));
+  }).abortSignal(AbortSignal.timeout(Math.min(CALL_MS, left)));
   if (error?.code === "PT404") throw new ApiError(404, "not_found", "Site or version unavailable.");
   if (error?.code === "PT409") {
     if (collisions.has(error.message)) throw new SiteCollision();
@@ -245,6 +291,17 @@ class SharedStore implements CmsDataStore {
     this.snapshot = undefined;
   }
 
+  /** The content this request is working from, if it has read any. */
+  current() {
+    return this.snapshot;
+  }
+
+  /** Before an attempt made again: what the write meant to change must be as it was. */
+  async assertUnmoved() {
+    const write = writing.getStore();
+    if (write?.first && write.touched.length && moved(write.first, await this.read(), write.touched)) changedElsewhere();
+  }
+
   async replacements(reviewed?: ReadonlySet<string>) {
     const snapshot = await this.read();
     return { revision: snapshot.revision, files: fileAliases(snapshot.records["media-library"] ?? [], reviewed) };
@@ -281,6 +338,19 @@ class SharedStore implements CmsDataStore {
           old.delete(record.id);
         }
         for (const id of old.keys()) remove.push({ collection, id });
+      }
+      const write = writing.getStore();
+      if (write) {
+        // Records that exist now and that this commit would really change or remove.
+        const changing: Touched = [
+          ...remove.map(({ collection, id }): Touched[number] => [collection, id]),
+          ...put.flatMap(({ collection, record }): Touched => {
+            const old = before.records[collection]?.find(row => row.id === record.id);
+            return old && !isDeepStrictEqual(content(old), content(record as SharedRecord)) ? [[collection, record.id]] : [];
+          })
+        ];
+        if (write.first && moved(write.first, before, changing)) changedElsewhere();
+        else if (!write.first) write.touched = changing;
       }
       if (remove.length || put.length || !isDeepStrictEqual(before.deletions, after.deletions) || release) {
         const { shop, event, restoredFrom } = release ?? {};
