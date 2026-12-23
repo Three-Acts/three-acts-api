@@ -81,6 +81,8 @@ test("the complete reviewed queue checks live slugs and referenced drafts before
   author.liveValues = null;
   author.publishStatus = "draft";
   article.publishStatus = "queued_to_publish";
+  // A newly chosen author: one that is live that way already keeps publishing.
+  article.liveValues = { ...article.values, author: "someone-else" };
   const [moving, taking] = seed[categories];
   moving.publishStatus = "draft";
   moving.liveValues = { ...moving.values, slug: "retained" };
@@ -95,7 +97,7 @@ test("the complete reviewed queue checks live slugs and referenced drafts before
   t.after(() => setDataStoreForTests(undefined));
   const a = review("articles", article);
   const b = review(categories, taking);
-  await assert.rejects(publishQueued(undefined, [a, b]), /Publish the referenced item/);
+  await assert.rejects(publishQueued(undefined, [a, b]), new RegExp(`Author “${article.values.author}” on “${article.values.title}” isn't on the site\\. Publish the referenced item`));
   const [waiting] = await setPublishStatus("articles", [article.id], "draft");
   await assert.rejects(publishQueued(undefined, [b]), /must be unique/);
   assert.deepEqual(await getRecord("articles", article.id), waiting);

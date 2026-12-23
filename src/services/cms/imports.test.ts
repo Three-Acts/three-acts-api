@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { CmsError, parseImageGallery, type CmsRecord, type ImportUpdateResult } from "../../domains/cms-schema/index.js";
+import { CmsError, parseImageGallery, validateFieldValue, type CmsField, type CmsRecord, type ImportUpdateResult } from "../../domains/cms-schema/index.js";
 import { cloneSeedCollections } from "../../domains/cms-schema/seed/index.js";
 import importRoute from "../../routes/cms/collections/[collectionId]/import.js";
 import { ApiError, type ApiResponse } from "../http.js";
@@ -9,6 +9,7 @@ import { MemoryBlobStore, MemoryDataStore } from "./memory-store.js";
 import { setBlobStoreForTests, setDataStoreForTests } from "./resolve-store.js";
 import { Readable } from "node:stream";
 import { getDataStore } from "./resolve-store.js";
+import { validateLocalReferences } from "../publishing/local-snapshot.js";
 import { createRecord, findRecords, getRecord, importRecords, importUpdates, getCollectionOrThrow, isPrivateAddress, isPrivateImageHost, publishQueued, saveRecord, setImageRequesterForTests, setPublishStatus, type ImageResponse } from "./service.js";
 
 const ENV_KEYS = ["AUTH_SECRET", "CMS_AUTH_MODE"] as const;
@@ -380,7 +381,7 @@ test("an image, gallery, video or file value that can't be read is refused, neve
   assert.deepEqual([renamed.values.title, renamed.values.images], ["Renamed", "a.webp|b.webp"]);
 });
 
-test("an unknown author or category can't be queued, while one that is already live can be republished", async (t) => {
+test("an unknown author or category can't be queued, while one that is already live can be published again", async (t) => {
   setup(t);
   const [article] = (await findRecords("articles", () => true)).filter((record) => record.liveValues);
   const save = async (values: CmsRecord["values"], publishStatus: CmsRecord["publishStatus"] = "draft") => {
@@ -404,6 +405,51 @@ test("an unknown author or category can't be queued, while one that is already l
   await save({ title: "Edited" });
   const [queued] = await setPublishStatus("articles", [article.id], "queued_to_publish");
   assert.equal(queued.publishStatus, "queued_to_publish");
+  await publishQueued("articles");
+  const published = await getRecord("articles", article.id);
+  assert.deepEqual([published.publishStatus, published.liveValues?.title], ["published", "Edited"]);
+  // A scheduled publish and a selected one name exact versions, and pass too.
+  const again = await save({ title: "Edited again" });
+  await publishQueued(undefined, [{ collectionId: "articles", id: again.id, modifiedAt: again.modifiedAt }], "selected");
+  assert.equal((await getRecord("articles", article.id)).liveValues?.title, "Edited again");
+  // The local staging content build makes the same exception.
+  const record = await getRecord("articles", article.id);
+  await validateLocalReferences({ collections: {}, redirects: [] }, [{ collection, record: { ...record, values: { ...record.values, category: "" } }, title: "Edited" }]);
+});
+
+test("a category that is live under its old name can still be chosen", async (t) => {
+  setup(t);
+  const category = await createRecord("article-categories", { name: "Old name", slug: "old-name" });
+  await setPublishStatus("article-categories", [category.id], "queued_to_publish");
+  await publishQueued("article-categories");
+  const live = await getRecord("article-categories", category.id);
+  await saveRecord("article-categories", category.id, { ...live, publishStatus: "draft", values: { ...live.values, slug: "new-name" } });
+  const [article] = (await findRecords("articles", () => true)).filter((record) => record.liveValues);
+  await saveRecord("articles", article.id, { ...article, publishStatus: "draft", values: { ...article.values, category: "old-name" } });
+  await setPublishStatus("articles", [article.id], "queued_to_publish");
+  await publishQueued("articles");
+  assert.equal((await getRecord("articles", article.id)).liveValues?.category, "old-name");
+});
+
+test("a required image that can't be read is never published", async (t) => {
+  setup(t);
+  const [article] = (await findRecords("articles", () => true)).filter((record) => record.liveValues);
+  const collection = getCollectionOrThrow("articles");
+  await getDataStore().updateRecord(collection, { ...article, publishStatus: "draft", values: { ...article.values, coverImage: '{"url":"/a.webp"}' } });
+  await assert.rejects(setPublishStatus("articles", [article.id], "queued_to_publish"), /Cover image can’t be read/);
+  const stored = await getRecord("articles", article.id);
+  await assert.rejects(saveRecord("articles", article.id, { ...stored, publishStatus: "published" }), isValidation(/Cover image can’t be read/));
+});
+
+test("a list whose first item is empty doesn't empty a single image, video or file", () => {
+  for (const type of ["image", "video", "file"] as const) {
+    const field = { key: "media", label: "Media", type } as CmsField;
+    for (const raw of [["", "https://example.test/x.webp"], [null, { src: "https://example.test/x.webp" }]]) {
+      assert.throws(() => validateFieldValue(field, raw as unknown as string, false), /Media can’t be read/, type + JSON.stringify(raw));
+      assert.throws(() => validateFieldValue(field, JSON.stringify(raw), false), /Media can’t be read/, type);
+    }
+    assert.equal(validateFieldValue(field, ["", null] as unknown as string, false), "");
+  }
 });
 
 test("values that aren't an object are refused instead of creating or saving a blank record", async (t) => {

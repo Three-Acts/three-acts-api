@@ -241,7 +241,8 @@ function isUnreadableMedia(type: "image" | "image-gallery" | "video" | "file", r
     if (typeof value === "string") return false;
   }
   const items = (Array.isArray(value) ? value : [value]).filter((item) => !isNoMedia(item));
-  if (type !== "image-gallery" && items.length > 1) return true;
+  // A single value is read from the first place, so anything after an empty one is lost.
+  if (type !== "image-gallery" && (items.length > 1 || (items.length && Array.isArray(value) && isNoMedia(value[0])))) return true;
   const parse = type === "video" ? parseVideoValue : type === "file" ? parseFileValue : parseImageValue;
   return items.some((item) => Array.isArray(item) || (typeof item !== "string" && (typeof item !== "object" || !parse(item))));
 }

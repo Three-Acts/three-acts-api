@@ -155,7 +155,9 @@ async function requireSlugReferences(
     if (!target || !isCollectionEnabled(target.id)) continue;
     let known = targets.get(target.id);
     if (!known) {
-      known = getDataStore().listRecords(target, {}).then(({ records }) => new Set(records.map((record) => record.values[reference.valueField])));
+      // Under a rename that isn't published yet, the live name is still the one on the site.
+      known = getDataStore().listRecords(target, {}).then(({ records }) =>
+        new Set(records.flatMap((record) => [record.values[reference.valueField], record.liveValues?.[reference.valueField]])));
       targets.set(target.id, known);
     }
     if (!(await known).has(value)) {

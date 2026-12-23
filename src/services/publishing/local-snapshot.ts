@@ -18,6 +18,7 @@ export async function validateLocalReferences(snapshot: LocalSnapshot, selection
       Boolean(snapshot.collections[target]?.some((row) => row.id === id)));
     for (const field of collection.fields) {
       if (!("reference" in field) || !field.reference || !record.values[field.key]) continue;
+      if (record.liveValues?.[field.key] === record.values[field.key]) continue;
       const { collectionId, valueField } = field.reference;
       if (!snapshot.collections[collectionId]?.some((row) => row.values[valueField] === record.values[field.key])) {
         throw new CmsError("validation", `Check ${field.label} on “${title}”. Publish its reference or include it in this release.`);

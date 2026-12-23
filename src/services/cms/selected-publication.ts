@@ -42,10 +42,12 @@ export async function validatePublicationProjection(
       for (const field of collection.fields) {
         const reference = "reference" in field && field.reference;
         const value = candidate.values[field.key];
-        if (!reference || !value) continue;
+        // What is live that way already keeps publishing: the website copes with a
+        // missing author or category, and nothing else in the release should wait.
+        if (!reference || !value || candidate.liveValues?.[field.key] === value) continue;
         const targets = await projected(reference.collectionId);
         if (!targets.some(row => row.values[reference.valueField] === value)) {
-          throw new CmsError("validation", `${field.label} “${value}” isn't on the site. Publish the referenced item first or review both items together.`, { details: { field: field.key } });
+          throw new CmsError("validation", `${field.label} “${value}” on “${String(candidate.values[collection.titleField ?? "title"] || "Untitled")}” isn't on the site. Publish the referenced item first or review both items together.`, { details: { field: field.key } });
         }
       }
     }
