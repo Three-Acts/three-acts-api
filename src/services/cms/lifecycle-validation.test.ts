@@ -3,7 +3,7 @@ import test from "node:test";
 import { CmsError, collectionRegistry, type CmsCollection, type CmsRecordValue } from "../../domains/cms-schema/index.js";
 import { MemoryDataStore } from "./memory-store.js";
 import { setDataStoreForTests } from "./resolve-store.js";
-import { createRecord, getRecord, importRecords, publishQueued, saveRecord, setPublishStatus } from "./service.js";
+import { createRecord, deleteRecord, getRecord, importRecords, publishQueued, saveRecord, setPublishStatus } from "./service.js";
 
 function fixture(id: string): CmsCollection {
   return {
@@ -282,4 +282,18 @@ test("a long unique value stored earlier doesn't stop the rest of its record fro
   const saved = await saveRecord("authors", stored.id, { ...stored, values: { ...stored.values, bio: "Edited" } }, stored.modifiedAt);
   assert.equal(saved.values.bio, "Edited");
   await assert.rejects(saveRecord("authors", saved.id, { ...saved, values: { ...saved.values, slug: long + "x" } }, saved.modifiedAt), /too long/);
+});
+
+test("an ID in capitals, which Postgres would find, doesn't get past the checks on deleting", async (t) => {
+  const store = new MemoryDataStore(() => ({}));
+  setDataStoreForTests(store);
+  t.after(() => setDataStoreForTests(undefined));
+  const topic = await createRecord("article-categories", { name: "Notes", slug: "notes" });
+  const get = store.getRecord.bind(store);
+  t.mock.method(store, "getRecord", (collection: Parameters<typeof get>[0], id: string) => get(collection, id.toLowerCase()));
+  const removed = t.mock.method(store, "deleteRecord", async () => true);
+  await assert.rejects(deleteRecord("article-categories", topic.id.toUpperCase()), { code: "not_found" });
+  assert.equal(removed.mock.callCount(), 0);
+  await deleteRecord("article-categories", topic.id);
+  assert.equal(removed.mock.callCount(), 1);
 });

@@ -266,5 +266,5 @@ test("a delete the database can't check says what to publish first", async () =>
       ? new Response(JSON.stringify({ code: "22P02", message: "invalid input syntax for type json", details: null, hint: null }), { status: 400, headers: { "content-type": "application/json" } })
       : new Response(JSON.stringify({ id: "a", publish_status: "draft", created_at: timestamp, updated_at: timestamp }), { headers: { "content-type": "application/json" } }) }
   }));
-  await assert.rejects(store.deleteRecord(collection, "a"), { code: "conflict", message: /Publish the items that use that field again, then delete this one/ });
+  await assert.rejects(store.deleteRecord(collection, "a"), { code: "conflict", message: /publish those items, then delete this one/ });
 });

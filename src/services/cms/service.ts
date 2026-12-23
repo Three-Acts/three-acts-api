@@ -739,6 +739,8 @@ async function deleteOnce(collectionId: string, recordId: string, { expectedModi
     throw new CmsError("conflict", "Reload the item before deleting it.");
   }
   const store = getDataStore();
+  // Postgres finds an ID in capitals too, but the checks below look for it as it is stored.
+  if ((await store.getRecord(collection, recordId))?.id !== recordId) throw new CmsError("not_found", `Unknown record: ${recordId}`);
   if (refuseReferenced) await assertUnreferenced(store, collection, recordId);
   const liveJournal = journalCollections.includes(collection.id) && (await store.getRecord(collection, recordId))?.liveValues;
   // An asset leaves the library at once; its stored file waits for the next live publish.

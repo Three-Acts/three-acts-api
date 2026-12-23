@@ -442,7 +442,7 @@ export class SupabaseDataStore implements CmsDataStore {
     if (error?.code === "22P02") {
       if (!(await this.getRecord(collection, recordId))) return false;
       // The database's own reference check can't read a live copy from before its field became a list.
-      throw new CmsError("conflict", "An item that can link here was published before its link field became a list. Publish the items that use that field again, then delete this one.");
+      throw new CmsError("conflict", "An item that can link here was published before its link field became a list. Choose the links in that field again and publish those items, then delete this one.");
     }
     if (error) throw error;
     if (expectedModifiedAt !== undefined && !data?.length && await this.getRecord(collection, recordId)) {
