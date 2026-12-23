@@ -10,6 +10,8 @@ export const richText = "Rich-text fields (format rich-text in list_collections)
 const collection = { ...site, collectionId: id };
 const item = { ...collection, recordId: id };
 const status = z.enum(["draft", "not_published", "queued_to_publish"]);
+// Updates save one row at a time, so a larger batch could outlast the wait for its answer.
+const maxMatchRows = 200;
 const filters = {
   ...page, search: z.string().max(512).optional(), sortKey: key.optional(),
   sortDirection: z.enum(["asc","desc"]).optional(), publishStatus: z.enum([...status.options, "published"]).optional()
@@ -92,14 +94,19 @@ export function content({ read, create, change, request }) {
     "Links made with reference fields are refused even with deleteReferenced.",
     { ...remove, collectionId: id, deleteReferenced: z.literal(true).optional() },
     a => drop(a, a.collectionId, a.deleteReferenced ? undefined : 1));
-  read("export_items", "Export one page of JSON values and matching record identities. Continue until nextOffset is null.",
+  read("export_items", "Export one page of JSON values and matching record identities. Continue until nextOffset is null. " +
+    "Fields the site fills in itself are left out where you can import the rows again. Orders and customers keep every field.",
     { ...collection, ...filters }, async a => {
+      const found = (await request(a, cms + "/collections")).find(c => c.id === a.collectionId);
       const { records, total } = await list(a, a.collectionId, { purpose: "export" });
+      const fixed = !found || found.recordSource === "site" || found.mode === "readonly" ? []
+        : found.fields.filter(f => f.readOnly || f.computed || f.type === "readonly").map(f => f.key);
       const next = (a.offset ?? 0) + records.length;
-      return { rows: records.map(r => r.values), items: records.map(({ id, modifiedAt, publishStatus }) => ({ id, modifiedAt, publishStatus })),
+      return { rows: records.map(r => without(r.values, ...fixed)), items: records.map(({ id, modifiedAt, publishStatus }) => ({ id, modifiedAt, publishStatus })),
         total, nextOffset: records.length && next < total ? next : null };
     });
-  change("import_items", "Import field maps. Omit match to insert. Match updates existing rows on a unique field only, one at a time. Review rows before calling. " +
+  change("import_items", "Import field maps. Omit match to insert. Match updates existing rows on a unique field only, one at a time, at most " +
+    maxMatchRows + " rows in a call: send more in further calls, and wait for each answer. Review rows before calling. " +
     "When inserting, downloadImages copies each image field given as an https address into the media library. " +
     "Returns each written record's id, title, status and modifiedAt. " + richText,
     { ...collection, rows: z.array(values).min(1).max(1000), match: key.optional(), onExisting: z.literal("skip").optional(),
@@ -107,13 +114,16 @@ export function content({ read, create, change, request }) {
     async a => {
       if (a.match && a.onExisting) throw new SourceError("validation", "Choose match or onExisting.");
       if (a.match && a.downloadImages) throw new SourceError("validation", "Images are downloaded only when inserting. Omit match or downloadImages.");
+      if (a.match && a.rows.length > maxMatchRows) {
+        throw new SourceError("validation", "Update at most " + maxMatchRows + " rows in a call. Send the rest in further calls.");
+      }
       const brief = await summarize(request, a);
       const result = await request(a, cms + "/collections/" + a.collectionId + "/import", "POST",
         { rows: a.rows, match: a.match, onExisting: a.onExisting, downloadImages: a.downloadImages }, strict);
       return a.match ? { ...result, records: brief(result.records) } : brief(result);
     });
   change("set_item_status", "Queue items for review, return them to draft or withdraw live content with not_published. Returns each record's id, title, status and modifiedAt.",
-    { ...collection, recordIds: z.array(id).min(1).max(3000), publishStatus: status, ...confirm },
+    { ...collection, recordIds: z.array(id).min(1).max(1000), publishStatus: status, ...confirm },
     async a => {
       const brief = await summarize(request, a);
       return brief(await request(a, cms + "/collections/" + a.collectionId + "/status", "POST",

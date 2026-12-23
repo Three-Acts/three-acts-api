@@ -14,7 +14,8 @@ export function publishing({ request, read, change }) {
   read("review_queue", "Read the queue. The first page (offset 0) has reviewed, which lists every queued item. " +
     "After inspecting all pages, pass that list unchanged to publish_site, which refuses it if anything changed since. " +
     "items are paged (limit, offset, nextOffset), and long values appear as previews under shortenedValues; " +
-    "read get_item or set includeValues for the stored text.",
+    "read get_item or set includeValues for the stored text. If the queue is too large to pass back, review and publish " +
+    "one collection at a time with collectionId on both tools. If one collection is still too large, the user publishes it in Source.",
     { ...site, collectionId: id.optional(), limit: page.limit, offset: page.offset, includeValues: z.boolean().optional() }, async a => {
       const ids = a.collectionId ? [a.collectionId] : (await request(a, cms + "/collections")).filter(c => c.queuedCount > 0).map(c => c.id);
       const items = [], collections = {};

@@ -38,7 +38,8 @@ export function registerTools(server, { token, origin: base, transport }) {
       if (value !== undefined) url.searchParams.set(name, String(value));
     }
     const res = await transport(url, {
-      method, redirect: "error", signal: AbortSignal.timeout(body?.downloadImages ? 150000 : method === "POST" && /\/(sites|provision)$/.test(path) ? 90000 : 30000),
+      method, redirect: "error", // Image imports fetch every file and update imports save row by row.
+      signal: AbortSignal.timeout(body?.downloadImages || body?.match ? 150000 : method === "POST" && /\/(sites|provision)$/.test(path) ? 90000 : 30000),
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json",
         ...(scope && { "X-Workspace": scope.workspace, "X-Site": scope.site }) },
       body: body === undefined ? undefined : JSON.stringify(body)

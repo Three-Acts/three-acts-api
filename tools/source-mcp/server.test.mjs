@@ -394,3 +394,54 @@ test("agents are told the rich-text format, and risky tools ask before acting", 
   await ok("delete_item", { ...item, deleteReferenced: true });
   assert.equal(calls.at(-1).query.referenceCheck, undefined);
 });
+
+test("large updates and queues are bounded, long imports are waited for, and exports can be imported again", async t => {
+  const calls = [];
+  const collections = [{ id: "articles", titleField: "title", fields: [
+    { key: "title" }, { key: "readingTime", computed: {} }, { key: "importedFrom", readOnly: true }, { key: "assetId", type: "readonly" }
+  ] }, { id: "orders", recordSource: "site", fields: [{ key: "total", readOnly: true }] }];
+  const row = { title: "A", readingTime: 1, importedFrom: "", assetId: "x", total: 5 };
+  const api = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const url = new URL(req.url, "http://fixture.invalid");
+    if (body) calls.push(url.pathname);
+    let data = collections;
+    if (url.pathname.endsWith("/records")) data = { records: [{ id: "a", values: row }], total: 1 };
+    if (url.pathname.endsWith("/import")) data = { records: [], unmatched: 0 };
+    res.end(JSON.stringify({ ok: true, data }));
+  });
+  api.listen(0, "127.0.0.1");
+  await once(api, "listening");
+  t.after(() => api.close());
+  const client = await connect(api, "fixture");
+  t.after(() => client.close());
+  const run = async (name, args) => {
+    const result = await client.callTool({ name, arguments: { workspace: "studio", site: "shop", ...args } });
+    return { isError: result.isError, text: result.content[0].text };
+  };
+  const rows = count => Array.from({ length: count }, () => ({ title: "x" }));
+  const matched = { collectionId: "articles", match: "slug", confirm: true };
+  const refused = await run("import_items", { ...matched, rows: rows(201) });
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /at most 200 rows/);
+  assert.equal((await run("set_item_status", { collectionId: "articles", recordIds: Array.from({ length: 1001 }, (_, i) => "a" + i), publishStatus: "draft", confirm: true })).isError, true);
+  assert.equal(calls.length, 0);
+  assert.equal((await run("import_items", { ...matched, rows: rows(200) })).isError, false);
+
+  const exported = async collectionId => JSON.parse((await run("export_items", { collectionId })).text).rows;
+  assert.deepEqual(await exported("articles"), [{ title: "A", total: 5 }]);
+  // Orders can't be created or re-imported whole, so their export is complete.
+  assert.deepEqual(await exported("orders"), [row]);
+});
+
+test("an update import is given as long as an image import", async t => {
+  const limits = [];
+  const real = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, "timeout", ms => { limits.push(ms); return real(ms); });
+  const { registerTools } = await import("./client.mjs");
+  const transport = async () => new Response(JSON.stringify({ ok: true, data: {} }));
+  const { request } = registerTools({}, { token: "fixture", origin: "http://127.0.0.1", transport });
+  for (const body of [{ rows: [], match: "slug" }, { rows: [] }]) await request(undefined, "/api/cms/collections/a/import", "POST", body);
+  assert.deepEqual(limits, [150000, 30000]);
+});
