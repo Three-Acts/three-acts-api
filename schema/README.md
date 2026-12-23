@@ -1,5 +1,7 @@
 # CMS schema tooling
 
+The shared database's files are in `schema/shared`. CI runs new ones on every merge to `main`: see [Automatic database updates](../docs/cms/database-updates.md). The migrations described below are for sites with their own database, and are applied by hand.
+
 The source of truth for the CMS's tables is `collectionRegistry` in
 `src/domains/cms-schema/registry.ts` (id, fields, system columns, naming).
 Everything here is generated from it — never hand-edit generated SQL back
