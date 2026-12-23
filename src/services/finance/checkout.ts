@@ -269,16 +269,23 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
           throw new ApiError(400, "unsupported_payment_method", "This payment method is unavailable for this site.");
         }
         const id = randomUUID();
-        const plan = await prepare(id);
-        assertAmount(description, plan.currency, plan.amountMinor);
-        attempt = await store.reserve({
-          ...plan,
-          id, siteKey: scope, provider: description.provider, keyHash: digest, requestHash, principal,
-          snapshot: {
-            ...plan.snapshot,
-            mode: storedModes[description.mode],
-            provider: { ...plan.snapshot.provider, credentialFingerprint: description.fingerprint }
-          }
+        // A concurrent request with our key may have just taken the final unit
+        // or the last use of a code. Its attempt is ours to resume.
+        attempt = await prepare(id).then((plan) => {
+          assertAmount(description, plan.currency, plan.amountMinor);
+          return store.reserve({
+            ...plan,
+            id, siteKey: scope, provider: description.provider, keyHash: digest, requestHash, principal,
+            snapshot: {
+              ...plan.snapshot,
+              mode: storedModes[description.mode],
+              provider: { ...plan.snapshot.provider, credentialFingerprint: description.fingerprint }
+            }
+          });
+        }).catch(async (error: unknown) => {
+          const existing = await store.getByKey(scope, digest);
+          if (existing) return existing;
+          throw error;
         });
       }
       if (attempt.principal !== principal || attempt.request_hash !== requestHash) {

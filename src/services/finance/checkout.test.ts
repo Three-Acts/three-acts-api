@@ -3,6 +3,7 @@ import test, { type TestContext } from "node:test";
 import type { CheckoutRequest } from "../../contracts/commerce/api-contract.js";
 import type { FindPaymentRequest, PaymentNotice, StartPaymentRequest } from "../../contracts/commerce/website-payments.js";
 import type { AuthUser } from "../../domains/auth/index.js";
+import { ApiError } from "../http.js";
 import { createHostedCheckout, getHostedStatus } from "./checkout.js";
 import { fakeSite as scope, fakeWebsite, memoryAttempts } from "./fake-website.js";
 import type { CheckoutPlan } from "./store.js";
@@ -632,4 +633,22 @@ test("a failed payment and a paid member never get the guest receipt", async (t)
     assert.equal(reads, 0);
     if (!user) assert.equal(payment.orderNumber, undefined);
   }
+});
+
+test("a concurrent retry resumes its own attempt when that attempt left nothing to price", async (t) => {
+  const f = await fixture(t);
+  const soldOut = () => Promise.reject(new ApiError(400, "validation_error", '"Mug" is not available for purchase.'));
+  // Nothing was reserved with this key, so a real refusal is still reported.
+  await assert.rejects(f.start(request, null, key, soldOut), { status: 400, message: '"Mug" is not available for purchase.' });
+  assert.equal(f.counts.reserved, 0);
+  // The other request with this key reserves the last unit while this one prices the cart.
+  const result = await f.start(request, null, key, async () => {
+    await f.start();
+    return soldOut();
+  });
+  assert.equal(result.payment.status, "pending");
+  assert.equal(result.payment.attemptId, f.current().id);
+  assert.equal(f.counts.reserved, 1);
+  assert.equal(f.website.payments.length, 1);
+  await assert.rejects(f.start({ ...request, notes: "Changed" }, null, key, soldOut), { code: "idempotency_conflict" });
 });
