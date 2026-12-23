@@ -27,6 +27,8 @@ const CREATED_BY = {
 
 /** Comments, strings and function bodies can hold any words. What is left runs as statements. */
 const QUOTED = /--[^\n]*|\/\*[\s\S]*?\*\/|\b[eE]'(?:[^'\\]|\\[\s\S]|'')*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|(\$(?:[A-Za-z_]\w*)?\$)[\s\S]*?\1/g;
+/** A SQL-standard function body. Its closing "end" is not the statement that ends a transaction. */
+const ATOMIC_BODY = /\bbegin\s+atomic\b(?:\s*|[\s\S]*?;\s*)end\b/gi;
 const TRANSACTION = /^(?:begin|commit|end|rollback|abort|start\s+transaction|prepare\s+transaction)\b/i;
 
 /** Only one run changes the database at a time. The lock ends with its transaction. */
@@ -63,7 +65,7 @@ export function readFiles(directory) {
     numbers.add(name.slice(0, 3));
     const sql = readFileSync(join(directory, name), "utf8").replaceAll("\r\n", "\n");
     // One transaction per file, so a file that fails leaves nothing behind.
-    const transaction = sql.replace(QUOTED, " ").split(";").filter((statement) => TRANSACTION.test(statement.trim()));
+    const transaction = sql.replace(QUOTED, " ").replace(ATOMIC_BODY, " ").split(";").filter((statement) => TRANSACTION.test(statement.trim()));
     if (!/^(?:\s*(?:--.*)?\n)*begin;\n/.test(sql) || !/\ncommit;\s*$/.test(sql) || transaction.length !== 2) {
       throw new UpdateError(`${name} must start with "begin;" and end with "commit;", each once and on its own line.`);
     }

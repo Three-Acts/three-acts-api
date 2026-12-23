@@ -75,6 +75,14 @@ printf 'begin;\ncreate table source_private.halfway (id text);\ncommit;\n' >"$ba
 [ "$(update fresh "$base/files")" = '009_next.sql ran.' ]
 passed 'a failing file that is undone, then corrected'
 
+# A SQL-standard function body ends in "end" without ending the file's transaction.
+mkdir "$base/atomic"; cp "$base/files/"*.sql "$base/atomic"
+printf 'begin;\ncreate function source_private.one() returns int language sql begin atomic\n  select 1;\nend;\ncommit;\n' >"$base/atomic/010_atomic.sql"
+new_agency atomic
+update atomic "$base/atomic" >/dev/null
+[ "$(as_owner atomic -c 'select source_private.one()')" = 1 ]
+passed 'a begin atomic function body'
+
 # An older copy of the code never removes or repeats what a newer one added.
 [ "$(update fresh)" = 'The database is up to date. Nothing to run.' ]
 

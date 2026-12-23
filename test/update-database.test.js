@@ -65,6 +65,17 @@ select 'it''s; commit;', case when true then 1 end; -- commit;
 /* rollback; */
 commit;
 `).length, 1);
+  // A SQL-standard body ends in "end", which is not the transaction statement.
+  assert.equal(read(`begin;
+create function g(n int) returns int language sql begin atomic
+  select case when n > 0 then n end;
+  select n;
+end;
+create procedure p() language sql BEGIN ATOMIC END;
+commit;
+`).length, 1);
+  assert.throws(() => read("begin;\ncreate function g() returns int language sql begin atomic select 1; end;\nend;\ncommit;\n"), /must start with "begin;"/);
+  read("begin;\nselect 1;\ncommit;\n");
   assert.throws(() => read("begin;\nselect 1;\ncommit;\n", "001_b.sql"), /number 001/);
 });
 

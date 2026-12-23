@@ -15,7 +15,7 @@ Add a file to `schema/shared` with the next number, such as `009_short_name.sql`
 
 - The check on the pull request lists what the merge will run. It only reads the database.
 - Never change or rename a file that already ran. Add another one that corrects it. The check refuses the change.
-- Don't put `commit`, `rollback` or another `begin` statement inside a file. The check refuses it. Function bodies are fine.
+- Don't put `commit`, `rollback` or another `begin` statement inside a file. The check refuses it. Function bodies, `$$` or `begin atomic`, are fine.
 - `007_shop_template.sql` is the exception. It is [generated](shared-source.md#updating-shops), and runs again whenever it changes.
 - The API that is live keeps running until the new one replaces it, so a file must work with both. Add a column first, and remove the old one in a later release.
 - Files run without a backup. Take one before a file that deletes or rewrites saved content.
