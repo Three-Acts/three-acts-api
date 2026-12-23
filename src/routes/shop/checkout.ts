@@ -20,7 +20,9 @@ export default withApi(["POST"], async (request, response) => {
   }
 
   // Only new attempts: refusing a retry would push the shopper into starting a second payment.
-  const admit = () => limitDiscountGuesses(request, input.discountCode);
+  // Removing the code would start another payment while this one may be starting.
+  const admit = () => limitDiscountGuesses(request, input.discountCode,
+    "Too many discount code checks. Try again. If this keeps happening, wait a few minutes or remove the code to check out without it.");
   if (hosted) {
     const result = await hostedCheckout().start(input, user, idempotencyKey,
       (id) => prepareHostedCheckout(input, user, id), admit);

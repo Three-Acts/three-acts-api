@@ -274,7 +274,8 @@ test("checkout can't be used to guess codes after quotes are refused", async (t)
   await answered(320, async () => (await post("/api/shop/quote", { discountCode: "GUESS" }, "203.0.113.5", siteHeaders)).status);
   const refused = await order("203.0.113.5", "GUESS");
   assert.equal(refused.status, 429);
-  assert.match(refused.body.error.message, /Remove the discount code/);
+  // A request with the same key may be starting the payment, so trying again comes first.
+  assert.match(refused.body.error.message, /Try again\..*remove the code/);
   // Without the code, or from elsewhere, checkout answers as it did before.
   assert.equal((await order("203.0.113.5")).status, open.status);
   assert.equal((await order("198.51.100.7", "GUESS")).status, open.status);

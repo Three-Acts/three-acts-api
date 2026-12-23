@@ -141,8 +141,10 @@ export async function limitRequest(
 }
 
 /** Quotes and checkout both reveal whether a code exists, so naming one draws on a single allowance. */
-export async function limitDiscountGuesses(request: VercelRequest, code: unknown) {
+export async function limitDiscountGuesses(
+  request: VercelRequest, code: unknown,
+  refusal = "Too many discount code checks. Remove the discount code to check out without it, or try again in a few minutes."
+) {
   if (typeof code !== "string" || !code.trim()) return;
-  await limitRequest(request, "quote-discount", undefined, 300, { siteWide: false, perAddress: 300,
-    refusal: "Too many discount code checks. Remove the discount code to check out without it, or try again in a few minutes." });
+  await limitRequest(request, "quote-discount", undefined, 300, { siteWide: false, perAddress: 300, refusal });
 }
