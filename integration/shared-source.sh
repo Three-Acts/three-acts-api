@@ -30,6 +30,7 @@ run_query -f schema/shared/009_content_capacity.sql
 run_query -f schema/shared/010_member_access.sql
 run_query -f schema/shared/011_member_events.sql
 run_query -f schema/shared/012_site_automation.sql
+run_query -f schema/shared/013_live_data.sql
 run_query -f integration/content-capacity.sql
 run_query -f integration/member-access.sql
 run_query -f integration/member-events.sql
