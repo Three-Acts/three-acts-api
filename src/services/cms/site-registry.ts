@@ -147,8 +147,8 @@ export function parseSharedCollections(input: string): CmsCollection[] {
 
 function parseCollections(input: string, referenceTargets: CmsCollection[]): CmsCollection[] {
   const configured: unknown = JSON.parse(input);
-  if (!Array.isArray(configured) || configured.length > 16) {
-    throw new Error("CMS_EDITORIAL_COLLECTIONS must be an array of at most 16 collection definitions.");
+  if (!Array.isArray(configured)) {
+    throw new Error("CMS_EDITORIAL_COLLECTIONS must be an array of collection definitions.");
   }
 
   const ids = new Set(collectionRegistry.map(({ id }) => id));
@@ -160,8 +160,8 @@ function parseCollections(input: string, referenceTargets: CmsCollection[]): Cms
     if (typeof id !== "string" || id.length > 39 || !/^custom-[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(id)) {
       throw new Error(`${path}.id must use a custom- prefix and contain at most 39 lowercase letters, digits and hyphens.`);
     }
-    if (!Array.isArray(fields) || fields.length > 24) {
-      throw new Error(`${id}.fields must be an array of at most 24 field definitions.`);
+    if (!Array.isArray(fields)) {
+      throw new Error(`${id}.fields must be an array of field definitions.`);
     }
 
     const tableName = `cms_extra_${id.slice("custom-".length).replaceAll("-", "_")}`;

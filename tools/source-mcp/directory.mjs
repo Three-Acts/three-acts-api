@@ -17,8 +17,8 @@ const collections = z.array(z.strictObject({
     required: z.boolean().optional(), helpText: z.string().max(160).optional(), format: z.literal("rich-text").optional(),
     collectionId: collectionId.optional(), cardinality: z.enum(["single","multiple"]).optional(),
     options: z.array(z.strictObject({ value: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/), label: name })).min(1).max(24).optional()
-  })).max(24)
-})).max(16);
+  }))
+}));
 
 const ws = a => "/workspaces/" + a.workspace;
 const website = a => ws(a) + "/sites/" + a.site;

@@ -28,8 +28,8 @@ function withTidyHelp(collections: unknown[]): unknown[] {
 // change what is required, or switch between short text and plain paragraphs.
 // Removal has its own guarded command. Other type changes require a migration.
 function validateChange(previous: unknown[], next: unknown): asserts next is unknown[] {
-  if (!Array.isArray(next) || Buffer.byteLength(JSON.stringify(next)) > 65536) {
-    throw invalid("collections", "Supply up to 64 KiB of collection definitions.");
+  if (!Array.isArray(next)) {
+    throw invalid("collections", "Supply a list of collection definitions.");
   }
   try {
     const definitions = parseSharedCollections(JSON.stringify(next));

@@ -38,28 +38,22 @@ type Snapshot = {
   deletions: QueuedFileDeletion[];
 };
 
-// Keep up to 20 changes per record and 2 MiB across this site. Leave room
-// for the current records and deletion queue under source_cms's 8 MiB cap.
-// PostgreSQL measures payload::text with spaces between properties. Include
-// whitespace in the estimate. Its transactional size check is final.
+// History retention is independent of the size of the live catalogue.
 function trimEditHistory(state: Snapshot) {
-  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value, null, 1));
-  let available = 8 * 1024 * 1024 - bytes(state.deletions);
+  let available = 2 * 1024 * 1024;
   const changes: { record: SharedRecord; version: RecordVersion }[] = [];
   for (const rows of Object.values(state.records)) {
     for (const record of rows) {
-      const { editHistory, ...content } = record;
-      available -= bytes(content);
+      const { editHistory } = record;
       if (editHistory) {
         for (const version of editHistory.slice(0, 20)) changes.push({ record, version });
         delete record.editHistory;
       }
     }
   }
-  available = Math.min(available, 2 * 1024 * 1024);
   changes.sort((a, b) => b.version.createdAt.localeCompare(a.version.createdAt));
   for (const { record, version } of changes) {
-    const size = bytes(version) + 64;
+    const size = Buffer.byteLength(JSON.stringify(version, null, 1)) + 64;
     if (size > available) continue;
     available -= size;
     (record.editHistory ??= []).push(version);
@@ -252,7 +246,7 @@ async function rpc<T>(operation: string, input: object = {}, shop?: ShopRelease)
     conflict();
   }
   if (error?.code === "PT403") throw new ApiError(403, "forbidden", "Site access was revoked.");
-  if (error?.code === "PT413") throw new ApiError(413, "site_full", "The site is full. Remove or shorten content, then try again. Publishing keeps a second copy, so it needs spare room.");
+  if (error?.code === "PT413") throw new ApiError(413, "site_full", "This database still has a site capacity limit. Ask the administrator to apply the shared database updates.");
   if (shop && error) throw shopError(error) === error ? new CmsError("unavailable", "Could not confirm publication. Refresh the queue and check the site database.") : shopError(error);
   if (error || data == null) unavailable();
   return data;
@@ -281,8 +275,12 @@ class SharedStore implements CmsDataStore {
 
   constructor(private readonly scope: Scope, private readonly actor: string | undefined) {}
 
-  private read() {
+  private checkScope() {
     if (this.scope !== requestScope() || this.actor !== this.scope.editor?.id) unavailable();
+  }
+
+  private read() {
+    this.checkScope();
     return this.snapshot ??= rpc<Snapshot>("read");
   }
 
@@ -376,6 +374,18 @@ class SharedStore implements CmsDataStore {
     return this.engine(await this.read(), c).list(options);
   }
   async listLiveRecords(c: CmsCollection, options: ListRecordsOptions) {
+    // The normal public SDK query has stable creation order. Keep other
+    // sorts, searches and editorial reads on the collection engine.
+    const { limit, offset = 0, sort } = options;
+    if (!this.actor && !this.snapshot && hasPublishWorkflow(c) && !options.search &&
+        limit && limit <= 500 && Number.isSafeInteger(offset) &&
+        (!sort || (sort.key === "createdAt" && sort.direction === "desc"))) {
+      this.checkScope();
+      const result = await rpc<Snapshot | { page: CmsRecord[]; total: number }>("read", { pageCollection: c.id, limit, offset });
+      if ("page" in result) return { records: result.page, total: result.total };
+      // A database still running 008 ignores the paging arguments.
+      return this.engine(result, c).listLive(options);
+    }
     return this.engine(await this.read(), c).listLive(options);
   }
   async countRecords(c: CmsCollection, filter?: { publishStatus?: PublishStatus; unread?: true }) {

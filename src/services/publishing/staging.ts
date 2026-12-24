@@ -12,10 +12,6 @@ import { getServiceClient } from "../supabase.js";
 import { sharedCms, siteKey, workspaceEnv } from "../workspaces.js";
 import { readRevision } from "./revision.js";
 
-// The entire response (including its JSON envelope) must fit in a single build request.
-const maxBytes = 3584 * 1024;
-const maxRows = 3000;
-
 type Snapshot = {
   site: string;
   revision: string;
@@ -47,10 +43,6 @@ function unavailable(): never {
   throw new CmsError("unavailable", "Check this site’s staging credentials and database migration.");
 }
 
-function tooLarge(): never {
-  throw new ApiError(413, "staging_too_large", "The site exceeds the staging snapshot limit.");
-}
-
 /**
  * Overlay only reviewed working copies on the last public versions. A draft
  * edit keeps its original live values. A new draft has no version to show.
@@ -58,7 +50,6 @@ function tooLarge(): never {
  */
 export async function stageReviewed(reviewed: ReviewedRecord[], scope?: "selected"): Promise<{ published: number; revision: string }> {
   if (!Array.isArray(reviewed)) throw new CmsError("validation", "Review the current queue before staging.");
-  if (reviewed.length > maxRows) tooLarge();
   return siteWrite(() => stageReviewedOnce(reviewed, scope));
 }
 
@@ -116,27 +107,19 @@ async function assemble(collections: CmsCollection[], queued: Map<string, CmsRec
     const { files } = await sharedStore().replacements(new Set(media.map(row => row.id)));
     if (Object.keys(files).length) snapshot.media = files;
   }
-  let remaining = maxRows;
-  let bytes = 0;
   for (const collection of collections) {
     if (collection.id === "media-library") continue;
-    const live = await listPublishedRecords(collection.id, { limit: remaining + 1 }, { omitAnalyticsSettings: true });
-    if (live.total > remaining) tooLarge();
+    const live = await listPublishedRecords(collection.id, {}, { omitAnalyticsSettings: true });
     const rows = new Map(live.records.map((record) => [record.id, record]));
     if (rows.size !== live.total) throw new CmsError("conflict", "Published content changed. Review the queue again.");
     for (const record of queued.get(collection.id) ?? []) rows.set(record.id, record);
-    remaining -= rows.size;
-    if (remaining < 0) tooLarge();
     const records = [...rows.values()].map((record) => buildRecord(collection, record, "published"));
     records.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id));
-    bytes += Buffer.byteLength(JSON.stringify(records));
-    if (bytes > maxBytes) tooLarge();
     snapshot.collections[collection.id] = records;
   }
-  const rules = await listRecords("redirect-rules", { limit: remaining + 1 });
-  if (rules.total > remaining) tooLarge();
+  const rules = await listRecords("redirect-rules", {});
+  if (rules.records.length !== rules.total) throw new CmsError("conflict", "Redirects changed. Review the queue again.");
   snapshot.redirects = publicRedirects(rules.records, snapshot.collections);
-  if (Buffer.byteLength(JSON.stringify(snapshot)) > maxBytes) tooLarge();
 
   return snapshot;
 }

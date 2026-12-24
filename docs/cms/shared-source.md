@@ -10,6 +10,8 @@ Use this mode for agency-managed websites. A new site starts empty and can also 
 4. Set `SOURCE_SHARED_CMS=1`, `AGENCY_SUPABASE_URL` and `AGENCY_SUPABASE_SERVICE_ROLE_KEY` on the API. Use a server-only Supabase secret. Keep the usual authentication, owner, origins and R2 settings. A first-ever owner still needs the [agency bootstrap](client-workspaces.md). Never put these secrets in Vite or client code.
 5. Sign in, create a site in Source, open it and test a private draft. Check `GET /api/site/readiness` with the site's immutable `X-Workspace` and `X-Site` values. Verify public reads separately. For rollback after writes, reconcile changes before restoring a previous deployment. Switching the flag alone does not copy data back.
 
+For optional website accounts, private resources, live values and event delivery, follow [Running a website with Source](../client-workflows.md). Apply all migrations through 014 before rolling out the API. Shared hosted checkout depends on 011 even when membership is unused.
+
 ## Access model
 
 Agency owners and administrators can open every site. Workspace administrators can manage the workspace. Existing editor memberships grant the entire workspace unless explicitly restricted. For clients limited to particular websites, select projects or sites in the invitation dialog in updated Source clients or send the restriction **with the invitation** using the API. An unrestricted invitation grants the entire workspace on acceptance.
@@ -47,7 +49,7 @@ Run `npm ci --ignore-scripts --prefix tools/source-mcp`. Register `node /absolut
 }
 ```
 
-3. Choose **Refresh collections** in the empty CMS or reload the editor. Title and slug are automatic for custom collections. Add optional fields and change labels in place. Use `delete_field` or `delete_collection` with the latest version and explicit confirmation. The API rejects referenced or populated collections and fields with draft or live data, including false and zero. The API validates up to 16 custom collections with 24 custom fields each. The equivalent HTTP path is `GET` or `PATCH /api/cms/agency/workspaces/{key}/sites/{slug}/schema`.
+3. Choose **Refresh collections** in the empty CMS or reload the editor. Title and slug are automatic for custom collections. Add optional fields and change labels in place. Use `delete_field` or `delete_collection` with the latest version and explicit confirmation. The API rejects referenced or populated collections and fields with draft or live data, including false and zero. Collection and field counts have no fixed product quota. Send the complete schema within the API request size limit. The equivalent HTTP path is `GET` or `PATCH /api/cms/agency/workspaces/{key}/sites/{slug}/schema`.
    | Field `type` | Stored value |
    | --- | --- |
    | `text`, `textarea`, `number`, `boolean`, `datetime` | The value itself. A textarea can set `"format": "rich-text"`. |
@@ -113,7 +115,9 @@ The [automatic database updates](database-updates.md) run the new `007_shop_temp
 
 ## Consistency and history
 
-Each CMS record has a workspace, site, collection, ID and JSONB payload. A request reads one bounded snapshot for collection queries and cross-collection validation. A commit writes only changed rows if the site generation still matches. The initial adapter supports up to 3,000 records and 8 MiB of combined JSON payload and file queue per site. Plan database-side pagination before onboarding larger sites.
+Each CMS record has a workspace, site, collection, ID and JSONB payload. Apply [009_content_capacity.sql](../../schema/shared/009_content_capacity.sql) after 008 to remove the per-site record and byte quotas. The normal SDK live query pages one collection in PostgreSQL. Each page contains only published values. The API can still read from an older installation, which retains its previous limits.
+
+Edits, cross-collection checks, alternate queries, publishing and staging can still read a full snapshot. A commit writes only changed rows if the site generation still matches. Staging sends a single revision to Web as streamed JSON. Database operations, the private renderer and Astro still need enough memory and time to process that revision. Size the database, HTTP proxies and runtime against a representative edit, preview, stage, publish and restore. Keep enough disk for the live values, drafts, checkpoints and backups.
 
 ### Writing at the same time
 
@@ -129,7 +133,7 @@ Each save answers within 17 seconds of reaching the database, inside Source's 20
 
 Restoring a whole website isn't run again: it replaces everything based on what the person reviewed, so it returns `409 conflict`.
 
-Editors can review and restore [previous changes to individual records](record-history.md) on their site. The private edit history retains up to 20 versions per editorial record and uses at most 2 MiB of the site's existing 8 MiB budget. Saving a draft leaves the live version untouched.
+Editors can review and restore [previous changes to individual records](record-history.md) on their site. The private edit history retains up to 20 versions per editorial record and uses a separate 2 MiB budget per site. Saving a draft leaves the live version untouched.
 
 A reviewed publication can promote the entire queue or only individually reviewed saved drafts and queued changes. The API checks the current site revision and record modification times before committing. A reviewed publication saves a private checkpoint of live values, redirects and custom collection definitions atomically with the new site revision. These are text and structured content snapshots. They exclude binary assets, deployments, credentials, drafts and transaction data. Monitor storage because each publication retains a snapshot. Administrators can use `list_versions`, `get_version` and `restore_item_version` through MCP or `GET` and `POST /api/cms/history`. Restoring one item validates it and leaves the live copy untouched. Recreating a deleted item this way issues a new ID. Review references before publishing. Checkpoints are never deleted automatically. Maintain separate database and asset backups.
 
