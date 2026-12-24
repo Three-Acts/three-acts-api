@@ -23,6 +23,7 @@ const CREATED_BY = {
   "004_staging.sql": "source_private.staging",
   "005_forms.sql": "source_private.form_submissions",
   "006_shops.sql": "source_private.shops",
+  "010_member_access.sql": "source_private.member_policies",
 };
 
 /** Comments, strings and function bodies can hold any words. What is left runs as statements. */
