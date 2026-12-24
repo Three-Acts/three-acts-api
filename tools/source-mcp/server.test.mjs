@@ -45,6 +45,10 @@ test("stdio tools bind a fixed host and session, and reject ambiguous paths", as
 test("every advertised tool makes its documented scoped request and rejects missing confirmations", async t => {
   const calls = [];
   const secret = "session-fixture-secret";
+  const policy = { permissions: ["guide.read"], roles: [{
+    id: "reader", label: "Reader", permissions: ["guide.read"], includes: [], assignable: true
+  }], signup: ["reader"], products: {}, plans: {} };
+  const definition = { key: "slots", label: "Slots", capacity: 3, permission: null, editable: true };
   const api = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
@@ -62,6 +66,9 @@ test("every advertised tool makes its documented scoped request and rejects miss
       return;
     }
     let data = { sites: [], projects: [], records: [{ id: "entry", modifiedAt: "now", values: { title: "Demo" } }], total: 2 };
+    if (url.pathname === "/api/cms/member-policy") data = parsed ? { ...parsed, version: 1 } : { version: 0, policy: null };
+    if (url.pathname === "/api/cms/live") data = parsed ? { ...parsed, version: 3 } :
+      { configured: true, items: [{ ...definition, version: 2 }] };
     if (url.pathname === "/api/cms/collections") data = [{ id: "custom-books", titleField: "title", fields: [], queuedCount: 0 }];
     if (url.pathname.endsWith("/import") || url.pathname.endsWith("/status")) data = parsed.match ? { records: data.records, unmatched: 0 } : data.records;
     if (url.pathname.endsWith("/assets/file")) data = parsed.mode ? { mode: "bridge" } : { url: "https://media.example/a.csv", size: 1 };
@@ -149,6 +156,21 @@ test("every advertised tool makes its documented scoped request and rejects miss
   for (const kind of ["collection", "field"]) {
     const input = { expectedVersion, collectionId, ...(kind === "field" && { fieldKey: "pages" }) };
     await check("delete_" + kind, { ...site, ...input }, "POST", web + "/schema/remove", { ...input, kind, confirm: true });
+  }
+  const members = "/api/cms/member-policy";
+  const live = "/api/cms/live";
+  assert.deepEqual(await check("read_member_policy", site, "GET", members), { version: 0, policy: null, resources: [] });
+  assert.deepEqual(await check("set_member_policy", { ...site, expectedVersion: 0, policy }, "PUT", members,
+    { version: 0, policy: { ...policy, resources: [] } }), { version: 1 });
+  assert.deepEqual(await check("list_live_definitions", site, "GET", live),
+    { configured: true, items: [{ ...definition, version: 2 }] });
+  assert.deepEqual(calls.at(-1).query, { definitions: "1" });
+  const value = { amount: 4 };
+  assert.deepEqual(await check("set_live_definition", { ...site, expectedVersion, ...definition, value }, "PUT", live,
+    { ...definition, value, version: 2 }), { key: definition.key, version: 3 });
+  for (const tool of ["set_member_policy", "set_live_definition"]) {
+    assert.ok(byName.get(tool).inputSchema.required.includes("confirm"));
+    assert.equal(byName.get(tool).annotations.destructiveHint, true);
   }
   await check("list_members", workspace, "GET", ws + "/members");
   await check("invite_editor", { ...workspace, email, ...access }, "POST", ws + "/invitations/scoped", { email, role, access });
@@ -444,4 +466,77 @@ test("an update import is given as long as an image import", async t => {
   const { request } = registerTools({}, { token: "fixture", origin: "http://127.0.0.1", transport });
   for (const body of [{ rows: [], match: "slug" }, { rows: [] }]) await request(undefined, "/api/cms/collections/a/import", "POST", body);
   assert.deepEqual(limits, [150000, 30000]);
+});
+
+test("agency setup preserves private resources, redacts responses and refuses stale or ambiguous edits", async t => {
+  const scope = { workspace: "studio", site: "shop" };
+  const policy = {
+    permissions: ["guide.read"],
+    roles: [{ id: "reader", label: "Reader", permissions: ["guide.read"], includes: [], assignable: false }],
+    signup: [], plans: { "monthly-v1": "reader" }, products: { "e71fd4d1-335e-43e2-a50c-ee098d1d6400": "reader" }
+  };
+  const ownerId = "2940cb3f-7f75-4b11-828a-43180ada890b";
+  const secret = "hidden-body";
+  const resources = [{ key: "guide", permission: "guide.read", ownerId, content: { body: secret } }];
+  const definition = { key: "guide", label: "Guide", capacity: null, permission: "guide.read", editable: false };
+  const calls = [];
+  let status = 200;
+  let current = { version: 2, policy: { ...policy, resources } };
+  const api = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    calls.push([req.method, req.url, body && JSON.parse(body)]);
+    res.writeHead(status);
+    if (status !== 200) {
+      res.end(JSON.stringify({ ok: false, error: { message: secret, code: secret, details: { resources } } }));
+      return;
+    }
+    const item = { ...definition, version: 3, value: secret };
+    let data = req.url === "/api/cms/live?definitions=1" ? { configured: true, items: [item] } : item;
+    if (req.url === "/api/cms/member-policy") data = body ? { ...JSON.parse(body), version: 3 } : current;
+    res.end(JSON.stringify({ ok: true, data }));
+  });
+  api.listen(0, "127.0.0.1");
+  await once(api, "listening");
+  t.after(() => api.close());
+  const client = await connect(api, "agency-session");
+  t.after(() => client.close());
+  const run = async (name, input = {}, refused = false) => {
+    const result = await client.callTool({ name, arguments: { ...scope, ...input } });
+    assert.equal(result.isError, refused, name);
+    const text = result.content[0].text;
+    assert.ok(!text.includes(secret) && !text.includes(ownerId), name);
+    return text;
+  };
+  assert.deepEqual(JSON.parse(await run("read_member_policy")), {
+    version: 2, policy, resources: [{ key: "guide", permission: "guide.read", owned: true }]
+  });
+  const change = { confirm: true, expectedVersion: 2, policy: { ...policy, signup: ["reader"] } };
+  assert.deepEqual(JSON.parse(await run("set_member_policy", change)), { version: 3 });
+  assert.deepEqual(calls.at(-1), ["PUT", "/api/cms/member-policy", { version: 2, policy: { ...change.policy, resources } }]);
+  assert.deepEqual(JSON.parse(await run("list_live_definitions")), {
+    configured: true, items: [{ ...definition, version: 3 }]
+  });
+  const live = { ...definition, expectedVersion: 2, value: secret, confirm: true };
+  assert.deepEqual(JSON.parse(await run("set_live_definition", live)), { key: "guide", version: 3 });
+  const count = calls.length;
+  await run("set_member_policy", { ...change, policy: { ...policy, resources: [] } }, true);
+  await run("set_member_policy", { ...change, confirm: false }, true);
+  await run("set_member_policy", { ...change, policy: { ...policy, products: { [ownerId.toUpperCase()]: "reader" } } }, true);
+  await run("set_live_definition", { ...live, permission: undefined }, true);
+  await run("set_live_definition", { ...live, value: undefined }, true);
+  assert.equal(calls.length, count);
+  assert.equal(JSON.parse(await run("set_member_policy", { ...change, expectedVersion: 1 }, true)).status, 409);
+  current = { version: 2, policy };
+  await run("set_member_policy", change, true);
+  assert.deepEqual(calls.slice(count).map(([method]) => method), ["GET", "GET"]);
+
+  status = 403;
+  for (const [tool, args] of [["read_member_policy"], ["list_live_definitions"], ["set_member_policy", change], ["set_live_definition", live]]) {
+    const error = JSON.parse(await run(tool, args, true));
+    assert.equal(error.status, 403);
+    assert.equal(error.code, "forbidden");
+  }
+  status = 409;
+  assert.equal(JSON.parse(await run("set_live_definition", live, true)).code, "conflict");
 });

@@ -49,6 +49,13 @@ Use immutable workspace keys and site slugs. Use `list_collections` to find writ
 4. Set the status to `queued_to_publish`. Read `review_queue`, inspect the values (page through `items` with `nextOffset`) and pass the exact `reviewed` list from the first page (offset 0), which covers the whole queue, to `publish_site` for the same scope. Later pages have no list, so anything changed while you were reading is refused. If the queue is too large to pass back, review and publish one collection at a time with `collectionId`, queue it in smaller batches, or publish from Source. Then read the queue again. Explicitly select a configured staging or production destination. Staging needs the full site queue. Pass the returned revision to `deploy_site` and poll `get_deployment_status` with the baseline and trigger time. A successful trigger alone does not verify the live build.
 5. On shared sites an administrator can read published versions, staging builds included, and restore one item. Restoring a whole website is done in Source. The current schema and references must be compatible. Use the current timestamp for an existing item, or explicit null to recreate a deleted item with a new ID. Review and publish separately. Versions exclude unpublished drafts, binary files and website code.
 
+## Website member and live data setup
+
+Only agency owners and administrators can configure these services on eligible shared sites. Use the site's workspace key and slug. Changes take effect immediately. Review the full change with the user before setting `confirm: true`. Send the latest version as `expectedVersion`, or zero for initial setup. If a write conflicts, read again and review the differences before retrying.
+
+- `read_member_policy` returns website member rules and the permissions each private resource requires. Content and owner IDs stay out of tool results. Pass the full `policy` to `set_member_policy`, including empty arrays and maps. Set `includes` to inherit other roles, `assignable` to allow manual assignment, `signup` for default roles, and `products` and `plans` for billing grants. Removing a role retires its ID. Existing resources are preserved. Use the agency API for changes to private content or ownership.
+- `list_live_definitions` shows the current settings and versions without values. `set_live_definition` replaces one whole item, so supply the complete approved JSON value. A null `permission` makes the value public. A null `capacity` disables reservations. The `editable` flag allows workspace operators to update supported values and capacity. Keep secrets out of tool inputs.
+
 ## Content format and long values
 
 Rich-text fields take a small Markdown subset: `##` and `###` headings, `- ` and `1. ` lists, `> ` quotes, `**bold**`, `*italic*`, `` `code` `` and `[text](https://… or /path)` links. HTML is not interpreted and shows as text. `#` headings, tables and images are not supported. The parser is `src/contracts/cms/rich-text.ts`.
@@ -65,6 +72,8 @@ Rich-text fields take a small Markdown subset: `##` and `###` headings, `- ` and
 | Projects | `list_projects`, `create_project`, `rename_project`, `get_project_sharing` |
 | Websites | `list_sites`, `check_site_availability`, `create_site`, `retry_site_setup`, `delete_site`, `get_site_features`, `set_site_features` |
 | Schemas | `read_site_schema`, `update_site_schema`, `delete_collection`, `delete_field` |
+| Website member policy | `read_member_policy`, `set_member_policy` |
+| Live data | `list_live_definitions`, `set_live_definition` |
 | Items | `list_collections`, `list_items`, `get_item`, `create_item`, `update_item`, `delete_item`, `import_items`, `export_items`, `set_item_status` |
 | Pages and SEO | `list_pages`, `create_page`, `update_page`, `delete_page`, `get_site_settings`, `create_site_settings`, `update_site_settings` |
 | Media | `list_assets`, `upload_asset`, `update_asset`, `replace_asset`, `delete_asset` |
