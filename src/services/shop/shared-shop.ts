@@ -1,3 +1,4 @@
+import { capturePlan } from "../automation/config.js";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { CmsError } from "../../domains/cms-schema/index.js";
 import { ApiError } from "../http.js";
@@ -157,7 +158,10 @@ async function shopFetch(scope: Scope, address: string | URL | Request, init: Re
   const { workspace, site, editor } = scope;
   if (site.archived) input.archived = true;
   const signal = init.signal ?? AbortSignal.timeout(8000);
-  const { data, error, status } = await agencyClient().rpc("source_shop", {
+  const routes = site.archived ? undefined : operation === "call" && input.name === "register_shop_customer" ? capturePlan(scope, "account.created")
+    : operation === "call" && input.name === "finance_settle_checkout" ? capturePlan(scope, "order.paid") : undefined;
+  const { data, error, status } = await agencyClient().rpc(routes ? "source_shop_notify" : "source_shop", {
+    ...(routes && { routes }),
     ws: workspace.key, website: site.slug, actor_id: editor?.id ?? null, session_nonce: editor?.sessionVersion ?? null, operation, input
   }).abortSignal(signal);
   if (error) {

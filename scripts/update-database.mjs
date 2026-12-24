@@ -25,6 +25,7 @@ const CREATED_BY = {
   "006_shops.sql": "source_private.shops",
   "010_member_access.sql": "source_private.member_policies",
   "011_member_events.sql": "source_private.member_subscription_events",
+  "012_site_automation.sql": "source_private.automation_events",
 };
 
 /** Comments, strings and function bodies can hold any words. What is left runs as statements. */
