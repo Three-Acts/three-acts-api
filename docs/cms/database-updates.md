@@ -11,7 +11,7 @@ When a change is merged to `main`, the **Database updates** check runs the files
 
 ## Change the database
 
-Add a file to `schema/shared` with the next number, such as `009_short_name.sql`. Start it with `begin;`, end it with `commit;`, and open a pull request as usual.
+Add a file to `schema/shared` with the next number, such as `015_short_name.sql`. Start it with `begin;`, end it with `commit;`, and open a pull request as usual.
 
 - The check on the pull request lists what the merge will run. It only reads the database.
 - Never change or rename a file that already ran. Add another one that corrects it. The check refuses the change.

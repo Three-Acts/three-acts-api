@@ -74,15 +74,16 @@ remain scoped to each site's existing data store.
 ```
 
 Use the `custom-` prefix and up to 39 characters for each collection ID.
-Each collection starts with a required title and unique slug. Add up to
-24 fields with distinct lower camelCase keys and a single-line label.
+Each collection starts with a required title and unique slug. Give each
+additional field a distinct lower camelCase key and a single-line label.
 Supported types are `text`, `textarea`, `number`, `boolean`, `datetime`, `image`,
 `video`, `file`, `link`, `select` and `reference`. A `select` lists 1 to 24 `options`
 as `{"value", "label"}` pairs. The generated SQL checks the stored value against them,
 so rerun it after adding an option. A `link` accepts web, email and telephone
 addresses or a path on the site.
-Only a textarea accepts the optional `rich-text` format. The descriptor
-supports up to 16 collections. Source's regular collection editor
+Only a textarea accepts the optional `rich-text` format. There is no fixed
+collection or field count in the descriptor. Allow for the configuration size
+and column limits of the target database. Source's regular collection editor
 manages the records and their publish queue. Public CMS endpoints serve
 published snapshots, so only use the descriptor for data safe to publish.
 Keep the descriptor in the site's controlled configuration.
@@ -195,8 +196,10 @@ before the first build can read this row.
 Each staging publish replaces the previous snapshot. The transaction
 checks all reviewed record versions and the production revision before
 writing. Staging keeps the queue intact for a later production publish.
-A snapshot holds at most 3,000 records including redirects and 3.5 MiB of
-compact JSON. Analytical tracking settings are omitted.
+The API streams one authenticated JSON snapshot to Web, omitting analytics
+settings. There is no fixed row or byte quota on the staging snapshot.
+The database still stores the entire revision together. Check the database
+gateway, host timeouts, streaming support, and memory needed by API and Web.
 
 ## Editorial publishing and recovery
 

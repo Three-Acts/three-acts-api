@@ -58,6 +58,7 @@ const routes = {
   "/api/cms/schedules": () => import("../routes/cms/schedules.js"),
   "/api/cms/publishing": () => import("../routes/cms/publishing.js"),
   "/api/cms/publishing/[...path]": () => import("../routes/cms/publishing/[...path].js"),
+  "/api/cms/site-services": () => import("../routes/cms/site-services.js"),
   "/api/cms/members": () => import("../routes/cms/members.js"),
   "/api/cms/member-policy": () => import("../routes/cms/member-policy.js"),
   "/api/cms/live": () => import("../routes/cms/live.js"),

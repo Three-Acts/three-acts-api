@@ -44,7 +44,7 @@ structure fresh >"$base/fresh"
 passed 'a new database, and a second run that changes nothing'
 
 # Files somebody ran by hand are found and kept, whichever was the last.
-for last in 004 006 008; do
+for last in 004 006 008 014; do
   new_agency "by_hand_$last"
   for file in schema/shared/[0-9]*.sql; do
     name="$(basename "$file")"
@@ -57,7 +57,7 @@ for last in 004 006 008; do
   structure "by_hand_$last" | diff "$base/fresh" -
   [ "$(update "by_hand_$last")" = 'The database is up to date. Nothing to run.' ]
 done
-passed 'databases set up by hand as far as 004, 006 and 008'
+passed 'databases set up by hand as far as 004, 006, 008 and 014'
 
 # The wrong project is refused before anything changes.
 admin postgres -c 'create database another owner postgres'

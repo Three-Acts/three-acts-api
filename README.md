@@ -2,7 +2,7 @@
 
 One Node.js API serves Three Acts Source and registered websites. It owns tenant resolution, authorization, editorial and operational storage, publishing and provider integrations. Source uses the management API. Websites use the Three Acts SDK.
 
-[Three Acts Source MCP tools and connection guide](tools/source-mcp/README.md) · [Shared website storage](docs/cms/shared-source.md)
+[Three Acts Source MCP tools and connection guide](tools/source-mcp/README.md) · [Shared website storage](docs/cms/shared-source.md) · [Website members, live values and activity](docs/client-workflows.md)
 
 ## Develop
 
