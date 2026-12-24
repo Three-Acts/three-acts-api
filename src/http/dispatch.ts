@@ -16,6 +16,7 @@ const routes = {
   "/api/deploy": () => import("../routes/deploy.js"),
   "/api/deploy-status": () => import("../routes/deploy-status.js"),
   "/api/cron/publish": () => import("../routes/cron/publish.js"),
+  "/api/cron/automations": () => import("../routes/cron/automations.js"),
   "/api/cron/payments": () => import("../routes/cron/payments.js"),
   "/api/forms/definitions": () => import("../routes/forms/definitions.js"),
   "/api/cms/form-builder": () => import("../routes/cms/form-builder.js"),
@@ -25,6 +26,8 @@ const routes = {
   "/api/auth/sign-in": () => import("../routes/auth/sign-in.js"),
   "/api/auth/sign-out": () => import("../routes/auth/sign-out.js"),
   "/api/auth/session": () => import("../routes/auth/session.js"),
+  "/api/auth/access": () => import("../routes/auth/access.js"),
+  "/api/auth/resources/[key]": () => import("../routes/auth/resources/[key].js"),
   "/api/auth/account": () => import("../routes/auth/account.js"),
   "/api/auth/training/[resource]": () => import("../routes/auth/training/[resource].js"),
   "/api/auth/invitation": () => import("../routes/auth/invitation.js"),
@@ -55,6 +58,11 @@ const routes = {
   "/api/cms/schedules": () => import("../routes/cms/schedules.js"),
   "/api/cms/publishing": () => import("../routes/cms/publishing.js"),
   "/api/cms/publishing/[...path]": () => import("../routes/cms/publishing/[...path].js"),
+  "/api/cms/site-services": () => import("../routes/cms/site-services.js"),
+  "/api/cms/members": () => import("../routes/cms/members.js"),
+  "/api/cms/member-policy": () => import("../routes/cms/member-policy.js"),
+  "/api/cms/live": () => import("../routes/cms/live.js"),
+  "/api/cms/activity": () => import("../routes/cms/activity.js"),
   "/api/cms/people": () => import("../routes/cms/people.js"),
   "/api/cms/people/[...path]": () => import("../routes/cms/people/[...path].js"),
   "/api/content/collections/[collectionId]/records": () => import("../routes/content/collections/[collectionId]/records.js"),
@@ -67,6 +75,8 @@ const routes = {
   "/api/shop/products/[slug]/reviews": () => import("../routes/shop/products/[slug]/reviews.js"),
   "/api/shop/discounts/validate": () => import("../routes/shop/discounts/validate.js"),
   "/api/shop/quote": () => import("../routes/shop/quote.js"),
+  "/api/site/subscriptions": () => import("../routes/site/subscriptions.js"),
+  "/api/site/live/[key]": () => import("../routes/site/live/[key].js"),
   "/api/site/staging": () => import("../routes/site/staging.js"),
   "/api/site/media": () => import("../routes/site/media.js"),
   "/api/site/revision": () => import("../routes/site/revision.js"),
@@ -255,11 +265,12 @@ export async function dispatch(incoming: IncomingMessage, outgoing: ServerRespon
     let body: unknown;
     if (incoming.method !== "GET" && incoming.method !== "HEAD" && incoming.method !== "OPTIONS") {
       const path = url.pathname.replace(/\/$/, "");
-      const limit = path === "/api/cms/preview" ? 4096 : path === paymentNoticePath ? maxPaymentMessageBytes : requestBodyLimit;
+      const signedMessage = path === paymentNoticePath || path === "/api/site/subscriptions";
+      const limit = path === "/api/cms/preview" ? 4096 : signedMessage ? maxPaymentMessageBytes : requestBodyLimit;
       const raw = await readRawBody(incoming, limit);
       if (path === "/api/enquiries") {
         body = raw.toString("utf8");
-      } else if (path === paymentNoticePath) {
+      } else if (signedMessage) {
         body = raw;
       } else {
         body = decodeBody(raw, incoming.headers["content-type"]);

@@ -15,11 +15,17 @@ const query = sql => execFileSync("psql", ["-X", "-qAt", "-h", socket, "-U", "fi
   { input: sql, encoding: "utf8", stdio: "pipe" }).trim();
 const literal = value => value == null ? "null" : "'" + String(value).replaceAll("'", "''") + "'";
 const emails = [];
+const deliveries = [];
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   const target = new URL(url);
   if (target.hostname === "127.0.0.1") return realFetch(url, init);
   if (target.hostname === "api.resend.com") {
+    const id = new Headers(init.headers).get("idempotency-key");
+    if (id?.startsWith("source/")) {
+      deliveries.push({ id, message: JSON.parse(init.body) });
+      if (deliveries.length === 1) return new Response("Temporary outage", { status: 503 });
+    }
     emails.push(JSON.parse(init.body));
     return Response.json({ id: "sent" });
   }
@@ -34,7 +40,7 @@ globalThis.fetch = async (url, init) => {
       where id='agency' and version=${version - 1} returning jsonb_build_array(jsonb_build_object('version',version));`) || "[]");
   }
   const method = target.pathname.split("/").at(-1);
-  assert.ok(["source_cms", "source_forms", "source_form_submit"].includes(method), method);
+  assert.ok(["source_cms", "source_forms", "source_form_submit", "source_form_submit_notify", "source_automation", "source_site_services"].includes(method), method);
   const args = Object.entries(JSON.parse(init.body)).map(([name, value]) =>
     `${name}=>${literal(value && typeof value === "object" ? JSON.stringify(value) : value)}`);
   try {
@@ -143,7 +149,42 @@ try {
     expectedVersion: 1, definitions: [{ id: open.form, label: "Trade", fields: [{ key: "note", label: "Note", type: "text", required: true }] }]
   } });
   assert.ok((await call("POST", "/forms/submit", { body: { form: open.form, email: "a@example.test", fields: {} }, status: 400 })).details["fields.note"]);
-  await call("POST", "/forms/submit", { body: { form: open.form, email: "a@example.test", fields: { note: "Hello" } }, status: 201 });
+  // Enable one rule after the first submission. A provider outage must leave
+  // the enquiry saved and retry only the selected fields under the same ID.
+  process.env.CRON_SECRET = "local-fixture-automation-credential-1234";
+  process.env.WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_SITE_AUTOMATIONS = JSON.stringify([{
+    id: "sales", label: "Trade enquiry", event: "form.submitted", form: open.form, fields: ["answer.note"],
+    action: { type: "email", to: "sales@example.test", subject: "Trade" }
+  }]);
+  const submission = { body: { form: open.form, email: "a@example.test", fields: { note: "Hello" } }, key: randomUUID(), status: 201 };
+  const submit = () => call("POST", "/forms/submit", submission);
+  assert.deepEqual(await submit(), await submit());
+  const activity = async () => (await call("GET", "/cms/activity", { token: admin })).events;
+  const work = () => call("GET", "/cron/automations", { token: process.env.CRON_SECRET });
+  assert.equal((await call("GET", "/cms/site-services", { token: admin })).activity, true);
+  const history = await activity();
+  assert.equal(history.length, 2, "one receipt and one delivery, no backlog or duplicate");
+  assert.doesNotMatch(JSON.stringify(history), /Hello|@example|answer.note/);
+  const delivery = history.find(event => event.direction === "out");
+  assert.equal(delivery.status, "pending");
+  await call("POST", "/cms/activity", { token: admin, body: { id: delivery.id }, status: 403 });
+  assert.equal((await work()).retry, 1);
+  assert.equal((await call("GET", inbox, { token: admin })).total, 2);
+  assert.equal((await work()).delivered, 0, "wait for the retry interval");
+  query(`update source_private.automation_events set due=now() where id=${literal(delivery.id)};`);
+  assert.equal((await work()).delivered, 1);
+  assert.equal((await work()).delivered, 0);
+  assert.equal(deliveries.length, 2);
+  assert.deepEqual(deliveries[0], deliveries[1]);
+  assert.equal(deliveries[1].id, "source/" + delivery.id);
+  assert.deepEqual(deliveries[1].message.to, ["sales@example.test"]);
+  assert.match(deliveries[1].message.text, /Hello/);
+  assert.doesNotMatch(deliveries[1].message.text, /a@example/);
+  const completed = (await activity()).find(event => event.id === delivery.id);
+  assert.equal(completed.status, "delivered");
+  assert.equal(completed.attempts, 2);
+  delete process.env.WORKSPACE_CEDAR_HOUSE__SITE_JOURNAL_SITE_AUTOMATIONS;
+  console.log("Passed form → history → worker → email outage and retry under one delivery ID");
 
   // The form holds messages, so neither it nor the feature goes before they do.
   const { version, definitions } = await call("GET", settings("journal") + "/forms", { token: admin });

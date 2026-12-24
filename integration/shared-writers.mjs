@@ -11,11 +11,12 @@ import { setBlobStoreForTests } from "../src/services/cms/resolve-store.ts";
 import { listRecordVersions, restoreRecordVersion } from "../src/services/cms/history.ts";
 import { createSlugRedirect } from "../src/services/cms/redirects.ts";
 import {
-  createRecord, createSystemRecord, deleteRecord, getRecord, importRecords, importUpdates, listRecords,
+  createRecord, createSystemRecord, deleteRecord, getRecord, importRecords, importUpdates, listPublishedRecords, listRecords,
   publishQueued, saveRecord, setPublishStatus, uploadAsset
 } from "../src/services/cms/service.ts";
+import { siteCollectionRegistry } from "../src/services/cms/site-registry.ts";
 import { sharedStore, SiteCollision, siteWrite } from "../src/services/cms/shared-store.ts";
-import { stagePreview, stageReviewed } from "../src/services/publishing/staging.ts";
+import { readStaging, stagePreview, stageReviewed } from "../src/services/publishing/staging.ts";
 import { withWorkspace } from "../src/services/workspaces.ts";
 
 // Writers that really run at the same time: each request is its own psql
@@ -88,6 +89,7 @@ const w = doc.workspaces.find(x => x.key === "cedar-house");
 const venues = "custom-venues", shows = "custom-shows";
 function png() { return Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"); }
 w.sites.find(x => x.slug === "journal").collections = [
+  { id: "custom-stories", label: "Stories", fields: [{ key: "body", label: "Body", type: "textarea" }] },
   { id: venues, label: "Venues", fields: [{ key: "city", label: "City", type: "text" }] },
   { id: shows, label: "Shows", fields: [{ key: "venue", label: "Venue", type: "reference", collectionId: venues, cardinality: "single" }] }
 ];
@@ -539,3 +541,31 @@ globalThis.fetch = async (url, init) => {
 calls = [];
 await assert.rejects(create(venues, { title: "Never", slug: "never" }), { status: 503, code: "busy", message: "The site is busy. Try again." });
 console.log(`Gave up as busy after ${calls.filter(c => c === "commit").length} attempts`);
+
+globalThis.fetch = busy;
+
+// Reproduce the first failing staging and storage cases from the production
+// review through the shared store. Leave an unreviewed edit on a live story.
+const stories = "custom-stories";
+const body = "x".repeat(8000);
+let inserted = 0;
+for (const count of [450, 520]) {
+  const batch = await edit(() => sharedStore().insertRecords(siteCollectionRegistry().find(c => c.id === stories),
+    Array.from({ length: count - inserted }, (_, i) => ({
+      publishStatus: "published", values: { title: "Story " + i, slug: "story-" + (inserted + i), body }
+    }))));
+  inserted = count;
+  await save(stories, batch[0], { body: "d".repeat(8000) });
+  const row = await venue();
+  const [draft] = await edit(() => setPublishStatus(venues, [row.id], "queued_to_publish"));
+  const staged = await edit(() => stageReviewed([{ collectionId: venues, id: draft.id, modifiedAt: draft.modifiedAt }], "selected"));
+  const read = fn => withWorkspace({ headers: { "x-workspace": w.key, "x-site": "journal" } }, true, fn);
+  const snapshot = await read(readStaging);
+  assert.equal(snapshot.revision, staged.revision);
+  assert.equal(snapshot.collections[stories].length, count);
+  assert.ok(snapshot.collections[stories].every(row => row.values.body === body && !row.liveValues));
+  const last = await read(() => listPublishedRecords(stories, { offset: 400, limit: 200 }));
+  assert.equal(last.total, count);
+  assert.deepEqual(last.records, snapshot.collections[stories].slice(400));
+  console.log(`Passed shared staging and live pagination of ${count} articles with 8000-byte bodies`);
+}

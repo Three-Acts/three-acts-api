@@ -44,7 +44,7 @@ structure fresh >"$base/fresh"
 passed 'a new database, and a second run that changes nothing'
 
 # Files somebody ran by hand are found and kept, whichever was the last.
-for last in 004 006 008; do
+for last in 004 006 008 014; do
   new_agency "by_hand_$last"
   for file in schema/shared/[0-9]*.sql; do
     name="$(basename "$file")"
@@ -57,7 +57,7 @@ for last in 004 006 008; do
   structure "by_hand_$last" | diff "$base/fresh" -
   [ "$(update "by_hand_$last")" = 'The database is up to date. Nothing to run.' ]
 done
-passed 'databases set up by hand as far as 004, 006 and 008'
+passed 'databases set up by hand as far as 004, 006, 008 and 014'
 
 # The wrong project is refused before anything changes.
 admin postgres -c 'create database another owner postgres'
@@ -67,17 +67,17 @@ passed 'a database that is not the API'"'"'s'
 
 # A file that fails halfway leaves nothing behind, and runs once it is right.
 mkdir "$base/files"; cp schema/shared/[0-9]*.sql "$base/files"
-printf 'begin;\ncreate table source_private.halfway (id text);\ninsert into source_private.halfway values(%s);\nselect 1/0;\ncommit;\n' "'kept secret'" >"$base/files/009_next.sql"
-fails '009_next.sql failed and was undone. line 4: ' update fresh "$base/files"
+printf 'begin;\ncreate table source_private.halfway (id text);\ninsert into source_private.halfway values(%s);\nselect 1/0;\ncommit;\n' "'kept secret'" >"$base/files/909_next.sql"
+fails '909_next.sql failed and was undone. line 4: ' update fresh "$base/files"
 lacks 'kept secret'
-[ "$(as_owner fresh -c "select to_regclass('source_private.halfway') is null and not exists (select from source_updates.files where name='009_next.sql')")" = t ]
-printf 'begin;\ncreate table source_private.halfway (id text);\ncommit;\n' >"$base/files/009_next.sql"
-[ "$(update fresh "$base/files")" = '009_next.sql ran.' ]
+[ "$(as_owner fresh -c "select to_regclass('source_private.halfway') is null and not exists (select from source_updates.files where name='909_next.sql')")" = t ]
+printf 'begin;\ncreate table source_private.halfway (id text);\ncommit;\n' >"$base/files/909_next.sql"
+[ "$(update fresh "$base/files")" = '909_next.sql ran.' ]
 passed 'a failing file that is undone, then corrected'
 
 # A SQL-standard function body ends in "end" without ending the file's transaction.
 mkdir "$base/atomic"; cp "$base/files/"*.sql "$base/atomic"
-printf 'begin;\ncreate function source_private.one() returns int language sql begin atomic\n  select 1;\nend;\ncommit;\n' >"$base/atomic/010_atomic.sql"
+printf 'begin;\ncreate function source_private.one() returns int language sql begin atomic\n  select 1;\nend;\ncommit;\n' >"$base/atomic/910_atomic.sql"
 new_agency atomic
 update atomic "$base/atomic" >/dev/null
 [ "$(as_owner atomic -c 'select source_private.one()')" = 1 ]
@@ -87,48 +87,48 @@ passed 'a begin atomic function body'
 [ "$(update fresh)" = 'The database is up to date. Nothing to run.' ]
 
 # A file that already ran can't change. The generated shop file can.
-printf 'begin;\ncreate table source_private.other (id text);\ncommit;\n' >"$base/files/009_next.sql"
-fails '009_next.sql changed after it ran' update fresh "$base/files"
+printf 'begin;\ncreate table source_private.other (id text);\ncommit;\n' >"$base/files/909_next.sql"
+fails '909_next.sql changed after it ran' update fresh "$base/files"
 [ "$(as_owner fresh -c "select to_regclass('source_private.other') is null")" = t ]
-printf 'begin;\ncreate table source_private.halfway (id text);\ncommit;\n' >"$base/files/009_next.sql"
+printf 'begin;\ncreate table source_private.halfway (id text);\ncommit;\n' >"$base/files/909_next.sql"
 sed -i.bak '1s/^/-- Generated again.\n/' "$base/files/007_shop_template.sql"; rm "$base/files/007_shop_template.sql.bak"
 [ "$(update fresh "$base/files")" = '007_shop_template.sql ran.' ]
 passed 'a changed file that is refused, and a new shop template'
 
 # A renamed file is not run a second time, and COMMIT inside a file is refused.
-mv "$base/files/009_next.sql" "$base/files/011_renamed.sql"
-fails '011_renamed.sql is the same as 009_next.sql' update fresh "$base/files"
-mv "$base/files/011_renamed.sql" "$base/files/009_next.sql"
-printf 'begin;\ncreate table source_private.partly (id text);\nCOMMIT;\nselect 1/0;\ncommit;\n' >"$base/files/012_partly.sql"
-fails '012_partly.sql must start with' update fresh "$base/files"
+mv "$base/files/909_next.sql" "$base/files/911_renamed.sql"
+fails '911_renamed.sql is the same as 909_next.sql' update fresh "$base/files"
+mv "$base/files/911_renamed.sql" "$base/files/909_next.sql"
+printf 'begin;\ncreate table source_private.partly (id text);\nCOMMIT;\nselect 1/0;\ncommit;\n' >"$base/files/912_partly.sql"
+fails '912_partly.sql must start with' update fresh "$base/files"
 [ "$(as_owner fresh -c "select to_regclass('source_private.partly') is null")" = t ]
-rm "$base/files/012_partly.sql"
+rm "$base/files/912_partly.sql"
 passed 'a renamed file and an early commit'
 
 # A file that psql leaves early, or carries on past an error, is never reported as run.
 for early in '\q' $'\\set ON_ERROR_STOP off\nselect 1/0;'; do
-  printf 'begin;\ncreate table source_private.early (id text);\n%s\nselect 1;\ncommit;\n' "$early" >"$base/files/012_early.sql"
-  fails '012_early.sql did not run to the end' update fresh "$base/files"
-  lacks '012_early.sql ran.'
-  [ "$(as_owner fresh -c "select to_regclass('source_private.early') is null and not exists (select from source_updates.files where name='012_early.sql')")" = t ]
+  printf 'begin;\ncreate table source_private.early (id text);\n%s\nselect 1;\ncommit;\n' "$early" >"$base/files/912_early.sql"
+  fails '912_early.sql did not run to the end' update fresh "$base/files"
+  lacks '912_early.sql ran.'
+  [ "$(as_owner fresh -c "select to_regclass('source_private.early') is null and not exists (select from source_updates.files where name='912_early.sql')")" = t ]
 done
-rm "$base/files/012_early.sql"
+rm "$base/files/912_early.sql"
 passed 'a file that stops early'
 
 # Two runs at once apply a data file once, and the second says so.
 for database in fresh by_hand_008; do
   as_owner "$database" -c 'create table source_private.twice (id int)' >/dev/null
   rm -rf "$base/two"; mkdir "$base/two"; cp schema/shared/[0-9]*.sql "$base/two"
-  [ "$database" != fresh ] || cp "$base/files/007_shop_template.sql" "$base/files/009_next.sql" "$base/two"
-  printf 'begin;\ninsert into source_private.twice values (1);\nselect pg_sleep(3);\ncommit;\n' >"$base/two/013_data.sql"
+  [ "$database" != fresh ] || cp "$base/files/007_shop_template.sql" "$base/files/909_next.sql" "$base/two"
+  printf 'begin;\ninsert into source_private.twice values (1);\nselect pg_sleep(3);\ncommit;\n' >"$base/two/913_data.sql"
   update "$database" "$base/two" >"$base/first" 2>&1 &
   first=$!
   sleep 1
   update "$database" "$base/two" >"$base/out" 2>&1
   wait "$first"
   [ "$(as_owner "$database" -c 'select count(*) from source_private.twice')" = 1 ]
-  grep -q '013_data.sql ran.' "$base/first"
-  grep -q '013_data.sql was already run by another update. Nothing to do.' "$base/out"
+  grep -q '913_data.sql ran.' "$base/first"
+  grep -q '913_data.sql was already run by another update. Nothing to do.' "$base/out"
 done
 passed 'two runs at the same time'
 
@@ -142,13 +142,13 @@ structure together | diff "$base/fresh" -
 passed 'two first runs at the same time'
 
 # A lock held by a customer's request only delays the update.
-printf 'begin;\nset local lock_timeout='"'"'300ms'"'"';\nalter table source_private.halfway add column more text;\ncommit;\n' >"$base/files/010_locked.sql"
+printf 'begin;\nset local lock_timeout='"'"'300ms'"'"';\nalter table source_private.halfway add column more text;\ncommit;\n' >"$base/files/910_locked.sql"
 as_owner fresh -c 'begin' -c 'lock table source_private.halfway' -c 'select pg_sleep(3)' -c 'commit' >/dev/null &
 holder=$!
 sleep 1
 update fresh "$base/files" >"$base/out"
 wait "$holder"
-grep -q '010_locked.sql had to wait' "$base/out" && grep -q '010_locked.sql ran.' "$base/out"
+grep -q '910_locked.sql had to wait' "$base/out" && grep -q '910_locked.sql ran.' "$base/out"
 passed 'an update that waits for a lock'
 
 # The password and the address never reach the log.

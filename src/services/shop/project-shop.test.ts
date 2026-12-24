@@ -214,12 +214,35 @@ test("training uses the requesting site's current grants even for the same share
   await read("guide", 403, shopSession.token, owner);
   process.env.WORKSPACE_CEDAR_HOUSE__SITE_SHOP_TRAINING_PILOT_FILE = file;
   await read("guide", 503, shopSession.token, owner);
+  process.env.WORKSPACE_CEDAR_HOUSE__SITE_SHOP_TRAINING_PILOT_FILE = shopFile;
   await grant("member");
   await read("guide", 403);
   await read("lesson", 200);
   await grant();
   await read("lesson", 403);
   assert.equal((await read("guide", 403)).error.code, "training_forbidden");
+  const groups = { readers: ["lesson.read"], attendees: ["guide.download"] };
+  const custom = async (member: object) => writeFile(file, JSON.stringify({
+    site: fixture.site, lesson: fixture.lesson, guide: fixture.guide, access: { groups, members: { [customer]: member } }
+  }));
+  await custom({ groups: ["readers", "attendees"] });
+  await read("lesson", 200);
+  await read("guide", 200);
+  await read("guide", 403, shopSession.token, owner);
+  await custom({ groups: ["readers", "attendees"], allow: ["guide.download"], deny: ["guide.download"] });
+  assert.equal((await read("guide", 403)).error.code, "training_guide_forbidden");
+  await read("lesson", 200);
+  await custom({ groups: ["readers"], deny: ["lesson.read"], allow: ["guide.download"] });
+  await read("lesson", 403);
+  await read("guide", 200);
+  await custom({});
+  await read("guide", 403);
+  await custom({ groups: ["unknown"] });
+  await read("lesson", 503);
+  await custom({ groups: ["attendees"], deny: ["guide.dowload"] });
+  await read("guide", 503);
+  await custom({ groups: ["readers"], denies: ["lesson.read"] });
+  await read("lesson", 503);
   await grant("admin");
   await read("lesson", 503);
   await writeFile(file, "{");

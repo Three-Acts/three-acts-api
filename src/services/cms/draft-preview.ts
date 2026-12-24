@@ -11,7 +11,7 @@ import { getDataStore } from "./resolve-store.js";
 import { isPrivateImageHost } from "./service.js";
 import { siteCollectionRegistry } from "./site-registry.js";
 
-const maxRecords = 3000;
+// Limits apply to the single page returned to the editor.
 const maxJsonBytes = 3584 * 1024;
 const maxHtmlBytes = 2 * 1024 * 1024;
 const rendering = new Set<string>();
@@ -109,8 +109,6 @@ async function snapshot(editor: AuthUser, selected: Selection, signal: AbortSign
   const collections: Record<string, CmsRecord[]> = {};
   let faqBaseline: CmsRecord | undefined;
   const labels = new Map<string, Map<string, PreviewLabel>>();
-  let scanned = 0;
-  let bytes = 0;
   for (const collection of registry) {
     const rows: CmsRecord[] = [];
     const seen = new Set<string>();
@@ -123,7 +121,6 @@ async function snapshot(editor: AuthUser, selected: Selection, signal: AbortSign
       });
       if (total !== undefined && total !== result.total) busy();
       total = result.total;
-      if (scanned + total > maxRecords) tooLarge();
       if ((seen.size < total && !result.records.length) || seen.size + result.records.length > total) failed();
       for (const row of result.records) {
         if (seen.has(row.id)) busy();
@@ -147,12 +144,9 @@ async function snapshot(editor: AuthUser, selected: Selection, signal: AbortSign
         } else {
           record = buildRecord(collection, row);
         }
-        bytes += Buffer.byteLength(JSON.stringify(record));
-        if (bytes > maxJsonBytes) tooLarge();
         rows.push(record);
       }
     } while (seen.size < total);
-    scanned += seen.size;
     collections[collection.id] = rows;
     labels.set(collection.id, new Map(rows.map(row => [row.id, previewLabel(collection, row)])));
   }
@@ -161,7 +155,6 @@ async function snapshot(editor: AuthUser, selected: Selection, signal: AbortSign
   const available = target && labels.get(target.collectionId)?.has(target.recordId) ? target : undefined;
   if (target && !available && selected.path === undefined) missing();
   const body = JSON.stringify({ workspace, site, features, target: available, path: selected.path, collections, faqBaseline });
-  if (Buffer.byteLength(body) > maxJsonBytes) tooLarge();
   return { body, labels };
 }
 
@@ -211,6 +204,7 @@ async function readResult(response: Response, secret: string, labels: Map<string
       Number(response.headers.get("content-length")) > maxJsonBytes) {
     await response.body?.cancel().catch(() => {});
     if (response.status === 404) missing();
+    if (response.status === 413) tooLarge();
     if (response.status === 429) busy();
     if (response.status === 401 || response.status === 403) unconfigured();
     failed();

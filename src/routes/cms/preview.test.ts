@@ -281,7 +281,7 @@ test("renderer failures are private, redirects refused, oversized HTML and unsaf
   assert.equal((await preview()).status, 502);
 });
 
-test("a site has one in-flight render and snapshots over budget do not reach the renderer", async (t) => {
+test("one in-flight render per site, including large snapshots and renderer capacity errors", async (t) => {
   const { preview, calls, respond } = await fixture(t);
   const started = new Promise<ServerResponse>((resolve) => respond(resolve));
   const first = preview();
@@ -292,11 +292,15 @@ test("a site has one in-flight render and snapshots over budget do not reach the
     response.end(JSON.stringify(rendered));
   }
   assert.equal((await first).status, 200);
+  respond(res => res.end(JSON.stringify(rendered)));
   setDataStoreForTests(new MemoryDataStore(() => ({ articles: Array.from({ length: 3001 }, (_, i) => row(String(i))) })));
-  assert.equal((await preview()).status, 413);
+  assert.equal((await preview()).status, 200);
   setDataStoreForTests(new MemoryDataStore(() => ({ articles: [row("large", "draft", "x".repeat(4 * 1024 * 1024))] })));
+  assert.equal((await preview()).status, 200);
+  assert.equal(calls[1].input.collections.articles.length, 3001);
+  assert.equal(String(calls[2].input.collections.articles[0].values.title).length, 4 * 1024 * 1024);
+  respond(res => res.writeHead(413).end());
   assert.equal((await preview()).status, 413);
-  assert.equal(calls.length, 1);
 });
 
 test("preview and public pages share creation order with stable IDs across pagination in memory and on disk", async (t) => {

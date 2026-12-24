@@ -1,6 +1,8 @@
 import type { WebsitePayment, WebsiteRefund } from "../../contracts/commerce/website-payments.js";
 import { ApiError } from "../http.js";
 import { getServiceClient } from "../supabase.js";
+import { requestScope, sharedCms } from "../workspaces.js";
+import { reserveMemberCheckout } from "./member-billing.js";
 import type { ReceiptRow } from "./receipt.js";
 
 /** A payment the website verified, for one site's attempt. */
@@ -79,7 +81,7 @@ export type ClosedPayment = { reference: string | null; issue: RefusedPayment | 
 export interface AttemptStore {
   getByKey(siteKey: string, keyHash: string): Promise<CheckoutAttempt | null>;
   getById(siteKey: string, id: string): Promise<CheckoutAttempt | null>;
-  reserve(attempt: NewAttempt): Promise<CheckoutAttempt>;
+  reserve(attempt: NewAttempt, memberNonce?: string): Promise<CheckoutAttempt>;
   recordSession(session: HostedSession, provider: string): Promise<CheckoutAttempt>;
   releaseUncreated(attempt: CheckoutAttempt): Promise<CheckoutAttempt>;
   /** Expires an abandoned test attempt, with or without a payment. */
@@ -139,6 +141,7 @@ function requirePaymentDatabase() {
 
 export function paymentStore(): AttemptStore {
   const client = requirePaymentDatabase();
+  const sharedSite = sharedCms() ? requestScope() : undefined;
 
   async function get(siteKey: string, column: "key_hash" | "id", value: string): Promise<CheckoutAttempt | null> {
     const { data, error } = await client.from("finance_checkout_attempts").select("*")
@@ -147,8 +150,10 @@ export function paymentStore(): AttemptStore {
     return data as CheckoutAttempt | null;
   }
 
-  async function rpc(name: string, args: Record<string, unknown>): Promise<CheckoutAttempt> {
-    const { data, error } = await client.rpc(name, args);
+  async function rpc(name: string, args: Record<string, unknown>, memberNonce?: string): Promise<CheckoutAttempt> {
+    const { data, error } = name === "finance_reserve_checkout" && sharedSite
+      ? await reserveMemberCheckout(sharedSite, args, memberNonce)
+      : await client.rpc(name, args);
     if (error || !data) paymentStoreError(error ?? undefined, name);
     return data as CheckoutAttempt;
   }
@@ -179,7 +184,7 @@ export function paymentStore(): AttemptStore {
   return {
     getByKey: (siteKey, keyHash) => get(siteKey, "key_hash", keyHash),
     getById: (siteKey, id) => get(siteKey, "id", id),
-    reserve: (attempt) => rpc("finance_reserve_checkout", {
+    reserve: (attempt, memberNonce) => rpc("finance_reserve_checkout", {
       p_id: attempt.id,
       p_site_key: attempt.siteKey,
       p_provider: attempt.provider,
@@ -192,7 +197,7 @@ export function paymentStore(): AttemptStore {
       p_checkout_payload: attempt.snapshot,
       p_products: attempt.products,
       p_discount_id: attempt.discountId ?? null
-    }),
+    }, memberNonce),
     recordSession: (session, provider) => rpc("finance_record_session", {
       ...verifiedArguments(session, provider),
       p_redirect_url: session.redirectUrl ?? null

@@ -1,3 +1,4 @@
+import { capturePlan } from "../automation/config.js";
 import { createClient } from "@supabase/supabase-js";
 import { isCustomFormId } from "../../contracts/forms/index.js";
 import { CmsError, type CmsCollection, type CmsRecord, type ListRecordsOptions, type PublishStatus } from "../../domains/cms-schema/index.js";
@@ -20,7 +21,7 @@ function unavailable(): never {
   throw new ApiError(503, "forms_unavailable", "Form submissions are temporarily unavailable. Try again in a few minutes.");
 }
 
-async function rpc<T>(name: "source_form_submit" | "source_forms", args: object): Promise<T> {
+async function rpc<T>(name: "source_form_submit" | "source_form_submit_notify" | "source_forms", args: object): Promise<T> {
   const url = process.env.AGENCY_SUPABASE_URL;
   const key = process.env.AGENCY_SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) unavailable();
@@ -117,10 +118,13 @@ export const sharedSubmissions = {
     const [record] = records;
     const { form, submissionId } = record.values;
     const defined = definedFormIds();
-    const result = await rpc<Receipt>("source_form_submit", { input: {
-      id: record.id, receipt: submissionId, record, brief: rows[0].briefData, defined,
-      undefined: isCustomFormId(form) && !defined.includes(form)
-    } });
+    const routes = capturePlan(requestScope(), "form.submitted", form);
+    const result = await rpc<Receipt>(routes ? "source_form_submit_notify" : "source_form_submit", {
+      ...(routes && { routes }), input: {
+        id: record.id, receipt: submissionId, record, brief: rows[0].briefData, defined,
+        undefined: isCustomFormId(form) && !defined.includes(form)
+      }
+    });
     if (result !== "created") throw new CmsError("conflict", "This submission was already received.");
     return records;
   }

@@ -5,7 +5,7 @@ import { brief } from "./content.mjs";
 const target = z.enum(["production","staging"]);
 const revision = z.string().min(1).max(128).optional();
 const deployment = z.string().regex(/^dpl_[a-zA-Z0-9]+$/).optional();
-const reviewed = z.array(z.strictObject({ collectionId: id, id, modifiedAt: modified })).min(1).max(3000);
+const reviewed = z.array(z.strictObject({ collectionId: id, id, modifiedAt: modified })).min(1);
 const domains = cms + "/publishing/domains";
 const domain = { ...site, name: z.string().max(253).regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/), ...confirm };
 

@@ -99,7 +99,7 @@ test("staging snapshots hold reviewed and live content only, with a site-specifi
   await withWorkspace({ headers: siteHeaders }, true, async () => {
     const reviewed = ["new", "rewrite"].map((id) => ({ collectionId, id, modifiedAt }));
     await assert.rejects(stageReviewed(reviewed.slice(1)), { code: "conflict" });
-    await assert.rejects(stageReviewed(Array(3001).fill(reviewed[0])), { status: 413 });
+    await assert.rejects(stageReviewed(Array(3001).fill(reviewed[0])), { code: "validation" });
     rejectConcurrentEdit = true;
     await assert.rejects(stageReviewed(reviewed), { code: "conflict" });
     rejectConcurrentEdit = false;
@@ -171,6 +171,23 @@ test("staging snapshots hold reviewed and live content only, with a site-specifi
     previewing = false;
     await stageReviewed([{ collectionId, id: "unreleased", modifiedAt }], "selected");
     assert.equal("preview" in await readStaging(), false);
+    // Cross both former staging limits and check the authenticated build response.
+    for (const [count, text] of [[450, "é".repeat(8000)], [3100, "ordinary"]] as const) {
+      setDataStoreForTests(new MemoryDataStore(() => ({
+        [collectionId]: [record("rewrite", "queued_to_publish"), record("new", "queued_to_publish")],
+        articles: Array.from({ length: count }, (_, i) => ({
+          ...record(String(i), "published"), liveValues: { title: "Story " + i, slug: "story-" + i, body: text }
+        }))
+      })));
+      const result = await stageReviewed(reviewed);
+      const build = await read();
+      assert.equal(build.status, 200);
+      const payload = await build.json();
+      assert.equal(payload.ok, true);
+      assert.equal(payload.data.revision, result.revision);
+      assert.equal(payload.data.collections.articles.length, count);
+      assert.equal(payload.data.collections.articles.at(-1).values.body, text);
+    }
     if (staged) staged.site = "alpha/main";
     assert.equal((await read()).status, 503);
   });

@@ -31,7 +31,7 @@ CMS entries also carry `collectionId` and `collectionLabel` from the scoped regi
 
 A site can have one render in progress per API process. Hosted limits also apply across instances. A busy renderer returns `429 preview_busy`. Missing or rejected credentials return `503 preview_unconfigured`. Renderer errors return `502 preview_failed` without the upstream response body.
 
-Requests are limited to 4 KiB. The snapshot is read in pages of 100 and capped at 3,000 scanned records and 3.5 MiB of JSON. An oversized snapshot returns `413 preview_failed`. The API allows 30 seconds in total, returns `504 timeout` on expiry, gives the renderer up to 25 seconds and accepts up to 3.5 MiB of JSON, 2 MiB of HTML and 4,096 page paths.
+The editor sends up to 4 KiB of selection data. The API reads the snapshot in pages of 100, then sends it to the dedicated renderer without a fixed record or input byte quota. Update Web’s renderer first. An operator can set `DRAFT_PREVIEW_MAX_BYTES` on the renderer to fit the host. Exceeding its input limit returns `413 preview_failed`. The renderer and API still hold the snapshot in memory. The API allows 30 seconds in total, returns `504 timeout` on expiry, gives the renderer up to 25 seconds and accepts up to 3.5 MiB of JSON, 2 MiB of HTML and 4,096 page paths.
 
 ## Preview on the staging website
 

@@ -7,6 +7,7 @@ export type EmailMessage = {
   text: string;
   html: string;
   replyTo?: string;
+  idempotencyKey?: string;
 };
 
 export class EmailDeliveryError extends Error {
@@ -56,7 +57,8 @@ async function deliver(message: EmailMessage, { apiKey, from }: { apiKey: string
   try {
     response = await fetch("https://api.resend.com/emails", {
       method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json",
+        ...(message.idempotencyKey && { "Idempotency-Key": message.idempotencyKey }) },
       body: JSON.stringify({
         from,
         to: [message.to],

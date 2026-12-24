@@ -400,10 +400,10 @@ test("a restore waits for the database that can answer with a whole version", as
   assert.equal(versions.length, 1);
 });
 
-test("a full site says what to do about it", async t => {
+test("an older database that still enforces quotas points to the shared database update", async t => {
   const { run } = fixture(t);
   const answer = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) =>
     JSON.parse(String(init.body)).operation === "commit" ? Response.json({ code: "PT413", message: "full" }, { status: 413 }) : answer(url, init));
-  await assert.rejects(run(store => publishItem(store, { slug: "one", title: "One" })), { status: 413, message: /Remove or shorten content/ });
+  await assert.rejects(run(store => publishItem(store, { slug: "one", title: "One" })), { status: 413, code: "site_full", message: /apply the shared database updates/ });
 });

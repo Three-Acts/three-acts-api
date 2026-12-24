@@ -1412,3 +1412,17 @@ test("hosted MCP sends its instructions to the agent", async (t) => {
   assert.equal(status, 200, text);
   assert.match(JSON.parse(text).result.instructions, /Source manages website content/);
 });
+
+test("an agency administrator can manage a large collection schema without a plan quota", async t => {
+  await useAgency(t);
+  setEnv(t, { SOURCE_SHARED_CMS: "1" });
+  const path = "workspaces/cedar-house/sites/journal/schema";
+  const definitions = Array.from({ length: 32 }, (_, i) => ({
+    id: `custom-section-${i}`, label: `Section ${i}`,
+    fields: Array.from({ length: 48 }, (_, j) => ({ key: `line${j}`, label: `Line ${j}`, type: "text" }))
+  }));
+  assert.ok(JSON.stringify(definitions).length > 65536);
+  data(await api("PATCH", path, ama, { expectedVersion: 0, collections: definitions }));
+  assert.deepEqual(data(await api("GET", path, ama)), { version: 1, collections: definitions });
+  refused(await api("PATCH", path, ama, { expectedVersion: 0, collections: definitions }), 409);
+});
