@@ -291,7 +291,7 @@ export function createHostedCheckout({ scope, store, provider, now = Date.now }:
               mode: storedModes[description.mode],
               provider: { ...plan.snapshot.provider, credentialFingerprint: description.fingerprint }
             }
-          });
+          }, user?.scope === "shop" ? user.sessionVersion : undefined);
         }).catch(async (error: unknown) => {
           const existing = await store.getByKey(scope, digest);
           if (existing) return existing;

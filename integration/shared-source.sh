@@ -28,8 +28,10 @@ run_query -f schema/shared/007_shop_template.sql >/dev/null
 for _ in first second; do run_query -f schema/shared/008_dashboard.sql; done
 run_query -f schema/shared/009_content_capacity.sql
 run_query -f schema/shared/010_member_access.sql
+run_query -f schema/shared/011_member_events.sql
 run_query -f integration/content-capacity.sql
 run_query -f integration/member-access.sql
+run_query -f integration/member-events.sql
 # Concurrent sessions. They add template steps, so they use a copy.
 run_query -c 'create database races template postgres'
 node integration/shared-races.mjs "$base" races

@@ -21,7 +21,7 @@ const query = sql => execFileSync("psql", ["-X", "-qAt", "-h", socket, "-U", "fi
   { input: sql, encoding: "utf8", stdio: "pipe" }).trim();
 const literal = value => value == null ? "null" : "'" + String(value).replaceAll("'", "''") + "'";
 const realFetch = globalThis.fetch;
-const procedures = new Set(["source_cms", "source_forms", "source_history", "source_staging", "source_schema_guard", "source_shop", "source_shop_install", "source_shop_publish"]);
+const procedures = new Set(["source_cms", "source_forms", "source_history", "source_staging", "source_schema_guard", "source_shop", "source_members", "source_member_reserve", "source_shop_install", "source_shop_publish"]);
 globalThis.fetch = async (url, init) => {
   const target = new URL(url);
   if (target.hostname === "127.0.0.1") return realFetch(url, init);
@@ -342,7 +342,7 @@ try {
   const document = JSON.parse(query("select document from public.agency_documents where id='agency';"));
   for (const slug of ["shop", "journal"]) {
     const [key, secret] = ["cedar-house/" + slug, `fixture-payment-secret-for-${slug}-website`];
-    const account = { provider: "fixture", mode: "test", fingerprint: "fixture" };
+    const account = { provider: "fixture", mode: slug === "shop" ? "live" : "test", fingerprint: "fixture" };
     let payment;
     const references = ["pay_" + slug, "pay_late", "pay_short", "pay_notice", "pay_nobody"];
     const server = createServer(async (request, response) => {
@@ -371,15 +371,29 @@ try {
   try {
     // Reads the directory again, so the addresses above are in use.
     assert.ok((await recover()).sites >= 2);
+    // The signed loopback adapter reports a live sale for a member and
+    // a test sale for a guest at the other shop. Nothing leaves this machine.
+    const policy = { permissions: ["download"], roles: [{ id: "paid", label: "Paid", permissions: ["download"] }] };
+    const configure = (version, products) => call("PUT", "/cms/member-policy", {
+      token: owner, body: { version, policy: { ...policy, products } }
+    });
+    const access = () => call("GET", "/auth/access", { token: account.token });
+    await configure(0, { [made.id]: "paid" });
+    const body = { ...checkout(), paymentMethod: "card" };
+    assert.equal((await call("POST", "/shop/checkout", { key: randomUUID(), body, status: 401 })).code, "membership_signin_required");
     for (const { slug, pay } of websites) {
-      const { payment } = await call("POST", "/shop/checkout", { site: slug, key: randomUUID(), body: { ...checkout(), paymentMethod: "card" }, status: 201 });
+      const token = slug === "shop" ? account.token : undefined;
+      const { payment } = await call("POST", "/shop/checkout", { site: slug, token, key: randomUUID(), body, status: 201 });
       assert.equal(payment.redirectUrl, "https://pay.example.test/" + slug);
       pay();
     }
+    assert.deepEqual((await access()).roles, [], "a hold gives no membership");
+    await configure(1, {});
     assert.equal((await recover()).checked, 0, "a fresh payment is left to the shopper and the notice");
     for (const shop of [a, b]) query(`update ${shop}.finance_checkout_attempts set created_at = now() - interval '10 minutes' where status = 'pending';`);
     const { checked, paid, review } = await recover();
     assert.deepEqual({ checked, paid, review }, { checked: 2, paid: 2, review: [] });
+    assert.deepEqual((await access()).roles, ["paid"], "recovered payment honors the role at reservation");
     for (const [shop, reference] of [[a, "pay_shop"], [b, "pay_journal"]]) {
       assert.equal(query(`select o.payment_status || '|' || t.provider_reference from ${shop}.orders o join ${shop}.finance_checkout_attempts t on t.id = o.payment_attempt_id;`), "paid|" + reference);
     }

@@ -71,6 +71,7 @@ const routes = {
   "/api/shop/products/[slug]/reviews": () => import("../routes/shop/products/[slug]/reviews.js"),
   "/api/shop/discounts/validate": () => import("../routes/shop/discounts/validate.js"),
   "/api/shop/quote": () => import("../routes/shop/quote.js"),
+  "/api/site/subscriptions": () => import("../routes/site/subscriptions.js"),
   "/api/site/staging": () => import("../routes/site/staging.js"),
   "/api/site/media": () => import("../routes/site/media.js"),
   "/api/site/revision": () => import("../routes/site/revision.js"),
@@ -259,11 +260,12 @@ export async function dispatch(incoming: IncomingMessage, outgoing: ServerRespon
     let body: unknown;
     if (incoming.method !== "GET" && incoming.method !== "HEAD" && incoming.method !== "OPTIONS") {
       const path = url.pathname.replace(/\/$/, "");
-      const limit = path === "/api/cms/preview" ? 4096 : path === paymentNoticePath ? maxPaymentMessageBytes : requestBodyLimit;
+      const signedMessage = path === paymentNoticePath || path === "/api/site/subscriptions";
+      const limit = path === "/api/cms/preview" ? 4096 : signedMessage ? maxPaymentMessageBytes : requestBodyLimit;
       const raw = await readRawBody(incoming, limit);
       if (path === "/api/enquiries") {
         body = raw.toString("utf8");
-      } else if (path === paymentNoticePath) {
+      } else if (signedMessage) {
         body = raw;
       } else {
         body = decodeBody(raw, incoming.headers["content-type"]);
