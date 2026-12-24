@@ -7,3 +7,11 @@ data/*
 !data/.gitkeep
 *.tsbuildinfo
 /.authoring-*/
+
+# Generated Playwright sessions, screenshots, traces and reports.
+.playwright-cli/
+.playwright-mcp/
+test-results/
+playwright-report/
+blob-report/
+output/playwright/
